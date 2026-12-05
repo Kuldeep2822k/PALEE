@@ -49,7 +49,6 @@ The `loadConfig` function reads the JSON file and returns a `PaleeConfig` object
 
 `--json` is not confined to `show` — every action in the command answers machine-readable output, because a script that opted into JSON must never have to parse a sentence to learn whether its write landed. A successful `set-vault`, `set-provider`, `set-base-url`, `set-model` or `set-api-key` prints `{status: "set", <the field it wrote>}` on stdout at exit `0`, and `unset-api-key` prints `{status: "unset"}` or `{status: "absent"}` with `api_key_set: false`. `test-connection` answers one object carrying `reachable`, `endpoint`, `model`, `key_source`, `reply`, `latency_ms` and `tokens`. Every refusal puts `{error}` on `stderr` at exit `2`; where the human form printed a second guidance line the object carries it as `remedy`, and an unknown action lists `valid_actions`. A `set-base-url` refusal for an origin change with a stored key carries `{error, remedy}` and leaves both the old URL and the key on disk. `key_source` names which source won (`env` / `config` / `none`) rather than any part of the value.
 
-Sources:
 
 - [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 - [src/cli/config.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config.ts)
@@ -65,7 +64,6 @@ The `Difficulty` type is a union of `'beginner'`, `'intermediate'`, and `'advanc
 - Strings: Case-insensitive matching for canonical names. Stringified numbers are parsed and mapped using the number logic [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 - Fallback: Defaults to `intermediate` for null, undefined, or invalid inputs [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 
-Sources:
 
 - [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 - [test/types-difficulty.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/types-difficulty.test.ts)
@@ -92,7 +90,6 @@ Each CLI command has a corresponding TypeScript interface that defines its accep
 
 The `adoptCommand` utilizes `AdoptOptions` to initialize a note's frontmatter. It validates that the difficulty provided matches valid inputs (beginner, intermediate, advanced, or 1-5) before calling `normalizeDifficulty`[src/cli/adopt.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/adopt.ts)
 
-Sources:
 
 - [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 - [src/cli/adopt.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/adopt.ts)
@@ -122,7 +119,6 @@ flowchart TD
     LC --> PC
 ```
 
-Sources:
 
 - [src/cli/config.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config.ts)
 - [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
@@ -151,7 +147,6 @@ flowchart LR
     UF --> AW
 ```
 
-Sources:
 
 - [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 - [src/cli/adopt.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/adopt.ts)

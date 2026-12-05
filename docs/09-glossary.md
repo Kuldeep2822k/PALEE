@@ -79,7 +79,6 @@ flowchart LR
     D1 --> S
 ```
 
-Sources: [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)[src/engine/sm2.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/sm2.ts)[src/engine/dependency.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/dependency.ts)[src/cli/adopt.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/adopt.ts)
 
 ---
 
@@ -118,7 +117,6 @@ sequenceDiagram
     Lock->>FS: rmdirSync(hash.lockdir)
 ```
 
-Sources: [src/storage/lock.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/lock.ts)[src/storage/lock.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/lock.ts)[src/cli/adopt.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/adopt.ts)
 
 ---
 
@@ -175,7 +173,6 @@ classDiagram
     HotMemoryData --> Topic
 ```
 
-Sources: [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)[src/cli/session.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/session.ts)[planning/memory_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/memory_design.md?plain=1)
 
 `dependencies` is a storage-input alias. `normalizeDependencies` in `src/storage/dependencies.ts` unions it into `depends_on` at the storage boundary; the engine reads only `depends_on`.
 
@@ -190,4 +187,3 @@ Sources: [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.
 | CST | Concrete Syntax Tree | Used by the `yaml` library to preserve comments and formatting during frontmatter updates [src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts) |
 | DFS | Depth-First Search | Traversal strategy inside the iterative Tarjan SCC pass and Johnson enumeration; the outer cycle detector is SCC-based [src/engine/dependency.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/dependency.ts) |
 
-Sources: [src/storage/lock.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/lock.ts)[src/engine/dependency.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/dependency.ts)

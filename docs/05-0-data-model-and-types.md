@@ -17,6 +17,8 @@ This section serves as a technical reference for the TypeScript interfaces and t
 
 The data model is designed to be serialized into Markdown frontmatter or JSON files, providing a bridge between the "Natural Language Space" (Markdown notes) and the "Code Entity Space" (the Engine Core).
 
+## Overview
+
 ### System Data Mapping
 
 The following diagram illustrates how high-level system concepts map to specific code entities within the `src/types.ts` file.
@@ -53,7 +55,6 @@ flowchart LR
     E --> G
 ```
 
-Sources: [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 
 ---
 
@@ -68,7 +69,6 @@ The learning model is centered around the `Topic` interface, which represents th
 
 For details on how these fields are used in the SRS algorithm and frontmatter, see [Topic and Assessment Schema](./05-1-topic-and-assessment-schema.md).
 
-Sources: [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 
 ---
 
@@ -84,7 +84,6 @@ PALEE uses a strict `Difficulty` union type: `'beginner' | 'intermediate' | 'adv
 | Numeric | `4`, `5` or `"4"`, `"5"` | `'advanced'` |
 | Fallback | `null`, `undefined`, "expert" | `'intermediate'` |
 
-Sources: [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)[test/types-difficulty.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/types-difficulty.test.ts)
 
 ---
 
@@ -155,7 +154,6 @@ function formatSessionSummary(session: Session): string {
 - **`HotMemoryData`**: Represents the runtime state stored in `.palee/hot.md`, caching `memory_id`, `active_topic`, `last_session`, and `updated_at` [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts).
 - **`LockData`**: Payload written into `.palee/locks/<hash>.lockdir/<lock_id>.json` containing `lock_id`, `target`, `pid`, `hostname`, and `created_at` [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts).
 
-Sources: [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)[src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts)
 
 ---
 
@@ -163,7 +161,7 @@ Sources: [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.
 
 These types support the internal workings of the storage layer and the command-line interface.
 
-- **`PaleeConfig`**: Defines user environment settings in `config.json`, including `vaultPath`, `aiProvider`, and `model`. The file is read from `$PALEE_CONFIG_DIR` when set — otherwise the per-user `%LOCALAPPDATA%\palee` on Windows, the per-user `~/.config/palee` elsewhere — so each user account keeps its own default vault path, provider and model [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)[src/cli/config.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config.ts).
+- **`PaleeConfig`**: Defines user environment settings in `config.json`, including `vaultPath`, `aiProvider`, and `model`. The file is read from `$PALEE_CONFIG_DIR` when set — otherwise the per-user `%LOCALAPPDATA%\palee` on Windows, the per-user `~/.config/palee` elsewhere — so each user account keeps its own default vault path, provider and model [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts) [src/cli/config.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config.ts).
 - **`CacheEntry<T>`**: Generic schema for in-memory file cache entries tracking `mtime`, `size`, `fingerprint`, `data`, and `lastVerified` [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts).
 - **`FrontmatterResult`**: Result object from CST parsing holding `frontmatter`, `body`, `raw`, `doc`, and optional `error` [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts).
 - **`ValidationError` & `ValidationResult`**: Vault integrity error representations (`duplicate_id`, `missing_dependency`, `cycle`) and aggregated validation status [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts).
@@ -171,7 +169,6 @@ These types support the internal workings of the storage layer and the command-l
 
 For details on configuration paths and CLI flags, see [Configuration and CLI Option Types](./05-2-configuration-and-cli-option-types.md).
 
-Sources: [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 
 ---
 
@@ -199,6 +196,5 @@ flowchart LR
     TN --> VE
 ```
 
-Sources: [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 
 > **Gating semantics (ADR cross-references).** How a `depends_on` list is interpreted is not a plain graph walk: the additive `depends_on_source` field makes `toc`/`tie` edges advisory (never gating) while an absent or unrecognized label gates fail-closed — the binding rule is ADR-0009. Identity of a node across renames (`palee_id`, the value a rename preserves) is ADR-0015, and the storage-normalization of `depends_on`/`dependencies` with byte-fidelity on any frontmatter rewrite is ADR-0016.

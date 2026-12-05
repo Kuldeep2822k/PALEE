@@ -60,3 +60,17 @@ features:
     title: Developer & Pipeline Ready
     details: High performance CLI built in TypeScript with machine-readable JSON output (--json / PALEE_JSON) and 96.7% line coverage, enforced at 96% in CI.
 ---
+
+## Documentation map
+
+New to PALEE: [Getting Started](./01-1-getting-started.md) → [CLI Commands](./02-0-cli-commands.md) → [Architecture Overview](./01-2-architecture-overview.md).
+
+The chapters below follow the runtime path, not the source tree:
+
+- **Use it** — [Getting Started](./01-1-getting-started.md), [Topic Management](./02-1-topic-management-commands.md), [Review and Scheduling](./02-2-review-and-scheduling-commands.md), [Reporting](./02-3-reporting-commands.md), [Session Management](./02-4-session-management-command.md).
+- **Understand it** — [Architecture Overview](./01-2-architecture-overview.md), [Application Layer](./02-5-application-layer.md), [Engine Core](./03-0-engine-core.md), [SM-2](./03-1-sm2-spaced-repetition-algorithm.md), [Dependency Graph](./03-2-dependency-graph-engine.md), [Curriculum Chaining](./02-6-curriculum-chaining.md).
+- **Trust it** — [Storage Layer](./04-0-storage-layer.md), [Atomic Writes](./04-1-frontmatter-parser-and-atomic-writes.md), [File Locking](./04-2-file-locking.md), [Validation Architecture](./04-5-validation-architecture.md), [Safety Model](./04-6-safety-model.md).
+- **Work on it** — [Testing](./06-0-testing.md), [CI/CD](./07-0-cicd-and-release-pipeline.md), [Planning Documents](./08-0-planning-and-design-documents.md), [ADRs](./adr/README.md), [Glossary](./09-glossary.md).
+
+For the diagram-heavy, long-form treatment, see the [deep architecture site](https://kuldeep2822k.github.io/palee-architecture/). The CLI pages are the current-state reference; the deep site is the explanatory companion.
+

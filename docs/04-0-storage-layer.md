@@ -18,7 +18,7 @@ description: "The Storage Layer treats the Obsidian vault as the canonical sourc
 
 :::
 
-The Storage Layer is responsible for managing the Obsidian vault as the canonical source of truth[planning/storage_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/storage_design.md?plain=1) It ensures that all modifications to Markdown notes are safe, non-destructive, and conflict-aware. By treating the vault as a filesystem-based database, PALEE allows users to use their own editors (like Obsidian) while providing a robust interface for the engine core.
+The Storage Layer is responsible for managing the Obsidian vault as the canonical source of truth [planning/storage_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/storage_design.md?plain=1) It ensures that all modifications to Markdown notes are safe, non-destructive, and conflict-aware. By treating the vault as a filesystem-based database, PALEE allows users to use their own editors (like Obsidian) while providing a robust interface for the engine core.
 
 ## The File-Safety Contract & Storage Isolation Layer
 
@@ -78,7 +78,6 @@ flowchart LR
     SS --> SessionsDir
 ```
 
-Sources:[src/storage/vault-walker.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/vault-walker.ts)[src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts)[src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/atomic-write.ts)[src/storage/lock.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/lock.ts)[src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts)
 
 ---
 
@@ -88,7 +87,6 @@ This component handles the low-level manipulation of Markdown files. It uses a Y
 
 For details, see [Frontmatter Parser and Atomic Writes](./04-1-frontmatter-parser-and-atomic-writes.md).
 
-Sources:[src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts)[src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/atomic-write.ts)
 
 ### 4.2 File Locking
 
@@ -96,7 +94,6 @@ PALEE implements a cooperative locking mechanism using directory creation (`mkdi
 
 For details, see [File Locking](./04-2-file-locking.md).
 
-Sources:[src/storage/lock.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/lock.ts)[planning/storage_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/storage_design.md?plain=1)
 
 ### 4.3 Vault Walker and File Cache
 
@@ -104,7 +101,6 @@ The `walkVault` function recursively discovers Markdown files while strictly ign
 
 For details, see [Vault Walker and File Cache](./04-3-vault-walker-and-file-cache.md).
 
-Sources:[src/storage/vault-walker.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/vault-walker.ts)[src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts)
 
 ### 4.4 Session Memory Storage
 
@@ -112,7 +108,6 @@ The `.palee/` directory acts as the engine's working memory. It stores canonical
 
 For details, see [Session Memory Storage](./04-4-session-memory-storage.md).
 
-Sources:[src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts)[src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts)[src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts)
 
 ---
 
@@ -142,4 +137,3 @@ sequenceDiagram
     AW-->>CLI: Success
 ```
 
-Sources:[src/storage/vault-walker.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/vault-walker.ts)[src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts)[src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts)[src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/atomic-write.ts)

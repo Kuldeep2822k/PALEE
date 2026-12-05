@@ -6,6 +6,8 @@ Everything here is derived from the repo, but the counts are a dated snapshot: t
 scripts that produced them are not in this repository, so nothing here regenerates
 in place (see [Provenance](#provenance)).
 
+For the current-state reference, see the [CLI documentation](https://kuldeep2822k.github.io/cli/) and the [deep architecture site](https://kuldeep2822k.github.io/palee-architecture/). This directory is evidence, not a live specification.
+
 ## Status against `main`
 
 The scan is nine days old and the repo moved under it. Eight source files postdate
@@ -43,15 +45,6 @@ this caveat is the bug.
 | [`layer-summary.dot`](layer-summary.dot) | Graphviz DOT | The same data collapsed to **6 layer nodes / 18 inter-layer edges** with counts |
 | [`validation-detail.dot`](validation-detail.dot) | Graphviz DOT | `src/validation` and everything it touches — the layer no architecture doc names |
 | [`boundary-exceptions.dot`](boundary-exceptions.dot) | Graphviz DOT | The 2 rule contradictions, 2 facade divergences and 3 coupling hotspots, each cited to `file:line` |
-
-### Rendered images
-
-Already generated into [`export/`](export/) — each view exists as both `.svg` (zoomable) and `.png`:
-
-[`export/layer-summary.svg`](export/layer-summary.svg) · [`export/boundary-exceptions.svg`](export/boundary-exceptions.svg) · [`export/validation-detail.svg`](export/validation-detail.svg) · [`export/dependency-graph.svg`](export/dependency-graph.svg)
-
-
-`04-stakeholder-explainer.md` carries Mermaid versions of the layer and `palee review` views, so they render in the existing VitePress site without new tooling.
 
 ## Provenance
 

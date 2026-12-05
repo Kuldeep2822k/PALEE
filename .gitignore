@@ -7,6 +7,7 @@ coverage/
 *.tgz
 docs/.vitepress/dist/
 docs/.vitepress/cache/
+architecture/export/
 .agents/
 skills-lock.json
 TEST_READY.md
