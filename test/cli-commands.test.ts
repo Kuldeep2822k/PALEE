@@ -3,8 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
-import { PALEE_ARGV } from './palee-cli';
+import { runCLI } from './harness';
 import { parseFrontmatter, computeFingerprint, updateFrontmatter } from '../src/storage/frontmatter';
 import { Lock } from '../src/storage/lock';
 import { atomicWrite, isConflictError } from '../src/storage/atomic-write';
@@ -36,20 +35,6 @@ describe('CLI Commands', () => {
     }
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
-
-  function runCLI(args: string[], extraEnv: NodeJS.ProcessEnv = {}): { status: number | null, stdout: string, stderr: string } {
-    const result = spawnSync(process.execPath, [...PALEE_ARGV, ...args], {
-      cwd: path.resolve(__dirname, '..'),
-      env: { ...process.env, PALEE_CONFIG_DIR: tempDir, ...extraEnv },
-      encoding: 'utf8',
-      stdio: 'pipe',
-    });
-    return {
-      status: result.status,
-      stdout: result.stdout || '',
-      stderr: result.stderr || '',
-    };
-  }
 
   test('config set-vault points to directory', () => {
     const result = runCLI(['config', 'set-vault', vaultDir]);
@@ -482,7 +467,7 @@ last_reviewed_at: "2026-08-24"
       // differ by one: this is the zone where `toISOString().split('T')[0]`
       // reported yesterday's assessment as today's, and where round-tripping the
       // date-only field would move the reviewed day back.
-      const result = runCLI(['progress', '--topic', 'T-local-date'], { TZ: 'America/Los_Angeles' });
+      const result = runCLI(['progress', '--topic', 'T-local-date'], { env: { TZ: 'America/Los_Angeles' } });
       assert.strictEqual(result.status, 0, result.stdout + result.stderr);
       assert.match(
         result.stdout,
@@ -513,7 +498,7 @@ assessed_at: "2026-9-1Z"
 `,
         'utf8'
       );
-      const legacy = runCLI(['progress', '--topic', 'T-local-date-legacy'], { TZ: 'America/Los_Angeles' });
+      const legacy = runCLI(['progress', '--topic', 'T-local-date-legacy'], { env: { TZ: 'America/Los_Angeles' } });
       assert.strictEqual(legacy.status, 0, legacy.stdout + legacy.stderr);
       assert.match(
         legacy.stdout,

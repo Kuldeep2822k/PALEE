@@ -32,7 +32,7 @@ Integration and smoke tests in PALEE ensure that the CLI commands, storage layer
 
 ## 1. CLI Subprocess Integration Tests
 
-Subprocess integration tests spawn real child processes through the shared launcher in `test/palee-cli.ts` — the prebuilt `dist/bin/palee.js` in normal runs, the TypeScript sources behind `--import tsx` under coverage (ADR-0029). They run in isolated OS temporary directories and verify end-to-end command execution, flag handling, environment variable redirection, and disk mutation.
+Subprocess integration tests spawn real child processes through the shared launcher `runCLI` in `test/harness/run-cli.ts`, which launches the argv from `test/palee-cli.ts` — the prebuilt `dist/bin/palee.js` in normal runs, the TypeScript sources behind `--import tsx` under coverage (ADR-0029). They run in isolated OS temporary directories and verify end-to-end command execution, flag handling, environment variable redirection, and disk mutation. Suites share the same harness for temp vaults (`createTempVault`), in-process `fs` patches (`withFsSpy`), console capture, and note fixtures; `test/harness-guard.test.ts` rejects a new per-suite `runCLI`.
 
 ### Command Pipeline Suite (`test/cli-commands.test.ts`)
 
@@ -59,7 +59,7 @@ Tests in `test/cli-adopt-batch.test.ts` verify multi-note batch onboarding:
 flowchart TD
     subgraph Subprocess ["Subprocess Integration Flow"]
         TestFile["test/cli-commands.test.ts<br/>test/cli-adopt-batch.test.ts"]
-        Helper["runCLI() Helper"]
+        Helper["runCLI()<br/>test/harness/run-cli.ts"]
         ChildProc["Child Process<br/>dist/bin/palee.js normally<br/>bin/palee.ts via tsx in coverage"]
         TempVault["Isolated Temp Vault (PALEE_CONFIG_DIR)"]
         Frontmatter["YAML Frontmatter on Disk"]

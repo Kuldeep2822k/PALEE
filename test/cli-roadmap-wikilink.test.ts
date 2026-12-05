@@ -3,8 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execSync } from 'node:child_process';
-import { PALEE_CMD } from './palee-cli';
+import { runCLI } from './harness';
 import { parseFrontmatter } from '../src/storage/frontmatter';
 
 describe('CLI Roadmap Wikilink + --auto-chain Integration (Issue #73, INV-47, INV-48)', () => {
@@ -17,29 +16,6 @@ describe('CLI Roadmap Wikilink + --auto-chain Integration (Issue #73, INV-47, IN
   after(() => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
-
-  /**
-   * Runs the real CLI through the shared launch command (`PALEE_CMD`: the
-   * prebuilt dist entry normally, the TypeScript sources behind tsx under
-   * coverage) with `PALEE_CONFIG_DIR` pointed at {@link configDir}; captures
-   * exit status, stdout and stderr instead of throwing on a non-zero exit.
-   * Args containing glob/space characters are shell-quoted.
-   */
-  function runCLI(args: string[], configDir: string): { status: number; stdout: string; stderr: string } {
-    try {
-      const escapedArgs = args.map((arg) => (/[*?[\]\s,]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg));
-      const stdout = execSync(`${PALEE_CMD} ${escapedArgs.join(' ')}`, {
-        cwd: path.resolve(__dirname, '..'),
-        env: { ...process.env, PALEE_CONFIG_DIR: configDir },
-        encoding: 'utf8',
-        stdio: 'pipe',
-      });
-      return { status: 0, stdout, stderr: '' };
-    } catch (e: unknown) {
-      const err = e as { status?: number; stdout?: string; stderr?: string };
-      return { status: err.status ?? 1, stdout: err.stdout || '', stderr: err.stderr || '' };
-    }
-  }
 
   /** Creates a fresh vault with the given relPath -> content files and points config at it. */
   function freshVault(files: Record<string, string>): { vaultDir: string; configDir: string } {

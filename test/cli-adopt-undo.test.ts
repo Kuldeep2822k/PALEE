@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { runCLI } from './harness';
 import { spawnSync } from 'node:child_process';
 import { PALEE_ARGV, CLI_SPAWN_TIMEOUT_MS } from './palee-cli';
 import { Lock, walkVault } from '../src/storage';
@@ -40,18 +41,6 @@ describe('palee adopt --undo reverses adoption without touching authored content
     delete process.env.PALEE_CONFIG_DIR;
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
-
-  /** Runs the real CLI in a child process against this suite's vault. */
-  function runCLI(args: string[]): { status: number | null; stdout: string; stderr: string } {
-    const result = spawnSync(process.execPath, [...PALEE_ARGV, ...args], {
-      cwd: path.resolve(__dirname, '..'),
-      env: { ...process.env, PALEE_CONFIG_DIR: tempDir },
-      encoding: 'utf8',
-      stdio: 'pipe',
-      timeout: CLI_SPAWN_TIMEOUT_MS,
-    });
-    return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
-  }
 
   /** Writes one note into the vault root and returns its vault-relative path. */
   function writeNote(name: string, content: string): string {

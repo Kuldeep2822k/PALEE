@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { runPalee } from './e2e/test-env';
+import { runCLI } from './harness';
 import { parseFrontmatter } from '../src/storage/frontmatter';
 import migrateCommand, { predecessorIntact, type StoredTie } from '../src/cli/migrate';
 
@@ -24,24 +24,6 @@ describe('CLI Migrate stored tie labels (PAL-205 #237)', () => {
   after(() => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
-
-  /**
-   * Runs the real CLI in a child process against an isolated config dir.
-   *
-   * @param args - Arguments after `bin/palee.ts`
-   * @param configDir - Value of `PALEE_CONFIG_DIR` for the run
-   * @returns The exit status with captured stdout and stderr
-   *
-   * @remarks
-   * The shared helper launches the same dist/tsx entry the other suites use, so
-   * this suite cannot drift onto a different runtime than they do. Arguments
-   * travel as an argv array — a vault path with a space or a glob reaches the
-   * CLI as one word, with nothing to quote or escape — and every spawn carries
-   * the helper's 120 s budget instead of blocking the worker indefinitely.
-   */
-  function runCLI(args: string[], configDir: string): { status: number; stdout: string; stderr: string } {
-    return runPalee(args, configDir);
-  }
 
   /**
    * Writes hand-made pre-#234 frontmatter into a temp vault and points a temp
