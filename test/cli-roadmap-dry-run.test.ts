@@ -3,8 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
-import { PALEE_ARGV } from './palee-cli';
+import { runCLI } from './harness';
 import { parseFrontmatter } from '../src/storage/frontmatter';
 
 /**
@@ -27,17 +26,6 @@ describe('roadmap --dry-run prints the write plan and changes no bytes (#309)', 
   after(() => {
     for (const dir of created) fs.rmSync(dir, { recursive: true, force: true });
   });
-
-  /** Runs the real CLI in a child process against a throwaway vault. */
-  function runCLI(configDir: string, args: string[]): { status: number | null; stdout: string; stderr: string } {
-    const result = spawnSync(process.execPath, [...PALEE_ARGV, ...args], {
-      cwd: path.resolve(__dirname, '..'),
-      env: { ...process.env, PALEE_CONFIG_DIR: configDir },
-      encoding: 'utf8',
-      stdio: 'pipe',
-    });
-    return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
-  }
 
   /**
    * Vault: `head.md` (T-head) already depends on `T-out` (outside the
@@ -119,7 +107,7 @@ describe('roadmap --dry-run prints the write plan and changes no bytes (#309)', 
     const { base, vault, yaml } = makeVault('plan');
     const before = snapshotVault(vault);
 
-    const result = runCLI(base, ['roadmap', '--from', yaml, '--auto-chain', '--dry-run', '--yes']);
+    const result = runCLI(['roadmap', '--from', yaml, '--auto-chain', '--dry-run', '--yes'], base);
     const out = result.stdout + result.stderr;
 
     assert.strictEqual(result.status, 0, `expected exit 0: ${out}`);
@@ -147,7 +135,7 @@ describe('roadmap --dry-run prints the write plan and changes no bytes (#309)', 
 
     // Non-interactive stdin, no `--yes`: the early return happens before the
     // confirm gate, so a run that writes nothing must not demand confirmation.
-    const result = runCLI(base, ['roadmap', '--from', yaml, '--dry-run']);
+    const result = runCLI(['roadmap', '--from', yaml, '--dry-run'], base);
     const out = result.stdout + result.stderr;
 
     assert.strictEqual(result.status, 0, `expected exit 0: ${out}`);
@@ -161,7 +149,7 @@ describe('roadmap --dry-run prints the write plan and changes no bytes (#309)', 
     const { base, vault, yaml } = makeVault('create', true);
     const before = snapshotVault(vault);
 
-    const result = runCLI(base, ['roadmap', '--from', yaml, '--dry-run', '--yes']);
+    const result = runCLI(['roadmap', '--from', yaml, '--dry-run', '--yes'], base);
     const out = result.stdout + result.stderr;
 
     assert.strictEqual(result.status, 0, out);
@@ -180,13 +168,13 @@ describe('roadmap --dry-run prints the write plan and changes no bytes (#309)', 
       ['topics:', '  - id: T-head', '    title: Head', '    path: head.md', '    depends_on: [T-ghost]', ''].join('\n')
     );
 
-    const dry = runCLI(base, ['roadmap', '--from', yaml, '--dry-run', '--yes']);
+    const dry = runCLI(['roadmap', '--from', yaml, '--dry-run', '--yes'], base);
     assert.strictEqual(dry.status, 3, `a missing dependency is a validation failure under --dry-run too: ${dry.stdout}${dry.stderr}`);
     assert.match(dry.stdout + dry.stderr, /depends on missing topic: T-ghost/);
     assert.strictEqual(dry.stdout.includes('Dry-run plan'), false, 'a rejected plan must not print a plan');
     assert.deepStrictEqual(snapshotVault(vault), before);
 
-    const wet = runCLI(base, ['roadmap', '--from', yaml, '--yes']);
+    const wet = runCLI(['roadmap', '--from', yaml, '--yes'], base);
     assert.strictEqual(wet.status, 3, wet.stdout + wet.stderr);
     assert.deepStrictEqual(snapshotVault(vault), before);
   });
@@ -194,10 +182,10 @@ describe('roadmap --dry-run prints the write plan and changes no bytes (#309)', 
   test('the printed plan matches what the real import then writes', () => {
     const { base, vault, yaml } = makeVault('parity');
 
-    const dry = runCLI(base, ['roadmap', '--from', yaml, '--auto-chain', '--dry-run', '--yes']);
+    const dry = runCLI(['roadmap', '--from', yaml, '--auto-chain', '--dry-run', '--yes'], base);
     assert.strictEqual(dry.status, 0, dry.stdout + dry.stderr);
 
-    const wet = runCLI(base, ['roadmap', '--from', yaml, '--auto-chain', '--yes']);
+    const wet = runCLI(['roadmap', '--from', yaml, '--auto-chain', '--yes'], base);
     assert.strictEqual(wet.status, 0, wet.stdout + wet.stderr);
 
     // The plan promised head keeps T-out and second gains T-head; the import
