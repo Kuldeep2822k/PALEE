@@ -169,6 +169,22 @@ describe('CI workflow matrix parity (#269 release health)', () => {
     );
   });
 
+  test('every node --test launcher bounds worker fan-out', () => {
+    const pkgPath = path.resolve(__dirname, '../package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    const launchScripts = Object.entries(pkg.scripts ?? {}).filter(
+      ([name, script]) => name.startsWith('test') && (script as string).includes('node --import tsx --test')
+    );
+    assert.ok(launchScripts.length >= 3, 'precondition: shortcut scripts launch node --test');
+    for (const [name, script] of launchScripts) {
+      assert.match(
+        script as string,
+        /--test-concurrency=4/,
+        `${name} must bound worker fan-out to 4 (ADR-0029)`
+      );
+    }
+  });
+
   test('plain npm test bounds worker fan-out with the same cap as coverage', () => {
     const pkgPath = path.resolve(__dirname, '../package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));

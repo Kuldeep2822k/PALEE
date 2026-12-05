@@ -29,13 +29,12 @@ const LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 describe('relativeVaultPath: symlinked vault root (macOS temp-dir shape)', () => {
   test('symlinked root yields the same clean relative path as the direct root', () => {
     const realRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-real-root-'));
-    fs.mkdirSync(path.join(realRoot, 'sub'));
-    fs.writeFileSync(path.join(realRoot, 'topic.md'), '# T');
-    fs.writeFileSync(path.join(realRoot, 'sub', 'note.md'), '# N');
     const linkRoot = path.join(os.tmpdir(), 'palee-link-root-' + Date.now());
-    fs.symlinkSync(realRoot, linkRoot, LINK_TYPE);
-
     try {
+      fs.mkdirSync(path.join(realRoot, 'sub'));
+      fs.writeFileSync(path.join(realRoot, 'topic.md'), '# T');
+      fs.writeFileSync(path.join(realRoot, 'sub', 'note.md'), '# N');
+      fs.symlinkSync(realRoot, linkRoot, LINK_TYPE);
       // Walked through the symlink: the root is realpath'd by walkVault
       // (#122), so walked paths may sit under the resolved prefix. The
       // relative path must still be vault-relative, not `../<target>/x.md`.
@@ -65,8 +64,8 @@ describe('relativeVaultPath: symlinked vault root (macOS temp-dir shape)', () =>
   test('symlinked root does not corrupt scanner, loader, or collector paths', () => {
     const real = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-real-scan-'));
     const link = path.join(os.tmpdir(), 'palee-link-scan-' + Date.now());
-    fs.symlinkSync(real, link, LINK_TYPE);
     try {
+      fs.symlinkSync(real, link, LINK_TYPE);
       fs.writeFileSync(
         path.join(real, 'topic.md'),
         '---\npalee_schema: 1\npalee_id: T-sym\ntitle: Sym\n---\n# S\n',

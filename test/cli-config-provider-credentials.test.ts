@@ -827,10 +827,10 @@ describe('config dir guard (#316)', () => {
     assert.ok(!stderr.includes('testkey-win-acl-check'), 'the refusal must not echo the key');
   });
 
-  test('an 8.3 short-name path inside the profile is reconciled, not falsely refused', { skip: process.platform !== 'win32' }, () => {
+  test('an 8.3 short-name path inside the profile is reconciled, not falsely refused', { skip: process.platform !== 'win32' }, (t) => {
     // 8.3 reconciliation is a Windows-only concern.
     const profile = process.env.USERPROFILE;
-    if (!profile) return;
+    assert.ok(profile, 'USERPROFILE must exist on a Windows test host');
     // A real dir inside the profile; its long name is obviously storable. The CI
     // runner reached the same dir through an 8.3 alias (RUNNER~1), and the old
     // lexical realpath left that spelling intact, so the containment check refused
@@ -843,7 +843,10 @@ describe('config dir guard (#316)', () => {
         encoding: 'utf8',
         timeout: CLI_SPAWN_TIMEOUT_MS,
       }).trim();
-      if (!short || short.toLowerCase() === real.toLowerCase()) return; // 8.3 generation disabled on this volume
+      if (!short || short.toLowerCase() === real.toLowerCase()) {
+        t.skip('8.3 short-name generation is disabled on this volume');
+        return;
+      }
       assert.notStrictEqual(short, real, 'the probe must have produced a distinct short name');
       assert.strictEqual(
         isConfigDirStorableForKey(short, [profile]),

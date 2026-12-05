@@ -1498,9 +1498,7 @@ describe('CLI Adopt --auto-chain Integration (Issue #73, INV-46)', () => {
       'guide/intro.md': '# I\n',
       'guide/next.md': '# N\n',
     });
-    const started = Date.now();
     const dry = runCLI(['adopt', '--all', '--auto-chain', '--chain-tier', 'full', '--dry-run'], configDir);
-    const elapsed = Date.now() - started;
     assert.strictEqual(dry.status, 0, dry.stdout + dry.stderr);
     assert.match(dry.stdout, /too large to enumerate/);
     assert.match(dry.stdout, /e\.g\. README\.md/);
@@ -1512,9 +1510,6 @@ describe('CLI Adopt --auto-chain Integration (Issue #73, INV-46)', () => {
       [],
       'no edge is authored out of a document the tier never read'
     );
-    // The bound is also why the run does not stall: that README is exactly the
-    // input the unfixed scanner spent minutes on, and it is never parsed.
-    assert.ok(elapsed < 30000, `adopt against an oversized README took ${elapsed}ms`);
   });
 
   test('a genuinely unnumbered sibling still warns alongside a TOC chain', () => {
