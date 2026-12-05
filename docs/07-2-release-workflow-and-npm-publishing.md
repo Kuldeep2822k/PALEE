@@ -53,7 +53,6 @@ flowchart TD
     VerifyScript --> GH
 ```
 
-Sources: [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)[scripts/verify-tarball.js](https://github.com/Kuldeep2822k/cli/blob/main/scripts/verify-tarball.js)
 
 ## Job Details and Implementation
 
@@ -74,7 +73,6 @@ The validation script ensures the tarball contains only necessary production fil
 | Required | `package.json`, `dist/`, `README.md`, `LICENSE`, `dist/bin/palee.js`[scripts/verify-tarball.js](https://github.com/Kuldeep2822k/cli/blob/main/scripts/verify-tarball.js) |
 | Forbidden | `src/`, `test/`, `.github/`, `planning/`, `coverage/`[scripts/verify-tarball.js](https://github.com/Kuldeep2822k/cli/blob/main/scripts/verify-tarball.js) |
 
-Sources: [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)[scripts/verify-tarball.js](https://github.com/Kuldeep2822k/cli/blob/main/scripts/verify-tarball.js)
 
 #### The local publish path runs the same assertions
 
@@ -92,7 +90,6 @@ To ensure the pipeline is idempotent (safe to re-run), it performs a pre-check u
 
 Every value this pipeline reads from `package.json` — the version and the tarball filename — reaches its `run:` block through `env:` and is quoted at the point of use, never interpolated. `scripts/release-manifest.js` validates both before `scripts/pack-package.js` writes the `GITHUB_OUTPUT` lines every downstream job consumes, so a version that is not a release semver, or a name the registry would not accept, fails the pack job instead of reaching a credentialed runner. `scripts/verify-tarball.js` passes the filename to `tar` as a single argv element (`execFileSync`), so there is no shell to parse it.
 
-Sources: [scripts/release-manifest.js](https://github.com/Kuldeep2822k/cli/blob/main/scripts/release-manifest.js), [docs/adr/0037-manifest-values-are-data.md](https://github.com/Kuldeep2822k/cli/blob/main/docs/adr/0037-manifest-values-are-data.md), [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 
 ### 3. GitHub Release Creation (`github-release`)
 
@@ -101,7 +98,6 @@ Once the NPM publish is successful, the workflow creates a GitHub Release using 
 - Generates automatic release notes based on commit history [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 - Attaches the verified `.tgz` tarball as a release asset [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 
-Sources: [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 
 ### 4. Post-Release Smoke Test (`smoke-test`)
 
@@ -137,7 +133,6 @@ sequenceDiagram
     CLI-->>Runner: exit 0, empty-vault JSON contract
 ```
 
-Sources: [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 
 ## Distribution Configuration
 
@@ -146,4 +141,3 @@ The package contents are defined by the `files` allowlist in `package.json`; the
 - `package.json`: Always included by npm. It defines the entry points for the compiled code, and the `bin` field maps the `palee` command to `dist/bin/palee.js` [package.json](https://github.com/Kuldeep2822k/cli/blob/main/package.json)
 - `files` allowlist: Publishes `dist/src`, `dist/bin`, `dist/package.json`, and `CHANGELOG.md` [package.json](https://github.com/Kuldeep2822k/cli/blob/main/package.json). Source, tests, and planning documents are excluded by omission rather than by an ignore file.
 
-Sources: [package.json](https://github.com/Kuldeep2822k/cli/blob/main/package.json)
