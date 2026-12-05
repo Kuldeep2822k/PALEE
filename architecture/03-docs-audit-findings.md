@@ -1,7 +1,9 @@
-# PALEE docs & diagrams vs code — architecture-health audit
+# PALEE docs & diagrams vs code — 2026-09-22 architecture-health audit (historical)
+
+> **Historical record, not a live report.** This audit describes `d4e02a4` / v0.5.2. Several findings have since been fixed; the remediation status lives in the audit tracking issue. Current docs have 62 Mermaid blocks, not the 53 counted here.
 
 **Route:** `architecture-visualization` → `architecture-health` (freshness, traceability, living-architecture checks).
-**Question this answers:** *do the architecture docs and the 53 Mermaid diagrams describe the code that is actually in `src/`?*
+**Question this answers:** *did the architecture docs and the 53 Mermaid diagrams describe the code that was in `src/` on 2026-09-22?*
 **Audit date:** 2026-09-22. **Code audited:** `@kuldeep2822k/palee` v0.5.2, working tree at `d4e02a4`.
 **Branch caveat:** `d4e02a4` is on `docs/audit-remediation`, which is **18 commits ahead of and 6 behind `origin/main`**. The six missing commits are the merged fixes #196, #197, #198, #199, #200 and #189. Every finding below was therefore re-checked against `origin/main`: F1-F6 all still stand there (`AGENTS.md` still says 3-color DFS, still calls `session end` a stub, still says "No raw `fs` outside storage", still lists four layers; `docs/01-2` still says "three-layer" and still names `computeNextState`). F8's "actual location" column is **branch-specific** — `src/types.ts` is 734 lines here and 740 on main — so re-derive those numbers on whichever commit you are fixing.
 **Scope audited:** `AGENTS.md`, `README.md`, 8 ADRs, 28 docs pages (53 Mermaid blocks), `planning/*.md`, `.github/workflows/*` (9 files), `.c8rc.json`.

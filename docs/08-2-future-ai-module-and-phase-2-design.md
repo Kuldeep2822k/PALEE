@@ -54,7 +54,6 @@ sequenceDiagram
     CLI-->>User: Assessment complete & SRS updated
 ```
 
-Sources:[planning/ai_module_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/ai_module_design.md?plain=1)[planning/ai_module_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/ai_module_design.md?plain=1)
 
 ---
 
@@ -77,7 +76,6 @@ To maintain continuity without exceeding LLM context limits, PALEE uses `hot.md`
 - History Retrieval: Full session records from `.palee/sessions/S-*.md` are only fetched via the `get_session` tool when explicitly required [planning/ai_module_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/ai_module_design.md?plain=1)
 - Context Bounding: Dialogue turns exceeding a count of four are summarized to prevent unbounded token growth [planning/ai_module_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/ai_module_design.md?plain=1)
 
-Sources:[planning/ai_module_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/ai_module_design.md?plain=1)[src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts)
 
 ---
 
@@ -90,7 +88,6 @@ The `palee test <topic>` command (Phase 2) implements the Feynman technique:
 3. Multi-Dimensional Grading: The AI produces an `assessment_proposal` object containing scores for `conceptual`, `practical`, `debug`, and `feynman` pillars [planning/ai_module_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/ai_module_design.md?plain=1)
 4. Persistence: Scores are written to the topic's frontmatter (`assessment`), updating `topic_mastery`. Spaced-repetition recall scheduling (`due_at`) remains independently driven by user review records [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)
 
-Sources:[planning/PHASE_2_GAPS.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/PHASE_2_GAPS.md?plain=1)[planning/ai_module_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/ai_module_design.md?plain=1)
 
 ---
 
@@ -131,7 +128,6 @@ flowchart TD
     UserPrompt -->|"Declined"| ErrorAbort
 ```
 
-Sources:[planning/roadmap_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/roadmap_design.md?plain=1)[src/engine/dependency.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/dependency.ts)
 
 ---
 
@@ -147,4 +143,3 @@ Based on `PHASE_2_GAPS.md`, the remaining CLI and AI enhancements are scheduled 
 | Topic Resolution | Planned | Advanced matching: exact ID → title → slug → token distance [planning/invariants.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1) | `src/engine/index.ts` |
 | Transactional Fixes | Partially delivered | Three repairs ship: derived-view rebuild, mastery recompute, and review-field reset. Broader fix classes (broken dependencies, missing fields) remain planned via `fixable` metadata; see [ADR-0035](https://github.com/Kuldeep2822k/cli/blob/main/docs/adr/0035-validate-fix-partial-pillar-eligibility.md). | `validate.ts` |
 
-Sources:[planning/PHASE_2_GAPS.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/PHASE_2_GAPS.md?plain=1)[docs/adr/0008-validation-framework-decisions.md](https://github.com/Kuldeep2822k/cli/blob/main/docs/adr/0008-validation-framework-decisions.md)

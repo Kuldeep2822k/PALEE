@@ -91,7 +91,6 @@ flowchart TD
     SRI --> Sessions
 ```
 
-Sources: [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)[README.md](https://github.com/Kuldeep2822k/cli/blob/main/README.md?plain=1)[planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)
 
 ## Navigation and Learning Paths
 
@@ -139,4 +138,3 @@ sequenceDiagram
     CLI-->>User: Visual CLI output / explicit --json or PALEE_JSON
 ```
 
-Sources: [bin/palee.ts](https://github.com/Kuldeep2822k/cli/blob/main/bin/palee.ts)[planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)[README.md](https://github.com/Kuldeep2822k/cli/blob/main/README.md?plain=1)

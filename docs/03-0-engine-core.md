@@ -26,6 +26,8 @@ The engine is structured into three dedicated subsystems:
 
 ---
 
+## Overview
+
 ### Engine Architecture
 
 The engine functions as the computational core between the Storage Layer (which provides persisted Markdown frontmatter and cached topic maps) and the CLI Layer (which handles user command execution and terminal rendering).
@@ -211,7 +213,6 @@ The engine enforces strict mathematical and architectural invariants across all 
 | **Dependency** | Directed Acyclic Graph | Vault prerequisite graph must be acyclic (`detectCycle === null`) |
 | **Dependency** | Canonical Dependencies | Legacy `dependencies` aliases are unioned into `depends_on` once at the storage boundary (`normalizeDependencies`, `src/storage/dependencies.ts`); the engine reads `depends_on` only |
 
-Sources:
 - SM-2 Engine: [src/engine/sm2.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/sm2.ts)
 - Mastery Engine: [src/engine/mastery.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/mastery.ts)
 - Dependency Graph Engine: [src/engine/dependency.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/dependency.ts)
