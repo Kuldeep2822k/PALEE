@@ -36,3 +36,27 @@ jobs:
             chore
             revert
           requireScope: false
+
+  lint-pr-body:
+    name: Validate PR Body Against Template
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the base commit, never the pull request head
+        # The validator must run from trusted base code: a pull request must not
+        # be able to edit the script that judges its own body.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/check-pr-body.js
+          sparse-checkout-cone-mode: false
+
+      - name: Validate the pull request body
+        env:
+          # The body travels through the environment, never through a shell
+          # command, so markdown cannot be interpreted as shell syntax.
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: node scripts/check-pr-body.js

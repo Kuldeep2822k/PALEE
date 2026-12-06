@@ -7,7 +7,7 @@ Thanks for helping improve PALEE. The usual workflow is:
 3. Make your changes and run the verification checks below.
 4. Open a pull request.
 
-Use a [Conventional Commit](https://www.conventionalcommits.org/) title for the pull request. Before changing code, read [AGENTS.md](AGENTS.md); it contains the repository's architecture, invariants, on-disk formats, and development conventions.
+Use a [Conventional Commit](https://www.conventionalcommits.org/) title for the pull request, and fill in [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) — every section, boxes ticked. The PR Sanitizer job rejects a title that is not a Conventional Commit and a body that skips a template section or leaves its boxes unticked. Before changing code, read [AGENTS.md](AGENTS.md); it contains the repository's architecture, invariants, on-disk formats, and development conventions.
 
 ## Clone to green
 
