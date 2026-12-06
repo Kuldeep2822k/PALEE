@@ -186,6 +186,11 @@ describe('recollectAfterRepairs: notes the pass could not write', () => {
         1,
         'the drifted mastery is the finding the pass would have repaired'
       );
+      // The recollection speaks in the collector's own path spelling, which is
+      // canonical: on macOS `/var` is a symlink to `/private/var`, so a path
+      // built by hand from `os.tmpdir()` does not match what the loader recorded.
+      const collectedPath = first.topics[0]?.filePath;
+      assert.ok(collectedPath !== undefined, `the note must load as a topic: ${notePath}`);
 
       // Another writer corrected the note while the pass was running: the OCC
       // guard refuses the repair for exactly this reason, so the note is listed
@@ -199,7 +204,7 @@ describe('recollectAfterRepairs: notes the pass could not write', () => {
         'without the re-read the report keeps describing the pre-repair snapshot'
       );
 
-      const after = recollectAfterRepairs(first, { rereadFiles: [notePath], derivedViewsAttempted: false });
+      const after = recollectAfterRepairs(first, { rereadFiles: [collectedPath], derivedViewsAttempted: false });
       assert.strictEqual(
         runRules(after, [validTopicMasteryRule]).length,
         0,
