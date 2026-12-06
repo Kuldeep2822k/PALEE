@@ -426,9 +426,10 @@ async function atomicWrite(
   // destination again immediately before the rename. Four to five
   // `fs.realpathSync` calls on the *same root string* inside one write measured
   // as the single largest per-write cost (#WS7-001), so the root is resolved
-  // once here and handed to each assertion. Every assertion still canonicalises
+  // once here and handed to the first two. Every assertion still canonicalises
   // its own destination and still compares it against this root with the one
-  // `isWithinVault` predicate — the memo removes repeated work, not a check.
+  // `isWithinVault` predicate — the memo removes repeated work, not a check. The
+  // pre-rename assertion is the exception on purpose: see there.
   const resolvedVault = resolveVaultRoot(vaultPath);
   const resolvedTarget = assertContainedInVault(vaultPath, targetPath, resolvedVault);
 
@@ -509,10 +510,13 @@ async function atomicWrite(
         // destination that moved is a retryable conflict: the next call re-resolves,
         // locks the path it now resolves to, and re-reads that file's fingerprint.
         // The bound is re-asserted as the last step before the filesystem is
-        // touched, on every attempt, against the root resolved at entry: the
-        // destination is canonicalised afresh, so a component swapped for a link
-        // during the window is still seen, while the root — which no part of this
-        // operation can change — is not resolved again.
+        // touched, on every attempt, and the root is resolved again here rather
+        // than memoised: a `vaultPath` that reaches the vault through a link
+        // swapped for a different directory during `lock.acquire()` would leave
+        // this write certified against a root it no longer belongs to. OCC cannot
+        // see that — the note's own bytes are unchanged — so this is the only
+        // check that can. An unchanged root resolves to the same path above, so
+        // the ordinary case costs one `realpathSync` and still succeeds.
         if (assertContainedInVault(vaultPath, resolvedTarget, fs.realpathSync(vaultPath)) !== resolvedTarget) {
           throw occConflict(`${resolvedTarget} resolves elsewhere after the lock was taken`);
         }

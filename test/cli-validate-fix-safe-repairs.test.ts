@@ -312,6 +312,53 @@ describe('#323 validate --fix: derived views (valid-session-index / valid-hot-me
     });
   });
 
+  test('a hot.md written before the index write conflicts is reported as repaired', async () => {
+    await runInTempVault(async (vaultPath) => {
+      writeTopic(vaultPath, 'alpha.md', { palee_id: 'T-alpha', topic_mastery: 0 });
+      writeSession(vaultPath, 'S-20260830T100000-aaaa1111', 'T-alpha', '2026-08-30T10:00:00.000Z');
+      // The index already matches the canonical sessions, so hot memory is the
+      // only derived view the rebuild still has to fix.
+      writeIndex(vaultPath, indexWithRefs(['S-20260830T100000-aaaa1111']));
+      writeHot(vaultPath, {
+        palee_schema: 1,
+        memory_id: 'H-something-else',
+        last_session: 'S-does-not-exist',
+        active_topic: null,
+        started_at: null,
+        updated_at: '2026-08-30',
+      }, 'Drifted summary.\n');
+
+      const before = await captureOutput(() => validateCommand({ json: true }));
+      assert.ok(
+        ((before.out.match(/"rule_id":"valid-hot-memory"/g) ?? []).length) >= 1,
+        `expected the drift to be flagged: ${before.out}`
+      );
+
+      // A live lock on index.md — the SECOND write `rebuildHotAndIndex` performs —
+      // lets the hot.md write land and refuses the index write. That partial state
+      // is exactly what the report has to describe: one view repaired, one stale.
+      const lock = new Lock(vaultPath, path.join(vaultPath, '.palee', 'index.md'));
+      await lock.acquire();
+      try {
+        const fixed = await captureOutput(() => validateCommand({ fix: true, json: true, strict: true }));
+        const report = parseReport(fixed.out);
+        assert.deepStrictEqual(repairsOf(report), [], 'the refused rebuild repairs nothing');
+        assert.strictEqual(conflictsOf(report).length, 1, `expected one conflict: ${fixed.out}`);
+        assert.match(conflictsOf(report)[0] ?? '', /\.palee\/index\.md/);
+
+        // hot.md was written before the conflict, so the finding it motivated is
+        // gone from the disk and must be gone from the report too.
+        const fm = readFrontmatter(vaultPath, '.palee/hot.md');
+        assert.strictEqual(fm.memory_id, 'H-active');
+        assert.strictEqual(fm.last_session, 'S-20260830T100000-aaaa1111');
+        assert.strictEqual(report.warning_count, 0, `the repaired hot.md must not still be reported: ${fixed.out}`);
+        assert.strictEqual(process.exitCode, 0, `a vault whose only finding was repaired must not exit 3: ${fixed.out}`);
+      } finally {
+        lock.release();
+      }
+    });
+  });
+
   test('an incomplete snapshot refuses the rebuild instead of baking a read failure into derived state', async () => {
     await runInTempVault(async (vaultPath) => {
       writeTopic(vaultPath, 'alpha.md', { palee_id: 'T-alpha', topic_mastery: 0 });

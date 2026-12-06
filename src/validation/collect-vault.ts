@@ -20,7 +20,14 @@
 import { loadTopics } from '../storage/loader';
 import { scanNotes } from '../storage/scanner';
 import { FileCache } from '../storage/cache';
-import { loadSessions, readSessionIndex, readHotMemoryForValidation, type MemoryReadError } from '../storage/sessions';
+import {
+  loadSessions,
+  readSessionIndex,
+  readHotMemoryForValidation,
+  type LoadedSession,
+  type MemoryReadError,
+  type SessionIndexRead,
+} from '../storage/sessions';
 import type { HotMemoryRead } from '../storage/memory';
 import type { LoadedTopic } from '../storage/loader';
 import type { ValidationContext } from './types';
@@ -37,6 +44,57 @@ export interface CollectVaultOptions {
    * @remarks Snapshot-injected files never touch this cache.
    */
   cache?: FileCache<LoadedTopic>;
+}
+
+/**
+ * The memory-subsystem half of a collection: canonical sessions and both derived
+ * views.
+ */
+interface MemorySnapshot {
+  sessions: LoadedSession[];
+  sessionIndex: SessionIndexRead;
+  hotMemory: HotMemoryRead;
+  memoryReadErrors: MemoryReadError[];
+}
+
+/**
+ * Reads the memory subsystem in the one order that keeps its two halves coherent.
+ *
+ * @param vaultPath - Absolute path to the Obsidian vault root
+ * @returns Sessions, the derived index, hot memory, and any component read failure
+ *
+ * @remarks
+ * Read order matters under a concurrent `session end`: the confirmed note is
+ * written BEFORE the index is regenerated. Reading the index FIRST closes the
+ * interleaving window — every index ref observed at t1 implies its session note
+ * already existed on disk, and the sessions read at t2 > t1 must see it. The
+ * reverse order could observe a regenerated index referencing a note the earlier
+ * sessions read missed → false unknown-session warning.
+ *
+ * All three tolerate absence — a fresh vault has an empty memory subsystem and
+ * every memory rule must pass on it. Component-level read failures (sessions dir
+ * not enumerable, index/hot unreadable) are collected into
+ * `memoryReadErrors` for the `read-failure` rule rather than thrown, so a caller
+ * re-reading after a repair can clear one that was transient.
+ */
+function readMemorySnapshot(vaultPath: string): MemorySnapshot {
+  const memoryReadErrors: MemoryReadError[] = [];
+  const sessionIndex = readSessionIndex(vaultPath, memoryReadErrors);
+  const sessions = loadSessions(vaultPath, memoryReadErrors);
+  // Hot memory is a tolerant read with its own state contract (#130) — only a
+  // non-ENOENT filesystem failure throws, which becomes a component read error
+  // here instead of aborting the whole scan.
+  let hotMemory: HotMemoryRead;
+  try {
+    hotMemory = readHotMemoryForValidation(vaultPath);
+  } catch (err: unknown) {
+    hotMemory = { state: 'missing', frontmatter: null, body: '' };
+    memoryReadErrors.push({
+      path: '.palee/hot.md',
+      readError: err instanceof Error ? err.message : String(err),
+    });
+  }
+  return { sessions, sessionIndex, hotMemory, memoryReadErrors };
 }
 
 /**
@@ -108,37 +166,10 @@ function collectVault(
     cache: options.cache ?? new FileCache<LoadedTopic>(),
   });
 
-  // Memory subsystem snapshot (#41/#42/#44): sessions, the derived
-  // index, and hot memory are read in the same collection pass so a
-  // concurrent `session end` cannot make rules observe mismatched
-  // halves of the memory subsystem. All three tolerate absence — a
-  // fresh vault has an empty memory subsystem and every memory rule
-  // must pass on it. Component-level read failures (sessions dir not
-  // enumerable, index/hot unreadable) land in memoryReadErrors —
-  // the read-failure rule reports them.
-  const memoryReadErrors: MemoryReadError[] = [];
-  // Read order matters under a concurrent `session end`: the confirmed
-  // note is written BEFORE the index is regenerated. Reading the index
-  // FIRST closes the interleaving window — every index ref observed at
-  // t1 implies its session note already existed on disk, and the
-  // sessions read at t2 > t1 must see it (CodeRabbit). The reverse
-  // order could observe a regenerated index referencing a note the
-  // earlier sessions read missed → false unknown-session warning.
-  const sessionIndex = readSessionIndex(vaultPath, memoryReadErrors);
-  const sessions = loadSessions(vaultPath, memoryReadErrors);
-  // Hot memory is a tolerant read with its own state contract (#130)
-  // — only a non-ENOENT filesystem failure throws, which becomes a
-  // component read error here instead of aborting the whole scan.
-  let hotMemory: HotMemoryRead;
-  try {
-    hotMemory = readHotMemoryForValidation(vaultPath);
-  } catch (err: unknown) {
-    hotMemory = { state: 'missing', frontmatter: null, body: '' };
-    memoryReadErrors.push({
-      path: '.palee/hot.md',
-      readError: err instanceof Error ? err.message : String(err),
-    });
-  }
+  // Memory subsystem snapshot (#41/#42/#44): sessions, the derived index, and
+  // hot memory come from one read pass so a concurrent `session end` cannot make
+  // rules observe mismatched halves of the memory subsystem.
+  const { sessions, sessionIndex, hotMemory, memoryReadErrors } = readMemorySnapshot(vaultPath);
 
   return {
     vaultPath,
@@ -169,31 +200,43 @@ export default collectVault;
  * Absolute paths rather than contents: the report describes the vault as it is
  * after the pass, so the collector re-reads exactly these notes — the same bytes
  * a full second collection would have read, without re-reading the notes the
- * pass did not touch.
+ * pass did not touch. A note the pass could not write because another writer got
+ * there first belongs in this list too: OCC fired precisely because the bytes on
+ * disk are not the bytes in the snapshot.
  */
 export interface RepairRecollection {
-  /** Absolute paths of the notes the repair pass wrote */
-  writtenFiles: readonly string[];
-  /** Whether the pass regenerated `.palee/hot.md` and `.palee/index.md` */
-  derivedViewsRebuilt: boolean;
+  /**
+   * Absolute paths whose on-disk bytes may differ from the snapshot: every note
+   * the pass wrote, plus every note a concurrent writer changed under it.
+   */
+  rereadFiles: readonly string[];
+  /**
+   * Whether the pass ran `rebuildHotAndIndex`.
+   *
+   * @remarks True even when the rebuild then threw a conflict: it writes
+   * `hot.md` before `index.md`, so a conflict on the second file still leaves the
+   * first rewritten, and the snapshot's copy of both is no longer evidence.
+   */
+  derivedViewsAttempted: boolean;
 }
 
 /**
  * Rebuilds the validation context for the post-repair report.
  *
  * @param context - The snapshot the findings and repairs came from
- * @param recollection - What the repair pass wrote (see {@link RepairRecollection})
+ * @param recollection - What the repair pass changed (see {@link RepairRecollection})
  * @returns A context reflecting the post-repair state
  *
  * @remarks
  * WS7-003: `validate --fix` used to call {@link collectVault} a second time,
  * re-reading and re-parsing the entire vault after repairing one note (206 reads
  * for 102 unique paths on a 100-note vault). The first snapshot is still valid
- * for every note the pass did not write, so only those notes are re-read, and the
- * derived views are re-read only when the pass rebuilt them. The guarantee that
- * the report sees post-write bytes for every changed file is unchanged: each
- * written path is re-read here, and a file that is no longer readable is carried
- * as a read failure exactly as a fresh collection would report it.
+ * for every note the pass did not write, so only the notes whose bytes can have
+ * changed are re-read, and the memory subsystem only when the pass touched it.
+ * The guarantee that the report sees post-write bytes for every changed file is
+ * unchanged: each such path is re-read here, and a file that is no longer
+ * readable is carried as a read failure exactly as a fresh collection would
+ * report it.
  *
  * Two deliberate leftovers of the old second pass go with it: a note that was
  * unreadable during collection is re-read too (it may have been transiently
@@ -204,7 +247,7 @@ function recollectAfterRepairs(
   context: ValidationContext,
   recollection: RepairRecollection
 ): ValidationContext {
-  const reread = new Set<string>(recollection.writtenFiles);
+  const reread = new Set<string>(recollection.rereadFiles);
   for (const note of context.notes) {
     if (note.readError !== undefined) reread.add(note.absolutePath);
   }
@@ -259,36 +302,39 @@ function recollectAfterRepairs(
     }
   }
 
+  let sessions = context.sessions;
   let sessionIndex = context.sessionIndex;
   let hotMemory = context.hotMemory;
   let memoryReadErrors = context.memoryReadErrors;
 
-  if (recollection.derivedViewsRebuilt) {
-    // The rebuild refuses an incomplete snapshot (`readIncomplete`), so there can
-    // be no session-note or component read failure to preserve here: both derived
-    // views are simply the files the pass has just written.
-    memoryReadErrors = [];
-    sessionIndex = readSessionIndex(context.vaultPath, memoryReadErrors);
-    try {
-      hotMemory = readHotMemoryForValidation(context.vaultPath);
-    } catch (err: unknown) {
-      hotMemory = { state: 'missing', frontmatter: null, body: '' };
-      memoryReadErrors.push({
-        path: '.palee/hot.md',
-        readError: err instanceof Error ? err.message : String(err),
-      });
-    }
+  if (
+    recollection.derivedViewsAttempted ||
+    memoryReadErrors.length > 0 ||
+    sessions.some((session) => session.readError !== undefined)
+  ) {
+    // Three ways the snapshot's memory half stops being evidence, all served by
+    // one re-read:
+    // - the pass attempted a rebuild, which writes `hot.md` before `index.md`
+    //   and may have been interrupted between them by a conflict;
+    // - a component read failed during collection (a transient lock, a directory
+    //   in place of a file), so the error the report carries may already be gone;
+    // - a session note was unreadable for the same reason.
+    // Re-reading both derived views AND the sessions they refer to is what keeps
+    // the report from pairing a regenerated index with the pre-repair session
+    // list, which would report a session that is on disk as unknown.
+    ({ sessions, sessionIndex, hotMemory, memoryReadErrors } = readMemorySnapshot(context.vaultPath));
   }
 
   const readIncomplete =
     notes.some((note) => note.readError !== undefined) ||
-    context.sessions.some((session) => session.readError !== undefined) ||
+    sessions.some((session) => session.readError !== undefined) ||
     memoryReadErrors.length > 0;
 
   return {
     ...context,
     notes,
     topics,
+    sessions,
     sessionIndex,
     hotMemory,
     memoryReadErrors,
