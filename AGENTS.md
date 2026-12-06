@@ -63,7 +63,7 @@ Topic frontmatter is flat (`LoadedTopic`), not the nested Phase-2 `Topic`/`Asses
 
 `parseFrontmatter` strips one leading UTF-8 BOM; a leading blank line still yields `null` and skips the note, though `adopt` writes its own head. Do not normalise the blank line between frontmatter and body — it changes fingerprints.
 
-Session ids are `S-<YYYYMMDDTHHMMSS>-<8 hex>` and drafts `DRAFT-S-<8 hex>`. A zero-byte session file still loads with no frontmatter and `valid-session-schema` reports it as an error; rebuilds skip it, and only an explicit recovery action — `save` or `discard` at `session start` — deletes a draft (`docs/04-4`, ADR-0019).
+Session ids are `S-<YYYYMMDDTHHMMSS>-<8 hex>` and drafts `DRAFT-S-<8 hex>`. A zero-byte session file still loads with no frontmatter and `valid-session-schema` reports it as an error; rebuilds skip it. `session end` retires the draft checkpoints its own scan consumed, and `session start` recovery (`save` or `discard`) deletes an orphaned draft — a locked, changed or unverifiable checkpoint stays put and is reported (`docs/04-4`, ADR-0019).
 
 ## Docs map
 
