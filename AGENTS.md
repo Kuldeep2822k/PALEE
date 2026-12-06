@@ -9,7 +9,7 @@ This file routes; it does not own the details. Durable rules live in `docs/`, `p
 1. Vault writes go through `atomicWrite` + `Lock` in `src/storage/`; never bare `fs` on notes. Pass the prior `computeFingerprint` as `expectedFingerprint`; a mismatch is an OCC conflict and must leave the target untouched.
 2. Exit codes are a contract: 0 success, 1 partial failure (a skipped roadmap import, `session end` cleanup), 2 usage/config, 3 validation, 4 OCC/lock conflict, 5 unexpected. Use `ExitCode`/`exitCodeFor()`; the lint rule rejects numeric `process.exitCode` writes. `validate --fix` reports a conflict-skipped repair in `conflicts[]`/`repair_conflicts[]` and keeps the severity-based code.
 3. Set `process.exitCode = N; return;`. Never `process.exit()` — it discards queued stdout and truncates piped JSON.
-4. Non-AI commands open no sockets and no DNS. `--json` is explicit (`--json` or `PALEE_JSON`); piping alone stays human-readable. Human output is plain text — no ANSI, no progress bars, no tables outside the `dashboard` banner box.
+4. Non-AI commands open no sockets and no DNS themselves — the update notice asks `npm` in a child, TTY-only, once a day, and `PALEE_NO_UPDATE_CHECK` opts out. `--json` is explicit (`--json` or `PALEE_JSON`); piping alone stays human-readable. Human output is plain text — no ANSI, no progress bars, no tables outside the `dashboard` banner box.
 5. Preserve note body bytes. `updateFrontmatter` is CST-preserving: unknown keys, comments, ordering, block scalars, aliases and tags survive; malformed frontmatter throws rather than silently rewriting.
 6. No new runtime dependencies. Production deps are `commander` and `yaml`; no native modules, no SQLite.
 7. Schema is 1. Schema migrations write only under `--fix`; `migrate --relabel-ties` is the label-only exception; `--dry-run` writes nothing.
@@ -49,11 +49,11 @@ CI also runs the built artifact on the Node floor. Do not add a second build ste
 
 These are the ones a plausible refactor breaks without a red test today. The full register is `planning/invariants.md` (INV-01…INV-49); cite IDs, never line numbers.
 
-**SM-2** (`src/engine/sm2.ts`, INV-12…20) — integer quality 0-5, the 1/6/n interval sequence, the 36,500-day cap, the EF formula/floor/rounding and the `quality < 3` reset are INV-12…19; due dates add calendar days in the vault timezone (INV-20). Defined in `docs/03-1`, pinned by `test/engine-sm2.test.ts`. Changing one needs a new ADR and a register update (§Decisions).
+**SM-2** (`src/engine/sm2.ts`, INV-12…20) — quality bounds, the 1/6/n interval sequence and cap, the EF formula/floor/rounding and the `quality < 3` reset are INV-12…19; due-date calendar math is INV-20. Values live in `planning/invariants.md` — read them before changing the engine; `test/engine-sm2.test.ts` pins them. Changing one needs an ADR and a register update (§Decisions).
 
-**Dependencies** (`src/engine/dependency.ts`, INV-24…26) — a missing prerequisite blocks and warns (INV-24), cycles are quarantined with their exact path (INV-25), unlock scoring stays bounded (INV-26). The readiness threshold is `MASTERY_THRESHOLD` in `src/engine/mastery.ts` — import it, never re-hardcode `0.7`; the readiness gate skips archived topics. See `docs/03-2`.
+**Dependencies** (`src/engine/dependency.ts`, INV-24…26) — missing prerequisites block and warn, cycles are quarantined with their exact path, unlock scoring stays bounded. The readiness threshold is `MASTERY_THRESHOLD` in `src/engine/mastery.ts` — import it, never re-hardcode; the readiness gate skips archived topics. See `docs/03-2`.
 
-**Storage** (`src/storage/`, INV-01…11) — body bytes and unknown keys survive an update (INV-01, INV-02), OCC (INV-03), a second writer exits 4 (INV-04), heartbeat/staleness/quarantine/retry (INV-05…09), the walker skips excluded dirs and symlinks (INV-10), a malformed note warns without aborting the scan (INV-11). `hot.md` and `index.md` are derived and rebuilt, never canonical (INV-45).
+**Storage** (`src/storage/`, INV-01…11) — body and unknown-key preservation, OCC, the lock contract, walker exclusions, the malformed-note warning; `hot.md` and `index.md` are derived and rebuilt, never canonical (INV-45).
 
 **Output** (`src/cli/`) — `--json` carries no terminal-active characters (INV-30); `TERMINAL_ACTIVE_CHARACTERS` lives in `src/text-safety.ts` and is applied at the display sink `src/cli/display-safety.ts`. Declaring `--json` means: wrap the handler in try/catch, call `emitError` (`src/cli/onboarding.ts`), set `exitCodeFor(e)`. Human-only commands declare no `--json` and never re-derive JSON mode from `process.argv` — `bin/palee.ts` gates the fatal handler on `actionDeclaresJson`.
 
@@ -63,7 +63,7 @@ Topic frontmatter is flat (`LoadedTopic`), not the nested Phase-2 `Topic`/`Asses
 
 `parseFrontmatter` strips one leading UTF-8 BOM; a leading blank line still yields `null` and skips the note, though `adopt` writes its own head. Do not normalise the blank line between frontmatter and body — it changes fingerprints.
 
-Session ids are `S-<YYYYMMDDTHHMMSS>-<8 hex>` and drafts `DRAFT-S-<8 hex>`; zero-byte session files are skipped by load, index and hot rebuilds and are never deleted (`docs/04-4`, ADR-0019).
+Session ids are `S-<YYYYMMDDTHHMMSS>-<8 hex>` and drafts `DRAFT-S-<8 hex>`. A zero-byte session file still loads with no frontmatter and `valid-session-schema` reports it as an error; rebuilds skip it, and nothing deletes it except an explicit draft discard (`docs/04-4`, ADR-0019).
 
 ## Docs map
 
@@ -95,7 +95,6 @@ Branch from `main`, Conventional Commits (one line, two at most; the PR sanitize
 - Phase-2 `test`/`tutor` commands are documented in the README but do not exist. Do not implement them casually; see `planning/PHASE_2_GAPS.md`.
 - `loadTopics` drops notes over `MAX_NOTE_SOURCE_BYTES` (512 KiB) without a loader warning; `validate` reports it as a read-failure. This is ADR-0018's deliberate limit.
 - `hasBodyTextLines` decides by line position; its two known misclassifications are pinned in `test/storage-scanner.test.ts`.
-- Update checks are best-effort, TTY-only, and land outside the vault.
 
 ## Trust boundaries
 
