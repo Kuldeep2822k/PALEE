@@ -1,7 +1,8 @@
 name: Pull Request Labeler
-# Re-registered on 2026-12-03: every run after the 2026-12-02 Actions incident failed
-# with startup_failure before a single job was created. Any content change forces
-# GitHub to recompile the workflow definition.
+# Renamed from pr-labeler.yml on 2026-12-07. That path started every run with
+# startup_failure before a job was created, from 2026-12-03 onward, while the file
+# itself was unchanged and every other workflow stayed green. Editing the content did
+# not help: GitHub kept the same broken registration, so the file needed a new path.
 
 on:
   pull_request_target:
