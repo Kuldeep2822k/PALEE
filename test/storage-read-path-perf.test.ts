@@ -338,4 +338,90 @@ describe('single-topic commands read only the resolved note (WS6-006)', () => {
       fs.rmSync(outsideDir, { recursive: true, force: true });
     }
   });
+
+  /** Runs `review` with both streams captured and returns them joined. */
+  async function reviewRefusal(topicQuery: string): Promise<string> {
+    const log = console.log;
+    const err = console.error;
+    const lines: string[] = [];
+    console.log = (...a: unknown[]): void => {
+      lines.push(a.map(String).join(' '));
+    };
+    console.error = (...a: unknown[]): void => {
+      lines.push(a.map(String).join(' '));
+    };
+    try {
+      await reviewCommand(topicQuery, '5');
+    } finally {
+      console.log = log;
+      console.error = err;
+    }
+    return lines.join('\n');
+  }
+
+  test('review refuses a note replaced with a different topic id after resolution', async () => {
+    const target = path.join(vault, 'b.md');
+    const replacement = note('T-other', 'Topic B');
+    const restore = editAfterMetadataRead(target, () => {
+      fs.writeFileSync(target, replacement, 'utf8');
+    });
+    let output: string;
+    try {
+      output = await reviewRefusal('T-b');
+    } finally {
+      restore();
+    }
+
+    assert.strictEqual(process.exitCode, 4, output);
+    assert.match(output, /changed from T-b to T-other/);
+    assert.strictEqual(fs.readFileSync(target, 'utf8'), replacement, 'the replacement is not rewritten');
+  });
+
+  test('review refuses a note that changed its title after resolution', async () => {
+    const target = path.join(vault, 'b.md');
+    const replacement = note('T-b', 'Renamed Topic');
+    const restore = editAfterMetadataRead(target, () => {
+      fs.writeFileSync(target, replacement, 'utf8');
+    });
+    let output: string;
+    try {
+      output = await reviewRefusal('T-b');
+    } finally {
+      restore();
+    }
+
+    assert.strictEqual(process.exitCode, 4, output);
+    assert.match(output, /changed its title from "Topic b" to "Renamed Topic"/);
+    assert.strictEqual(fs.readFileSync(target, 'utf8'), replacement, 'the replacement is not rewritten');
+  });
+
+  test('review refuses a selected note redirected to another in-vault note', async (t) => {
+    if (!canCreateFileLink(tmpDir)) {
+      t.skip('file symlink creation is not permitted on this platform');
+      return;
+    }
+    const target = path.join(vault, 'b.md');
+    // The walk reads `.md` files only, so the redirect target is a note the
+    // metadata pass never saw — but it carries the same id and title, leaving
+    // the identity checks nothing to reject.
+    const decoy = path.join(vault, 'decoy.txt');
+    const decoyBytes = note('T-b', 'Topic b');
+    fs.writeFileSync(decoy, decoyBytes, 'utf8');
+
+    const restore = editAfterMetadataRead(target, () => {
+      fs.unlinkSync(target);
+      fs.symlinkSync(decoy, target);
+    });
+    let output: string;
+    try {
+      output = await reviewRefusal('T-b');
+    } finally {
+      restore();
+    }
+
+    assert.strictEqual(process.exitCode, 4, output);
+    assert.match(output, /resolves to .* since the metadata pass/);
+    assert.strictEqual(fs.readFileSync(decoy, 'utf8'), decoyBytes, 'the redirect target is never rewritten');
+    assert.ok(fs.lstatSync(target).isSymbolicLink(), 'the planted link is left intact');
+  });
 });

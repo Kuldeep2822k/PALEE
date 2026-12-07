@@ -747,6 +747,108 @@ describe('CLI assess — the selected-note read is bound to the vault', () => {
   });
 });
 
+describe('CLI assess — the guards behind the selected-note read', () => {
+  test('--dry-run refuses a note replaced with a different topic id after resolution', async () => {
+    await runInTempVault(
+      {
+        'prereq.md': note('Prerequisites', [], 0.9, '0.9'),
+        'gated.md': note('Gated Lesson', ['T-prerequisites']),
+      },
+      async (vaultPath) => {
+        const notePath = path.join(vaultPath, 'prereq.md');
+        const replacement = note('Other Topic', [], 0.9, '0.99');
+        const restore = editAfterMetadataRead(notePath, () => {
+          fs.writeFileSync(notePath, replacement, 'utf8');
+        });
+        let output: string;
+        try {
+          output = await captureOutput(() =>
+            assessCommand('Prerequisites', { debug: '0.5', dryRun: true })
+          );
+        } finally {
+          restore();
+        }
+
+        assert.strictEqual(process.exitCode, 4, output);
+        assert.match(output, /changed from T-prerequisites to T-other-topic/);
+        assert.doesNotMatch(output, /Assessment preview/, 'a refused preview must not report anything');
+        assert.strictEqual(fs.readFileSync(notePath, 'utf8'), replacement, 'the replacement is not rewritten');
+      }
+    );
+  });
+
+  test('--dry-run refuses a note that changed its title after resolution', async () => {
+    await runInTempVault(
+      {
+        'prereq.md': note('Prerequisites', [], 0.9, '0.9'),
+        'gated.md': note('Gated Lesson', ['T-prerequisites']),
+      },
+      async (vaultPath) => {
+        const notePath = path.join(vaultPath, 'prereq.md');
+        // Same `palee_id`, new title: only the title guard can refuse this one.
+        const replacement = note('Prerequisites', [], 0.9, '0.99').replace(
+          'title: Prerequisites',
+          'title: Renamed Topic'
+        );
+        const restore = editAfterMetadataRead(notePath, () => {
+          fs.writeFileSync(notePath, replacement, 'utf8');
+        });
+        let output: string;
+        try {
+          output = await captureOutput(() =>
+            assessCommand('Prerequisites', { debug: '0.5', dryRun: true })
+          );
+        } finally {
+          restore();
+        }
+
+        assert.strictEqual(process.exitCode, 4, output);
+        assert.match(output, /changed its title from "Prerequisites" to "Renamed Topic"/);
+        assert.doesNotMatch(output, /Assessment preview/);
+        assert.strictEqual(fs.readFileSync(notePath, 'utf8'), replacement, 'the replacement is not rewritten');
+      }
+    );
+  });
+
+  test('a recording refuses a selected note redirected to another in-vault note', async (t) => {
+    await runInTempVault(
+      {
+        'prereq.md': note('Prerequisites', [], 0.9, '0.9'),
+        'gated.md': note('Gated Lesson', ['T-prerequisites']),
+      },
+      async (vaultPath) => {
+        if (!canCreateFileLink(vaultPath)) {
+          t.skip('file symlink creation is not permitted on this platform');
+          return;
+        }
+        // The walk reads `.md` files only, so the redirect target is a note the
+        // metadata pass never saw — and it carries the same id and title, which
+        // leaves the identity checks nothing to reject.
+        const decoy = path.join(vaultPath, 'decoy.txt');
+        const decoyBytes = note('Prerequisites', [], 0.9, '0.99');
+        fs.writeFileSync(decoy, decoyBytes, 'utf8');
+
+        const notePath = path.join(vaultPath, 'prereq.md');
+        const restore = editAfterMetadataRead(notePath, () => {
+          fs.unlinkSync(notePath);
+          fs.symlinkSync(decoy, notePath);
+        });
+        let output: string;
+        try {
+          output = await captureOutput(() => assessCommand('Prerequisites', { debug: '0.5' }));
+        } finally {
+          restore();
+        }
+
+        assert.strictEqual(process.exitCode, 4, output);
+        assert.match(output, /resolves to .* since the metadata pass/);
+        assert.strictEqual(fs.readFileSync(decoy, 'utf8'), decoyBytes, 'the redirect target is untouched');
+        assert.ok(fs.lstatSync(notePath).isSymbolicLink(), 'the planted link is left intact');
+      }
+    );
+  });
+});
+
 describe('CLI assess — the availability report describes the revision read', () => {
   test('a same-id, same-title edit between the passes is reported from the body, not the snapshot', async () => {
     // The metadata pass sees Prerequisites with no prerequisites. The body read

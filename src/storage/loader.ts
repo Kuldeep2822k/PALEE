@@ -18,7 +18,7 @@ import { assertContainedInVault } from './containment';
 // the same one the adopt scans and `adopt --undo` apply — so this loader's copy
 // can never silently drift from them again.
 import { isValidPaleeId } from '../engine/tier0-hygiene';
-import { TopicNode, normalizeDifficulty, normalizeAssessedAt, normalizeDependsOnSource } from '../types';
+import { NodeError, TopicNode, normalizeDifficulty, normalizeAssessedAt, normalizeDependsOnSource } from '../types';
 
 /** Module-level topic file cache */
 const topicCache = new FileCache<LoadedTopic>();
@@ -737,7 +737,9 @@ export function loadTopicMetadata(
  * @param filePath - Absolute path the caller resolved for that note
  * @returns The loaded topic, or `undefined` when the note is absent, unreadable,
  *   or not a topic note
- * @throws {NodeError} With code `ECONTAINMENT` when the path resolves outside the vault
+ * @throws {NodeError} With code `ECONTAINMENT` when the path resolves outside the vault,
+ *   or `ECONFLICT` when the leaf now resolves to a file other than the one the
+ *   metadata pass named
  *
  * @remarks
  * `loadTopics(vaultPath, { files: [...] })` opens exactly the paths it is handed
@@ -754,12 +756,26 @@ export function loadTopicMetadata(
  * side, and Node exposes no relative, no-follow open that could close the gap.
  * What this covers is the window between the two passes — resolution to read,
  * which spans the caller's own work — and every link that already resolves out
- * of the vault is refused rather than followed. The canonical path the guard
- * returns is the path the load opens, so the bytes read belong to the file the
- * guard certified.
+ * of the vault is refused rather than followed.
+ *
+ * The read stays on the path the metadata pass resolved rather than the
+ * canonical target the guard returns, and a leaf that resolves elsewhere is
+ * refused before any read: the walk skips links (`followSymlinks` is off), so
+ * the note that was resolved is a regular file. A leaf that now points at
+ * another file — even another in-vault note carrying the same id and title — is
+ * a destination that moved after resolution, not the note the command selected,
+ * and `atomicWrite` would resolve that same path and record against the
+ * replacement. Refusing is the retryable outcome: the next run resolves the
+ * note against what the vault holds now. The identity checks below the read,
+ * not the path, are what refuse a replacement that is not this topic.
  */
 export function loadSelectedTopic(vaultPath: string, filePath: string): LoadedTopic | undefined {
   const contained = assertContainedInVault(vaultPath, filePath);
-  const [topic] = loadTopics(vaultPath, { files: [contained] });
+  if (contained !== path.resolve(filePath)) {
+    const moved = new Error(`${filePath} resolves to ${contained} since the metadata pass`) as NodeError;
+    moved.code = 'ECONFLICT';
+    throw moved;
+  }
+  const [topic] = loadTopics(vaultPath, { files: [filePath] });
   return topic;
 }

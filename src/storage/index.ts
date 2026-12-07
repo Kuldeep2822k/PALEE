@@ -3,7 +3,9 @@
  *
  * @remarks
  * Bundles the core persistence capabilities of PALEE:
- * - **Vault Traversal & Loading**: `walkVault`, `loadTopics`, `loadTopicMetadata`
+ * - **Vault Traversal & Loading**: `walkVault`, `loadTopics`, `loadTopicMetadata`,
+ *   `loadSelectedTopic` (the guarded single-note read a command uses after
+ *   resolving a note from metadata)
  * - **YAML CST & Markdown Frontmatter**: `parseFrontmatter`, `updateFrontmatter`, `computeFingerprint`
  * - **Cross-Process File Locking**: `Lock`
  * - **Atomic OCC Writes**: `atomicWrite`, `isConflictError`, `isContainmentError`
