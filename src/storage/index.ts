@@ -57,7 +57,7 @@ import { matchesPattern, matchesTags, extractTags, validatePattern } from './pat
 import { resolveNoteTitle } from './note-title';
 import { resolveWikilinkRoadmap } from './wikilink';
 import { discoverTocFiles, deriveTocEnumeration, type TocEnumeration, type TocSkippedLink } from './toc';
-import { loadTopics, loadTopicMetadata, getTopicCache, type LoadedTopic, type LoadTopicsOptions, type TopicMetadata, type LoadTopicMetadataOptions } from './loader';
+import { loadTopics, loadTopicMetadata, loadSelectedTopic, getTopicCache, type LoadedTopic, type LoadTopicsOptions, type TopicMetadata, type LoadTopicMetadataOptions } from './loader';
 import {
   loadSessions,
   readSessionIndex,
@@ -74,6 +74,7 @@ export {
   relativeVaultPath,
   loadTopics,
   loadTopicMetadata,
+  loadSelectedTopic,
   getTopicCache,
   scanNotes,
 

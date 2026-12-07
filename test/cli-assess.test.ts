@@ -65,6 +65,62 @@ function readFrontmatter(vaultPath: string, filename: string): Record<string, un
 }
 
 /**
+ * Runs `edit` once the metadata-only pass has finished reading `target`.
+ *
+ * @remarks
+ * `assess` resolves a note with `loadTopicMetadata` and reads its body in a
+ * second pass. `readFrontmatterSlice` is the metadata pass's only reader and it
+ * opens and closes the note exactly once, so its `closeSync` is the seam
+ * between the passes: editing there reproduces a local actor changing the note
+ * after resolution without either pass being mocked. Returns the restore
+ * function; call it in a `finally`.
+ */
+function editAfterMetadataRead(target: string, edit: () => void): () => void {
+  const holder = fs as unknown as Record<string, unknown>;
+  const originalOpen = fs.openSync;
+  const originalClose = fs.closeSync;
+  const noteFds = new Set<number>();
+  let edited = false;
+  holder.openSync = ((filePath: unknown, ...rest: unknown[]): unknown => {
+    const fd = (originalOpen as unknown as (...args: unknown[]) => unknown).apply(fs, [filePath, ...rest]);
+    if (filePath === target) noteFds.add(fd as number);
+    return fd;
+  }) as typeof fs.openSync;
+  holder.closeSync = ((fd: number): void => {
+    (originalClose as unknown as (descriptor: number) => void).call(fs, fd);
+    if (noteFds.delete(fd) && !edited) {
+      edited = true;
+      edit();
+    }
+  }) as typeof fs.closeSync;
+  return () => {
+    holder.openSync = originalOpen;
+    holder.closeSync = originalClose;
+  };
+}
+
+/** Whether a file symlink can be created inside `dir`; false where the platform forbids it. */
+function canCreateFileLink(dir: string): boolean {
+  const target = path.join(dir, 'probe-target.md');
+  const link = path.join(dir, 'probe-link.md');
+  fs.writeFileSync(target, '');
+  try {
+    fs.symlinkSync(target, link);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    for (const probe of [link, target]) {
+      try {
+        fs.unlinkSync(probe);
+      } catch {
+        // Already gone or never created — nothing to clean up.
+      }
+    }
+  }
+}
+
+/**
  * Runs `palee plan --json` in-process and returns the ids it reports as ready.
  * The ready list is the whole point of the command under test — a mastery score
  * that never moved the list would not have made anything reachable.
@@ -633,6 +689,91 @@ describe('CLI assess — previewing a lowering and naming what it re-hides (#269
         const missing = await captureOutput(() => assessCommand('No Such Topic', { conceptual: '0.5', dryRun: true }));
         assert.strictEqual(process.exitCode, 2, missing);
         assert.match(missing, /No topic found/);
+      }
+    );
+  });
+});
+
+describe('CLI assess — the selected-note read is bound to the vault', () => {
+  test('--dry-run refuses a note swapped for a link outside the vault and prints none of its values', async (t) => {
+    const outsideDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palee-assess-outside-')));
+    try {
+      // Same id and title as the in-vault note, so the identity checks cannot
+      // tell the two apart: only the read guard can stop the preview. The
+      // distinctive stored score is exactly what a leaked preview would print.
+      const secret = note('Prerequisites', [], 0.9, '0.99');
+      const outsideFile = path.join(outsideDir, 'secret.md');
+      fs.writeFileSync(outsideFile, secret, 'utf8');
+
+      await runInTempVault(
+        {
+          'prereq.md': note('Prerequisites', [], 0.9, '0.9'),
+          'gated.md': note('Gated Lesson', ['T-prerequisites']),
+        },
+        async (vaultPath) => {
+          if (!canCreateFileLink(vaultPath)) {
+            t.skip('file symlink creation is not permitted on this platform');
+            return;
+          }
+          const notePath = path.join(vaultPath, 'prereq.md');
+          const restore = editAfterMetadataRead(notePath, () => {
+            fs.unlinkSync(notePath);
+            fs.symlinkSync(outsideFile, notePath);
+          });
+          let output: string;
+          try {
+            output = await captureOutput(() =>
+              assessCommand('Prerequisites', { debug: '0.5', dryRun: true })
+            );
+          } finally {
+            restore();
+          }
+
+          assert.strictEqual(process.exitCode, 3, output);
+          assert.match(output, /Security error: refusing to write outside the vault/);
+          assert.doesNotMatch(output, /Assessment preview/, 'a refused preview must not report anything');
+          assert.doesNotMatch(output, /0\.99/, 'the preview must not print a stored score from outside the vault');
+          assert.strictEqual(fs.readFileSync(outsideFile, 'utf8'), secret, 'the outside file is untouched');
+          assert.ok(fs.lstatSync(notePath).isSymbolicLink(), 'the planted link is left intact');
+        }
+      );
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('CLI assess — the availability report describes the revision read', () => {
+  test('a same-id, same-title edit between the passes is reported from the body, not the snapshot', async () => {
+    // The metadata pass sees Prerequisites with no prerequisites. The body read
+    // then finds the same topic depending on the lesson that depends on it: a
+    // cycle, so the engine quarantines both. A report built from the metadata
+    // snapshot would instead name that lesson as one the lowering re-hid.
+    const freshRevision = note('Prerequisites', ['T-gated-lesson'], 0.9, '0.9');
+
+    await runInTempVault(
+      {
+        'prereq.md': note('Prerequisites', [], 0.9, '0.9'),
+        'gated.md': note('Gated Lesson', ['T-prerequisites']),
+      },
+      async (vaultPath) => {
+        const notePath = path.join(vaultPath, 'prereq.md');
+        const restore = editAfterMetadataRead(notePath, () => {
+          fs.writeFileSync(notePath, freshRevision, 'utf8');
+        });
+        let output: string;
+        try {
+          output = await captureOutput(() =>
+            assessCommand('Prerequisites', { conceptual: '0', practical: '0', debug: '0', feynman: '0', dryRun: true })
+          );
+        } finally {
+          restore();
+        }
+
+        assert.strictEqual(process.exitCode ?? 0, 0, output);
+        assert.match(output, /mastery\s+0\.9 → 0/, 'the previous mastery must come from the body read');
+        assert.match(output, /No topic changes availability/);
+        assert.doesNotMatch(output, /no longer offered by palee plan/);
       }
     );
   });

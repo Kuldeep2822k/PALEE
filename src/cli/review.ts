@@ -5,8 +5,8 @@ import { resolveTopicQuery } from './topic-query';
 import { programName } from './program-name';
 import { sanitizeForDisplay } from './display-safety';
 import {
-  loadTopics,
   loadTopicMetadata,
+  loadSelectedTopic,
   updateFrontmatter,
   computeFingerprint,
   atomicWrite,
@@ -71,12 +71,14 @@ async function reviewCommand(topicQuery: string, qualityStr: string, options: Re
       return;
     }
 
-    // The resolved note is the only body this command needs, and
-    // `loadTopics` with an explicit file list skips the vault walk entirely.
+    // The resolved note is the only body this command needs.
+    // `loadSelectedTopic` opens exactly that path — no vault walk — after
+    // asserting it still resolves inside the vault: a note swapped for a link to
+    // an outside file would otherwise be read, and rewritten, through that link.
     // A note that resolved from metadata but cannot be read back now was
     // removed between the two passes; `atomicWrite` reports any later change as
     // an OCC conflict under the lock.
-    const [topic] = loadTopics(vaultPath, { files: [resolution.topic.filePath] });
+    const topic = loadSelectedTopic(vaultPath, resolution.topic.filePath);
     if (topic === undefined) {
       const missingErr = new Error(
         `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} does not exist or was removed`
@@ -103,6 +105,12 @@ async function reviewCommand(topicQuery: string, qualityStr: string, options: Re
       titleErr.code = 'ECONFLICT';
       throw titleErr;
     }
+    // Accepted reconciliation for the two passes: the identity checks above
+    // refuse a different note, while a same-id, same-title edit that landed
+    // between resolution and this read is recorded against the revision read
+    // here — the update is computed from `topic.frontmatter`, never from the
+    // metadata snapshot. The write stays OCC-checked under the target lock, so
+    // an edit after this load is a conflict rather than a silent overwrite.
     // One read, not four (WS7-002). The loader has just read and parsed this
     // note — its bytes are `topic.content` and its parse is `topic.frontmatter`
     // — so the pre-lock re-read that used to sit here only duplicated work it

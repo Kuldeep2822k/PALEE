@@ -3,8 +3,8 @@ import { resolveVaultTarget } from './vault-echo';
 import { ExitCode, exitCodeFor } from './exit-codes';
 import { resolveTopicQuery } from './topic-query';
 import {
-  loadTopics,
   loadTopicMetadata,
+  loadSelectedTopic,
   updateFrontmatter,
   computeFingerprint,
   atomicWrite,
@@ -187,7 +187,8 @@ async function assessCommand(topicQuery: string, options: AssessOptions = {}): P
     // WS6-006: the query resolves on note identity alone (id, title, path), so
     // the scan reads each frontmatter head instead of every body. The resolved
     // note is read in full below, and the availability diff is a pure graph
-    // pass over the same metadata — `TopicMetadata` is a `TopicNode`.
+    // pass over this snapshot with that one note replaced by the body read —
+    // `TopicMetadata` is a `TopicNode`.
     const metadata = loadTopicMetadata(vaultPath);
     const resolution = resolveTopicQuery(metadata, topicQuery);
 
@@ -207,10 +208,13 @@ async function assessCommand(topicQuery: string, options: AssessOptions = {}): P
       return;
     }
 
-    // The resolved note is the only body this command needs; an explicit file
-    // list stops `loadTopics` from walking the vault a second time. A note that
-    // resolved from metadata but is unreadable now was removed between passes.
-    const [topic] = loadTopics(vaultPath, { files: [resolution.topic.filePath] });
+    // The resolved note is the only body this command needs.
+    // `loadSelectedTopic` opens exactly that path — no vault walk — after
+    // asserting it still resolves inside the vault: a note swapped for a link to
+    // an outside file would otherwise be read, and `--dry-run` would print that
+    // file's stored assessment values. A note that resolved from metadata but
+    // cannot be read back now was removed between the two passes.
+    const topic = loadSelectedTopic(vaultPath, resolution.topic.filePath);
     if (topic === undefined) {
       const missingErr = new Error(
         `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} does not exist or was removed`
@@ -251,10 +255,20 @@ async function assessCommand(topicQuery: string, options: AssessOptions = {}): P
     }
     const { scores, previousMastery, topicMastery, updates } = result.value;
 
-    // The effect on dependents is computed from the snapshot taken before any
-    // write, so a `--dry-run` preview and a recording report the same numbers
-    // and neither can drift from the other (#269).
-    const { unlocked, newlyBlocked } = assessmentAvailabilityDiff(metadata, topic.palee_id, previousMastery, topicMastery);
+    // Accepted reconciliation for the two passes: the identity checks above
+    // refuse a different note, while a same-id, same-title edit that landed
+    // between resolution and this read is recorded against the revision read
+    // here — the scores, the previous mastery and the fields written back all
+    // come from `topic.frontmatter`, and `atomicWrite` re-checks the body under
+    // the lock. The availability report must describe that same revision, so
+    // the metadata snapshot's copy of this topic is rebuilt from the node just
+    // read before the graph is walked: the snapshot entry is the revision the
+    // identity checks approved, not the one the scores came from.
+    // The effect on dependents is computed before any write, so a `--dry-run`
+    // preview and a recording report the same numbers and neither can drift
+    // from the other (#269).
+    const graph = metadata.map((t) => (t.palee_id === topic.palee_id ? topic : t));
+    const { unlocked, newlyBlocked } = assessmentAvailabilityDiff(graph, topic.palee_id, previousMastery, topicMastery);
 
     if (options.dryRun) {
       // Every check a recording runs before the lock has passed by this point:

@@ -68,6 +68,62 @@ function countVaultStats(vaultPath: string, body: () => void): number {
   return stats;
 }
 
+/**
+ * Runs `edit` once the metadata-only pass has finished reading `target`.
+ *
+ * @remarks
+ * The single-topic commands resolve a note with `loadTopicMetadata` and read
+ * its body in a second pass. `readFrontmatterSlice` is the metadata pass's only
+ * reader and it opens and closes the note exactly once, so its `closeSync` is
+ * the seam between the passes: editing there reproduces a local actor changing
+ * the note after resolution without either pass being mocked. Returns the
+ * restore function; call it in a `finally`.
+ */
+function editAfterMetadataRead(target: string, edit: () => void): () => void {
+  const holder = fs as unknown as Record<string, unknown>;
+  const originalOpen = fs.openSync;
+  const originalClose = fs.closeSync;
+  const noteFds = new Set<number>();
+  let edited = false;
+  holder.openSync = ((filePath: unknown, ...rest: unknown[]): unknown => {
+    const fd = (originalOpen as unknown as (...args: unknown[]) => unknown).apply(fs, [filePath, ...rest]);
+    if (filePath === target) noteFds.add(fd as number);
+    return fd;
+  }) as typeof fs.openSync;
+  holder.closeSync = ((fd: number): void => {
+    (originalClose as unknown as (descriptor: number) => void).call(fs, fd);
+    if (noteFds.delete(fd) && !edited) {
+      edited = true;
+      edit();
+    }
+  }) as typeof fs.closeSync;
+  return () => {
+    holder.openSync = originalOpen;
+    holder.closeSync = originalClose;
+  };
+}
+
+/** Whether a file symlink can be created inside `dir`; false where the platform forbids it. */
+function canCreateFileLink(dir: string): boolean {
+  const target = path.join(dir, 'probe-target.md');
+  const link = path.join(dir, 'probe-link.md');
+  fs.writeFileSync(target, '');
+  try {
+    fs.symlinkSync(target, link);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    for (const probe of [link, target]) {
+      try {
+        fs.unlinkSync(probe);
+      } catch {
+        // Already gone or never created — nothing to clean up.
+      }
+    }
+  }
+}
+
 describe('full load stats each note once (WS6-002)', () => {
   let vault: string;
 
@@ -235,5 +291,51 @@ describe('single-topic commands read only the resolved note (WS6-006)', () => {
     assert.strictEqual(process.exitCode ?? 0, 0, lines.join('\n'));
     assert.match(lines.join('\n'), /Review recorded for Topic b/, 'the resolved topic must be written');
     assert.ok(read.length > 0 && read.every((name) => name === 'b.md'), `only b.md may be read; got ${read.join(',')}`);
+  });
+
+  test('review refuses a note swapped for a link outside the vault after resolution', async (t) => {
+    if (!canCreateFileLink(tmpDir)) {
+      t.skip('file symlink creation is not permitted on this platform');
+      return;
+    }
+    const outsideDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palee-pr5-outside-')));
+    try {
+      const target = path.join(vault, 'b.md');
+      const outsideFile = path.join(outsideDir, 'secret.md');
+      // A different id and title: without the read guard this body read follows
+      // the link and the identity checks reject it as an OCC conflict (exit 4)
+      // only after the outside file has been opened. The refusal tested here is
+      // the containment one, which happens before any byte is read.
+      const outsideBytes = note('T-outside', 'Outside Topic');
+      fs.writeFileSync(outsideFile, outsideBytes, 'utf8');
+
+      const restore = editAfterMetadataRead(target, () => {
+        fs.unlinkSync(target);
+        fs.symlinkSync(outsideFile, target);
+      });
+      const log = console.log;
+      const err = console.error;
+      const lines: string[] = [];
+      console.log = (...a: unknown[]): void => {
+        lines.push(a.map(String).join(' '));
+      };
+      console.error = (...a: unknown[]): void => {
+        lines.push(a.map(String).join(' '));
+      };
+      try {
+        await reviewCommand('T-b', '5');
+      } finally {
+        restore();
+        console.log = log;
+        console.error = err;
+      }
+
+      assert.strictEqual(process.exitCode, 3, lines.join('\n'));
+      assert.match(lines.join('\n'), /Security error: refusing to write outside the vault/);
+      assert.strictEqual(fs.readFileSync(outsideFile, 'utf8'), outsideBytes, 'the outside file is never rewritten');
+      assert.ok(fs.lstatSync(target).isSymbolicLink(), 'the planted link is left intact');
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
   });
 });

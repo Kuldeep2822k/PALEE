@@ -13,6 +13,7 @@ import { computeFingerprint, parseFrontmatter } from './frontmatter';
 import { FileCache } from './cache';
 import { MAX_NOTE_SOURCE_BYTES, noteExceedsReadCap } from './source-cap';
 import { normalizeDependencies } from './dependencies';
+import { assertContainedInVault } from './containment';
 // P3-13 (#565): the "is this a topic" judgment is the engine's shared predicate —
 // the same one the adopt scans and `adopt --undo` apply — so this loader's copy
 // can never silently drift from them again.
@@ -728,4 +729,37 @@ export function loadTopicMetadata(
   return topics;
 }
 
-
+/**
+ * Reads the single note a command resolved from its metadata pass, refusing a
+ * path that resolves outside the vault.
+ *
+ * @param vaultPath - Absolute path to the Obsidian vault root
+ * @param filePath - Absolute path the caller resolved for that note
+ * @returns The loaded topic, or `undefined` when the note is absent, unreadable,
+ *   or not a topic note
+ * @throws {NodeError} With code `ECONTAINMENT` when the path resolves outside the vault
+ *
+ * @remarks
+ * `loadTopics(vaultPath, { files: [...] })` opens exactly the paths it is handed
+ * and never walks, so the walker's symlink exclusion does not reach that read: a
+ * note swapped for a link after metadata resolution would be read from wherever
+ * the link points, outside the vault included, and `assess --dry-run` would
+ * print that file's stored assessment values. The full scans stay unguarded on
+ * purpose — `walkVault` already excludes escaping links, and a `realpathSync`
+ * per note is the cost the metadata path exists to remove — so the guard is
+ * bound here, to the one read a command actually performs.
+ *
+ * Assert-then-read is not atomic: a path replaced between the assertion and the
+ * open is still followed, exactly as `atomicWrite` documents for the write
+ * side, and Node exposes no relative, no-follow open that could close the gap.
+ * What this covers is the window between the two passes — resolution to read,
+ * which spans the caller's own work — and every link that already resolves out
+ * of the vault is refused rather than followed. The canonical path the guard
+ * returns is the path the load opens, so the bytes read belong to the file the
+ * guard certified.
+ */
+export function loadSelectedTopic(vaultPath: string, filePath: string): LoadedTopic | undefined {
+  const contained = assertContainedInVault(vaultPath, filePath);
+  const [topic] = loadTopics(vaultPath, { files: [contained] });
+  return topic;
+}

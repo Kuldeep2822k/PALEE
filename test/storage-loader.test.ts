@@ -7,6 +7,7 @@ import os from 'os';
 import { normalizeDependencies } from '../src/storage/dependencies';
 import {
   loadTopics,
+  loadSelectedTopic,
   getTopicCache,
   getNonTopicCache,
   MAX_NON_TOPIC_CACHE_ENTRIES,
@@ -18,36 +19,53 @@ import type { LoadedTopic } from '../src/storage/loader';
 import type { TopicNode } from '../src/types';
 
 /**
- * Counts `fs.readFileSync` calls for the listed paths while `body` runs.
+ * Counts the reads of the listed paths while `body` runs — whole-file reads and
+ * descriptor-based ones alike.
  *
  * @remarks
  * The loader reaches the filesystem through the shared `fs` module object, so
- * replacing the method for the duration of the callback observes its IO without
+ * replacing the methods for the duration of the callback observes its IO without
  * changing it, and the `finally` restore keeps a failing assertion from leaking
- * the patch. This is what makes a caching fix directly measurable: a repeated
- * load that serves a verdict from a cached entry performs no read at all, while
- * an uncached verdict costs exactly one read per pass.
+ * the patch. Both read shapes are counted because a cache verification is not
+ * necessarily a `readFileSync`: `FileCache` verifies through a descriptor
+ * bounded by the entry's size, and a counter that saw only whole-file reads
+ * would report those verifications as no read at all. This is what makes a
+ * caching fix directly measurable: a repeated load that serves a verdict from a
+ * cached entry performs no read, while an uncached verdict — or the one
+ * verification a fresh entry owes — costs exactly one per pass.
  *
  * @param targets - Absolute paths whose reads are counted
  * @param body - Code under observation
  * @returns The callback result plus per-path read counts
  */
 function countReads<T>(targets: string[], body: () => T): { result: T; reads: Map<string, number> } {
-  const original = fs.readFileSync;
-  const callOriginal = original as unknown as (...args: unknown[]) => unknown;
-  const holder = fs as unknown as { readFileSync: typeof fs.readFileSync };
+  const originalRead = fs.readFileSync;
+  const callOriginalRead = originalRead as unknown as (...args: unknown[]) => unknown;
+  const originalOpen = fs.openSync;
+  const callOriginalOpen = originalOpen as unknown as (...args: unknown[]) => unknown;
+  const holder = fs as unknown as {
+    readFileSync: typeof fs.readFileSync;
+    openSync: typeof fs.openSync;
+  };
   const reads = new Map<string, number>(targets.map((t) => [t, 0]));
-  holder.readFileSync = ((...args: unknown[]): unknown => {
-    const key = args[0];
+  const count = (key: unknown): void => {
     if (typeof key === 'string' && reads.has(key)) {
       reads.set(key, (reads.get(key) ?? 0) + 1);
     }
-    return callOriginal.apply(fs, args);
+  };
+  holder.readFileSync = ((...args: unknown[]): unknown => {
+    count(args[0]);
+    return callOriginalRead.apply(fs, args);
   }) as typeof fs.readFileSync;
+  holder.openSync = ((...args: unknown[]): unknown => {
+    count(args[0]);
+    return callOriginalOpen.apply(fs, args);
+  }) as typeof fs.openSync;
   try {
     return { result: body(), reads };
   } finally {
-    holder.readFileSync = original;
+    holder.readFileSync = originalRead;
+    holder.openSync = originalOpen;
   }
 }
 
@@ -1258,5 +1276,60 @@ describe('loadTopics snapshot parse sharing (P3-07)', () => {
     } finally {
       holder.createHash = original;
     }
+  });
+});
+
+// A command resolves a note in a metadata pass and reads it in a second.
+// `loadTopics` with an explicit file list never walks, so the walker's symlink
+// exclusion does not protect that read: the guard has to be bound to it.
+describe('loadSelectedTopic checks vault containment at the read', () => {
+  let vault: string;
+  let outside: string;
+
+  beforeEach(() => {
+    vault = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palee-loader-selected-')));
+    outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palee-loader-selected-outside-')));
+  });
+
+  afterEach(() => {
+    fs.rmSync(vault, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  test('an ordinary note loads through the guard', () => {
+    const notePath = path.join(vault, 'topic.md');
+    fs.writeFileSync(notePath, '---\npalee_id: T-selected\n---\n# Selected\n', 'utf8');
+
+    assert.strictEqual(loadSelectedTopic(vault, notePath)?.palee_id, 'T-selected');
+  });
+
+  test('an absent or non-topic note reads as undefined', () => {
+    const plain = path.join(vault, 'plain.md');
+    fs.writeFileSync(plain, '# No frontmatter\n', 'utf8');
+
+    assert.strictEqual(loadSelectedTopic(vault, path.join(vault, 'missing.md')), undefined);
+    assert.strictEqual(loadSelectedTopic(vault, plain), undefined);
+  });
+
+  test('a note swapped for a link outside the vault is refused, not read', (t) => {
+    const notePath = path.join(vault, 'topic.md');
+    fs.writeFileSync(notePath, '---\npalee_id: T-selected\n---\n# Selected\n', 'utf8');
+    const outsideNote = path.join(outside, 'secret.md');
+    fs.writeFileSync(outsideNote, '---\npalee_id: T-secret\n---\n# OUTSIDE-CANARY\n', 'utf8');
+
+    fs.unlinkSync(notePath);
+    try {
+      fs.symlinkSync(outsideNote, notePath);
+    } catch {
+      t.skip('file symlink creation is not permitted on this platform');
+      return;
+    }
+
+    // The unguarded read this replaces followed the link and returned the
+    // outside note's bytes, which is the leak the guard exists to close.
+    assert.throws(
+      () => loadSelectedTopic(vault, notePath),
+      (e: unknown) => (e as { code?: string }).code === 'ECONTAINMENT'
+    );
   });
 });
