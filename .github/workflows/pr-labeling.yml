@@ -7,6 +7,13 @@ name: Pull Request Labeler
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  # Backfill: label PRs that predate the workflow, or re-run after a rules change.
+  # The plugin ignores an empty input and falls back to the event's PR number.
+  workflow_dispatch:
+    inputs:
+      pr-number:
+        description: 'Pull request numbers to label, one per line'
+        required: true
 
 permissions: {}
 
@@ -27,3 +34,4 @@ jobs:
         with:
           repo-token: "${{ secrets.GITHUB_TOKEN }}"
           sync-labels: false
+          pr-number: ${{ inputs['pr-number'] }}
