@@ -1,3 +1,5 @@
+import { stringify } from 'yaml';
+
 /**
  * A flat-frontmatter topic note for CLI fixtures.
  *
@@ -8,7 +10,17 @@
  * `depends_on` when non-empty) so a fixture cannot quietly drift from it.
  */
 
-/** Fields for {@link buildNote}; values must be plain YAML scalars. */
+/**
+ * One string as a YAML scalar.
+ *
+ * @remarks
+ * `stringify` quotes only when the plain form would be retyped: `Alpha` stays
+ * `Alpha`, while `null`, `123` and `a: b` are quoted so they parse back as the
+ * strings they were given as. Fixtures therefore keep their exact bytes.
+ */
+const yamlScalar = (value: string): string => stringify(value).trimEnd();
+
+/** Fields for {@link buildNote}; string values are quoted when YAML would retype them. */
 export interface NoteFixtureOptions {
   /** `palee_id` the note declares. */
   id: string;
@@ -39,13 +51,13 @@ export function buildNote(options: NoteFixtureOptions): string {
   const frontmatter = [
     '---',
     `palee_schema: ${options.schema ?? 1}`,
-    `palee_id: ${options.id}`,
-    `title: ${title}`,
+    `palee_id: ${yamlScalar(options.id)}`,
+    `title: ${yamlScalar(title)}`,
   ];
-  if (options.difficulty !== undefined) frontmatter.push(`difficulty: ${options.difficulty}`);
+  if (options.difficulty !== undefined) frontmatter.push(`difficulty: ${yamlScalar(options.difficulty)}`);
   const deps = options.deps ?? [];
   if (deps.length > 0) {
-    frontmatter.push('depends_on:', ...deps.map((dep) => `  - ${dep}`));
+    frontmatter.push('depends_on:', ...deps.map((dep) => `  - ${yamlScalar(dep)}`));
   } else {
     frontmatter.push('depends_on: []');
   }

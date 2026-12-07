@@ -150,4 +150,10 @@ describe('shared test harness (WS5-011)', () => {
     assert.strictEqual(parsed.frontmatter?.topic_mastery, 0.4);
     assert.match(parsed.body, /# Alpha/);
   });
+
+  test('buildNote keeps a value YAML would retype as the string it was given', () => {
+    const parsed = parseFrontmatter(buildNote({ id: 'T-null', title: 'null', deps: ['123'] }));
+    assert.strictEqual(parsed.frontmatter?.title, 'null');
+    assert.deepStrictEqual(parsed.frontmatter?.depends_on, ['123']);
+  });
 });

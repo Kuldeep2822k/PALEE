@@ -8,7 +8,7 @@ import { planCommand } from '../src/cli/plan';
 import { dashboardCommand } from '../src/cli/dashboard';
 import { progressCommand } from '../src/cli/progress';
 import { saveConfig } from '../src/cli/config';
-import { withFsSpyAsync } from './harness';
+import { withFsSpyAsync } from './harness/fs-spy';
 
 /**
  * P3-06 — `next`, `plan`, `dashboard` and `progress` never read a note body,
