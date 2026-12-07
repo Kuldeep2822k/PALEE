@@ -245,6 +245,100 @@ describe('File Cache', () => {
   });
 
   /**
+   * A file whose mtime is old enough and fine enough to be a metadata-only hit.
+   *
+   * @param file - File to stamp
+   * @remarks
+   * Older than `UNSETTLED_HORIZON` so the horizon cannot force a re-read, and
+   * carrying a fractional millisecond so the #367 whole-second fallback cannot
+   * either. A recency assertion over such an entry measures `touch` alone.
+   */
+  const settleMtime = (file: string): void => {
+    const pinned = Math.floor((Date.now() - 10_000) / 1000) * 1000 + 250;
+    fs.utimesSync(file, new Date(pinned), new Date(pinned));
+  };
+
+  test('a read refreshes recency, so the entry it did not touch is evicted first', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-cache-recency-read-'));
+    try {
+      const [a, b, c] = ['a.md', 'b.md', 'c.md'].map((name) => {
+        const file = path.join(dir, name);
+        fs.writeFileSync(file, `# ${name}`, 'utf8');
+        settleMtime(file);
+        return file;
+      });
+      assert.ok(a !== undefined && b !== undefined && c !== undefined);
+      const bounded = new FileCache<{ id: string }>(2);
+      bounded.set(a, { id: 'A' }, computeFingerprint('# a.md'));
+      bounded.set(b, { id: 'B' }, computeFingerprint('# b.md'));
+
+      // Reading A must move it to the tail. Deleted, this leaves the map in
+      // insertion order and B — the entry the cap should keep — is evicted.
+      assert.deepStrictEqual(bounded.get(a), { id: 'A' });
+      bounded.set(c, { id: 'C' }, computeFingerprint('# c.md'));
+
+      assert.deepStrictEqual(bounded.get(a), { id: 'A' }, 'the read entry survives the eviction');
+      assert.strictEqual(bounded.get(b), null, 'the untouched entry is the least recently used');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a rewrite refreshes recency, so the entry it did not touch is evicted first', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-cache-recency-set-'));
+    try {
+      const a = path.join(dir, 'a.md');
+      const b = path.join(dir, 'b.md');
+      const c = path.join(dir, 'c.md');
+      for (const file of [a, b, c]) {
+        fs.writeFileSync(file, `# ${path.basename(file)}`, 'utf8');
+        settleMtime(file);
+      }
+      const bounded = new FileCache<{ id: string }>(2);
+      bounded.set(a, { id: 'A' }, computeFingerprint('# a.md'));
+      bounded.set(b, { id: 'B' }, computeFingerprint('# b.md'));
+
+      // Re-storing A must move it to the tail. `Map.set` keeps an existing
+      // key's original slot, so without the delete/re-insert in `set` A stays
+      // the oldest entry and is evicted below instead of B.
+      fs.writeFileSync(a, '# a2.md', 'utf8');
+      settleMtime(a);
+      bounded.set(a, { id: 'A2' }, computeFingerprint('# a2.md'));
+      bounded.set(c, { id: 'C' }, computeFingerprint('# c.md'));
+
+      assert.deepStrictEqual(bounded.get(a), { id: 'A2' }, 'the rewritten entry survives');
+      assert.strictEqual(bounded.get(b), null, 'the entry never written again is evicted');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * Counts content reads a verification performs, whichever entry they serve.
+   *
+   * @param body - Code under observation
+   * @returns The callback result, and how many descriptor reads ran
+   * @remarks
+   * `FileCache` verifies through `readSync` on a descriptor bounded by the
+   * entry's size, so a whole-file counter would report every verification as no
+   * read at all and let a `verifyOnce` regression pass.
+   */
+  function countContentReads<T>(body: () => T): { result: T; reads: number } {
+    const holder = fs as unknown as Record<string, unknown>;
+    const original = fs.readSync;
+    let reads = 0;
+    holder.readSync = ((...args: unknown[]): unknown => {
+      reads += 1;
+      return (original as unknown as (...a: unknown[]) => unknown).apply(fs, args);
+    }) as typeof fs.readSync;
+    try {
+      return { result: body(), reads };
+    } finally {
+      holder.readSync = original;
+    }
+  }
+
+  /**
    * A stat snapshot as the loader hands it over: taken for the read-cap guard,
    * before the bytes are read (WS6-002).
    *
@@ -270,13 +364,20 @@ describe('File Cache', () => {
     const measuredCache = new FileCache();
     measuredCache.set(file, { topic: 'A' }, computeFingerprint(content), measured);
 
+    const first = countContentReads(() => measuredCache.get(file));
     assert.deepStrictEqual(
-      measuredCache.get(file),
+      first.result,
       { topic: 'A' },
       'the caller-supplied stat must replace the stat, not disable the cache'
     );
+    assert.strictEqual(first.reads, 1, 'the first lookup owes the entry one fingerprint check');
+
     // The check is once per entry: the second read takes the metadata-only path.
-    assert.deepStrictEqual(measuredCache.get(file), { topic: 'A' });
+    // Deleting the `verifyOnce` clear would re-open and re-hash the note here,
+    // which is the read whose absence this asserts.
+    const second = countContentReads(() => measuredCache.get(file));
+    assert.deepStrictEqual(second.result, { topic: 'A' });
+    assert.strictEqual(second.reads, 0, 'the verified entry must not be read again');
   });
 
   test('a measured snapshot cannot serve a file another writer swapped and restored', () => {
