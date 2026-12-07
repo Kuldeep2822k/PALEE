@@ -5,6 +5,32 @@ import path from 'path';
 import { parseDocument } from 'yaml';
 
 /**
+ * True when the script launches `node --import tsx --test`, whatever order the
+ * node options appear in.
+ *
+ * @remarks
+ * Token-based on purpose: a substring keyed on the literal `node --import tsx
+ * --test` misses `node --import tsx --test-concurrency=4 --test …`, so a
+ * launcher written in that order would escape the fan-out check while the other
+ * shortcuts kept the precondition satisfied.
+ */
+const isNodeTestLauncher = (script: string): boolean => {
+  const tokens = script.split(/\s+/);
+  const importsTsx = tokens.some((token, index) => token === '--import' && tokens[index + 1] === 'tsx');
+  return tokens.includes('node') && importsTsx && tokens.includes('--test');
+};
+
+/**
+ * The worker fan-out a launcher declares, or `undefined` when it declares none.
+ *
+ * @remarks
+ * Compares the whole value: a prefix match on `--test-concurrency=4` also
+ * accepts `--test-concurrency=40`, ten times the cap the contract names.
+ */
+const concurrencyBound = (script: string): string | undefined =>
+  script.match(/--test-concurrency=(\d+)/)?.[1];
+
+/**
  * The matrix is the thing that was wrong, and a workflow file has no other
  * test: #269 attributes the merges that left `main` red or unverified between
  * v0.5.2 and v0.6.0 to legs no pull request ran (macOS). These assertions are
@@ -159,8 +185,9 @@ describe('CI workflow matrix parity (#269 release health)', () => {
     const pkgPath = path.resolve(__dirname, '../package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
     const coverageScript = pkg.scripts?.['test:coverage'] ?? '';
-    assert.ok(
-      coverageScript.includes('--test-concurrency=4'),
+    assert.strictEqual(
+      concurrencyBound(coverageScript),
+      '4',
       'coverage must bound worker fan-out to 4 (ADR-0029)'
     );
     assert.ok(
@@ -173,30 +200,67 @@ describe('CI workflow matrix parity (#269 release health)', () => {
     const pkgPath = path.resolve(__dirname, '../package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
     const launchScripts = Object.entries(pkg.scripts ?? {}).filter(
-      ([name, script]) => name.startsWith('test') && (script as string).includes('node --import tsx --test')
+      ([name, script]) => name.startsWith('test') && isNodeTestLauncher(script as string)
     );
-    assert.ok(launchScripts.length >= 3, 'precondition: shortcut scripts launch node --test');
+    // The shortcut list is written down rather than derived from the filter it
+    // checks, so a launcher the filter stops recognising fails here instead of
+    // silently shrinking the set the loop below covers.
+    for (const name of ['test', 'test:unit', 'test:fast', 'test:e2e', 'test:fuzz', 'test:coverage']) {
+      assert.ok(
+        launchScripts.some(([scriptName]) => scriptName === name),
+        `${name} must be recognised as a node --test launcher`
+      );
+    }
     for (const [name, script] of launchScripts) {
-      assert.match(
-        script as string,
-        /--test-concurrency=4/,
+      assert.strictEqual(
+        concurrencyBound(script as string),
+        '4',
         `${name} must bound worker fan-out to 4 (ADR-0029)`
       );
     }
+  });
+
+  test('every pretest hook uses the content-hash build guard', () => {
+    const pkgPath = path.resolve(__dirname, '../package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    const pretestScripts = Object.entries(pkg.scripts ?? {}).filter(([name]) =>
+      name.startsWith('pretest')
+    );
+    assert.ok(pretestScripts.length >= 5, 'precondition: shortcut scripts declare pretest hooks');
+    for (const [name, script] of pretestScripts) {
+      assert.strictEqual(
+        script,
+        'node scripts/ensure-dist.mjs',
+        `${name} must use the shared build guard instead of rebuilding tsc`
+      );
+    }
+    assert.ok(
+      fs.existsSync(path.resolve(__dirname, '../scripts/ensure-dist.mjs')),
+      'the build guard must exist'
+    );
+  });
+
+  test('test:fast excludes the spawn-heavy CLI and e2e suites', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8'));
+    const fast: string = pkg.scripts?.['test:fast'] ?? '';
+    assert.ok(fast.length > 0, 'precondition: test:fast exists');
+    assert.ok(!fast.includes('test/cli-'), 'test:fast must not include the spawn-heavy cli suites');
+    assert.ok(!fast.includes('test/e2e/'), 'test:fast must not include e2e');
+    assert.ok(!fast.includes('challenger1-'), 'test:fast must not include stress suites');
   });
 
   test('plain npm test bounds worker fan-out with the same cap as coverage', () => {
     const pkgPath = path.resolve(__dirname, '../package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
     const testScript: string = pkg.scripts?.test ?? '';
-    assert.ok(
-      testScript.includes('--test-concurrency=4'),
+    assert.strictEqual(
+      concurrencyBound(testScript),
+      '4',
       'an uncapped pool spawns one tsx worker per core and fails to commit memory on a 16-core dev box'
     );
-    const bound = (script: string): string | undefined => script.match(/--test-concurrency=(\d+)/)?.[1];
     assert.strictEqual(
-      bound(testScript),
-      bound(pkg.scripts?.['test:coverage'] ?? ''),
+      concurrencyBound(testScript),
+      concurrencyBound(pkg.scripts?.['test:coverage'] ?? ''),
       'both launch paths must carry the same bound, or the unbounded one becomes the default people hit'
     );
   });
@@ -277,16 +341,9 @@ describe('CI workflow matrix parity (#269 release health)', () => {
         'test/types-difficulty.test.ts',
       ],
       'test:fast': [
-        'test/cli-adopt-batch.test.ts',
-        'test/cli-commands.test.ts',
         'test/engine-sm2.test.ts',
-        'test/fault-injection.test.ts',
-        'test/property-fuzz.test.ts',
-        'test/session-cli.test.ts',
         'test/smoke.test.ts',
         'test/storage-lock.test.ts',
-        'test/stress-concurrency.test.ts',
-        'test/timezone-matrix.test.ts',
         'test/types-difficulty.test.ts',
       ],
     };
@@ -308,9 +365,7 @@ describe('CI workflow matrix parity (#269 release health)', () => {
     const families: Record<string, string[]> = {
       'test:unit': ['test/engine-*.test.ts', 'test/storage-*.test.ts', 'test/types-*.test.ts'],
       'test:fast': [
-        'test/cli-*.test.ts',
         'test/engine-*.test.ts',
-        'test/session-*.test.ts',
         'test/storage-*.test.ts',
         'test/types-*.test.ts',
       ],
@@ -356,8 +411,8 @@ describe('CI workflow matrix parity (#269 release health)', () => {
     for (const name of ['test', 'test:fast', 'test:e2e', 'test:fuzz', 'test:coverage']) {
       assert.strictEqual(
         shortcutScripts[`pre${name}`],
-        'npm run build',
-        `${name} spawns the built CLI, so it must keep its build hook`
+        'node scripts/ensure-dist.mjs',
+        `${name} spawns the built CLI, so it must use the shared build guard`
       );
     }
   });

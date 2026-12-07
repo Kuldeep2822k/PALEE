@@ -97,10 +97,10 @@ The shortcuts select different slices of one `test/` tree, and each contract is 
 | :--- | :--- | :--- | :--- |
 | `npm test` | every recursive suite (`test/**/*.test.ts`) | `pretest` | `--test-concurrency=4` |
 | `npm run test:coverage` | the same recursive selection, measured by `c8` | `pretest:coverage` | `--test-concurrency=4` |
-| `npm run test:unit` | `storage-*`, `engine-*`, `types-*`, `ai-*`, `application-*`, `validation-*`, `smoke` | none | none |
-| `npm run test:fast` | the curated pre-push set: those families plus `cli-*`, `session-*`, `fault-injection`, `property-fuzz`, `stress-concurrency`, `timezone-matrix` | `pretest:fast` | none |
-| `npm run test:e2e` | `test/e2e/*.test.ts` | `pretest:e2e` | none |
-| `npm run test:fuzz` | `property-fuzz`, `stress-concurrency`, `challenger1-*` | `pretest:fuzz` | none |
+| `npm run test:unit` | `storage-*`, `engine-*`, `types-*`, `ai-*`, `application-*`, `validation-*`, `smoke` | none | `--test-concurrency=4` |
+| `npm run test:fast` | the same families `test:unit` selects — the pre-push set, without the spawn-heavy `cli-*` and `session-*` suites and without the fuzz, stress and `timezone-matrix` runs | `pretest:fast` | `--test-concurrency=4` |
+| `npm run test:e2e` | `test/e2e/*.test.ts` | `pretest:e2e` | `--test-concurrency=4` |
+| `npm run test:fuzz` | `property-fuzz`, `stress-concurrency`, `challenger1-*` | `pretest:fuzz` | `--test-concurrency=4` |
 
 Two properties are load-bearing:
 
@@ -111,7 +111,7 @@ Two properties are load-bearing:
 
 Everything that spawns the CLI goes through [`runPalee`](https://github.com/Kuldeep2822k/cli/blob/main/test/e2e/test-env.ts), which owns the launch policy for the whole tree:
 
-- **Normal runs** (`npm test`, `test:fast`, `test:e2e`) launch the prebuilt `dist/bin/palee.js`, so a spawn pays plain Node startup rather than a per-spawn `tsx` cold start.
+- **Normal runs** (`npm test`, `test:e2e`) launch the prebuilt `dist/bin/palee.js`, so a spawn pays plain Node startup rather than a per-spawn `tsx` cold start.
 - **Coverage runs** (`test:coverage`, which c8 marks with `NODE_V8_COVERAGE`) launch the TypeScript sources behind `--import tsx`, so every process in the report compiles with the same transform as the parent and the coverage maps merge cleanly.
 - Every spawn is bounded by a 120 s timeout and reports `ETIMEDOUT` with the command and the output it managed, instead of hanging its worker. Arguments are passed as an argv array — no shell, so nothing is quoted or escaped.
 - The `pretest:*` hooks build `dist` first. Running `node --test` by hand bypasses those hooks, so build before launching a CLI-spawning suite directly; the helper's import fails fast with that instruction rather than letting each suite report an unrelated-looking child `ENOENT`.
@@ -276,7 +276,7 @@ describe('CLI Subprocess Integration Tests', () => {
 });
 ```
 
-`runPalee` launches `dist/bin/palee.js` outside coverage, so this suite needs a built tree. Under `npm test` / `npm run test:fast` the `pretest:*` hooks do that; a manual `node --test` run must `npm run build` first.
+`runPalee` launches `dist/bin/palee.js` outside coverage, so this suite needs a built tree. The `pretest` hook does that under `npm test`; a manual `node --test` run must `npm run build` first.
 
 ### 3. Stream & JSON-Mode Test Boilerplate (`PALEE_JSON`)
 

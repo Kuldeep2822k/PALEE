@@ -15,24 +15,7 @@ import path from 'path';
  * only shrink.
  */
 const PARTIALLY_BOUNDED: readonly string[] = [
-  'test/cli-adopt-batch.test.ts',
-  'test/cli-adopt-pattern-accounting.test.ts',
-  'test/cli-adopt-prereq-text.test.ts',
-  'test/cli-adopt-preservation.test.ts',
-  'test/cli-adopt-single-file-filters.test.ts',
-  'test/cli-adopt-undo-disclosure.test.ts',
-  'test/cli-commands.test.ts',
   'test/cli-fatal-error-output.test.ts',
-  'test/cli-review-early.test.ts',
-  'test/cli-roadmap-autochain-head-deps.test.ts',
-  'test/cli-roadmap-dry-run.test.ts',
-  'test/cli-roadmap-edge-integrity.test.ts',
-  'test/cli-roadmap-id-gate.test.ts',
-  'test/cli-roadmap-label-staleness.test.ts',
-  'test/cli-roadmap-skip-cycle.test.ts',
-  'test/cli-roadmap-symlink.test.ts',
-  'test/cli-roadmap-wikilink.test.ts',
-  'test/cli-session-containment.test.ts',
   'test/cli-vault-echo.test.ts',
 ];
 
