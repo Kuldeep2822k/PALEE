@@ -291,7 +291,10 @@ async function assessCommand(topicQuery: string, options: AssessOptions = {}): P
     });
   } catch (e: unknown) {
     const err = e as Error;
-    console.error(`Error: ${err.message}`);
+    // The containment refusal names the note, and a vault filename is attacker-
+    // controllable text: sanitize at the sink so a name carrying ESC cannot
+    // drive the terminal.
+    console.error(`Error: ${sanitizeForDisplay(err.message)}`);
     process.exitCode = exitCodeFor(e);
   }
 }
