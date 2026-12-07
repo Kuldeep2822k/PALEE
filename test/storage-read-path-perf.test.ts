@@ -124,7 +124,11 @@ describe('full load stats each note once (WS6-002)', () => {
 
 describe('yaml loads lazily (WS6-004)', () => {
   test('importing the storage barrel loads no yaml; the first parse does', () => {
-    const storage = path.resolve('dist', 'src', 'storage');
+    // TypeScript source, not `dist/`: this file is selected by `test:unit`, which
+    // carries no build hook and has to pass on a clean checkout. `--import tsx`
+    // is the same loader the parent process runs under, so the child resolves the
+    // barrel and its `.ts` imports exactly as the suite does.
+    const storage = path.resolve('src', 'storage', 'index.ts');
     const script = `
       const yamlModules = () => Object.keys(require.cache)
         .filter((p) => p.replace(/\\\\/g, '/').includes('/node_modules/yaml/')).length;
@@ -137,7 +141,7 @@ describe('yaml loads lazily (WS6-004)', () => {
         title: parsed.frontmatter && parsed.frontmatter.title,
       }));
     `;
-    const run = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: CLI_SPAWN_TIMEOUT_MS });
+    const run = spawnSync(process.execPath, ['--import', 'tsx', '-e', script], { encoding: 'utf8', timeout: CLI_SPAWN_TIMEOUT_MS });
     assert.strictEqual(run.status, 0, run.stderr);
     const result = JSON.parse(run.stdout.trim()) as { before: number; after: number; title: string };
     assert.strictEqual(result.before, 0, `the storage barrel must not import yaml (${result.before} modules)`);

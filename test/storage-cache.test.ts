@@ -242,4 +242,64 @@ describe('File Cache', () => {
   test('default cache cap is a bounded positive constant (#368)', () => {
     assert.ok(Number.isInteger(MAX_CACHE_ENTRIES) && MAX_CACHE_ENTRIES > 0);
   });
+
+  /**
+   * A stat snapshot as the loader hands it over: taken for the read-cap guard,
+   * before the bytes are read (WS6-002).
+   *
+   * @remarks
+   * The mtime is old enough to be outside `UNSETTLED_HORIZON` and carries a
+   * fractional second, so nothing but `verifyOnce` can force the fingerprint
+   * comparison this pair of tests is about: a whole-second mtime would trip the
+   * #367 fallback instead, and a fresh one would trip the horizon.
+   */
+  const measuredSnapshot = (file: string): { mtimeMs: number; size: number } => {
+    const pinned = Math.floor((Date.now() - 60_000) / 1000) + 0.123;
+    fs.utimesSync(file, pinned, pinned);
+    const stats = fs.statSync(file);
+    return { mtimeMs: stats.mtimeMs, size: stats.size };
+  };
+
+  test('a measured snapshot still serves the entry after one fingerprint check', () => {
+    const file = path.join(testDir, 'measured-hit.md');
+    const content = '# Measured hit\nbody\n';
+    fs.writeFileSync(file, content, 'utf8');
+    const measured = measuredSnapshot(file);
+
+    const measuredCache = new FileCache();
+    measuredCache.set(file, { topic: 'A' }, computeFingerprint(content), measured);
+
+    assert.deepStrictEqual(
+      measuredCache.get(file),
+      { topic: 'A' },
+      'the caller-supplied stat must replace the stat, not disable the cache'
+    );
+    // The check is once per entry: the second read takes the metadata-only path.
+    assert.deepStrictEqual(measuredCache.get(file), { topic: 'A' });
+  });
+
+  test('a measured snapshot cannot serve a file another writer swapped and restored', () => {
+    const file = path.join(testDir, 'measured-race.md');
+    const originalBytes = '# Topic A\nbody\n';
+    const swappedBytes = '# Topic B\nbody\n';
+    assert.strictEqual(swappedBytes.length, originalBytes.length, 'the swap must keep the size identical');
+
+    fs.writeFileSync(file, originalBytes, 'utf8');
+    const measured = measuredSnapshot(file);
+
+    // What the loader stores when another process swaps A for equal-length B
+    // between its stat and its read: B's fingerprint, A's metadata.
+    const measuredCache = new FileCache();
+    measuredCache.set(file, { topic: 'B' }, computeFingerprint(swappedBytes), measured);
+
+    // The other process now restores A, mtime and size included.
+    fs.writeFileSync(file, originalBytes, 'utf8');
+    measuredSnapshot(file);
+
+    assert.strictEqual(
+      measuredCache.get(file),
+      null,
+      'the first read of a measured entry must fingerprint-check instead of trusting mtime and size'
+    );
+  });
 });
