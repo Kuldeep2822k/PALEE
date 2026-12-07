@@ -5,6 +5,7 @@
  * Caches parsed frontmatter and AST structures in memory while guarding against stale reads:
  * - **Unsettled Horizon (2,000 ms)**: If a file was modified within the last 2 seconds, re-computes its SHA-256 fingerprint on read to detect in-flight disk edits.
  * - **Outside Unsettled Horizon**: Validates `mtime` and `size` for fast O(1) cache hits.
+ * - **Bounded Verification Reads**: A fingerprint check reads no more than the size the entry already compared, so a file that grows mid-check is never pulled into memory whole.
  * - **Automatic Invalidation**: Purges cache entries on size mismatch or missing file states.
  */
 
@@ -46,6 +47,46 @@ interface FileStatSnapshot {
   readonly size: number;
 }
 
+/**
+ * Reads a file's text through a descriptor bounded by a size the caller has
+ * already compared against a cache entry.
+ *
+ * @param filePath - Absolute path to the file
+ * @param expectedSize - The size the caller's stat described
+ * @returns The file's text, or `null` when the file cannot be opened, is no
+ *   longer exactly `expectedSize` bytes, or does not yield that many bytes
+ *
+ * @remarks
+ * A verification read must never follow the file past the size the entry
+ * vouched for: a document can grow between the caller's stat and this open, and
+ * a whole-file read would then pull an arbitrarily large file into memory —
+ * including for a negative (non-topic) marker, whose payload is a constant and
+ * whose entry promises nothing about the document's current size. The
+ * descriptor's own size is compared before the buffer is allocated, and a short
+ * read is declined rather than hashed, so an unreadable revision costs an
+ * eviction instead of a verdict.
+ */
+function readBoundedBySize(filePath: string, expectedSize: number): string | null {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    if (fs.fstatSync(fd).size !== expectedSize) return null;
+    const buffer = Buffer.alloc(expectedSize);
+    if (fs.readSync(fd, buffer, 0, expectedSize, 0) !== expectedSize) return null;
+    return buffer.toString('utf8');
+  } catch {
+    // Vanished, unreadable, or replaced mid-read — the caller evicts.
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Closing an already-vanished handle — nothing to recover.
+      }
+    }
+  }
+}
 
 /**
  * Generic in-memory file cache keyed by filesystem path.
@@ -100,8 +141,8 @@ class FileCache<T = unknown> {
    * Evaluates cache freshness deterministically:
    * 1. If entry not in map, returns `null`.
    * 2. Checks `fs.statSync(filePath)`. If size does not match, entry is deleted and returns `null`.
-   * 3. If within 2,000ms unsettled horizon, recomputes SHA-256 hash. If hash matches, refreshes the entry's recency and returns data; otherwise evicts entry and returns `null`.
-   * 4. If outside unsettled horizon and `mtime` matches, refreshes the entry's recency and returns data.
+   * 3. If the entry still owes its first check or is within 2,000ms unsettled horizon, re-reads the file bounded by the entry's size, re-stats it after the read, and recomputes its SHA-256 hash. If both the stat and the hash still match, refreshes the entry's recency and returns data; otherwise evicts entry and returns `null`.
+   * 4. If outside unsettled horizon and `mtime` matches, refreshes the entry's recency and returns data; a whole-second `mtime`, which cannot distinguish a same-second edit, is re-verified by fingerprint first.
    * 5. If `mtime` differs, recomputes hash to confirm content equivalence before updating timestamp or evicting.
    * 6. On any filesystem error (e.g. `ENOENT` / deletion), evicts entry and returns `null`.
    *
@@ -132,13 +173,7 @@ class FileCache<T = unknown> {
       // first fingerprint check — recompute fingerprint.
       const now = Date.now();
       if (entry.verifyOnce === true || (now - mtime) < UNSETTLED_HORIZON) {
-        const content = fs.readFileSync(filePath, 'utf8');
-        const fingerprint = computeFingerprint(content);
-
-        if (fingerprint !== entry.fingerprint) {
-          this.cache.delete(filePath);
-          return null;
-        }
+        if (!this.verify(filePath, entry, stats)) return null;
 
         // Fingerprint matches - update cache
         entry.mtime = mtime;
@@ -154,15 +189,7 @@ class FileCache<T = unknown> {
         // produce an identical mtime, so mtime equality alone cannot be trusted
         // here. When the mtime carries no sub-second precision, fall back to a
         // fingerprint check before trusting the cached entry (#367).
-        if (mtime % 1000 === 0) {
-          const content = fs.readFileSync(filePath, 'utf8');
-          const fingerprint = computeFingerprint(content);
-
-          if (fingerprint !== entry.fingerprint) {
-            this.cache.delete(filePath);
-            return null;
-          }
-        }
+        if (mtime % 1000 === 0 && !this.verify(filePath, entry, stats)) return null;
 
         entry.lastVerified = now;
         this.touch(filePath, entry);
@@ -170,13 +197,7 @@ class FileCache<T = unknown> {
       }
 
       // mtime changed outside unsettled horizon - verify fingerprint
-      const content = fs.readFileSync(filePath, 'utf8');
-      const fingerprint = computeFingerprint(content);
-
-      if (fingerprint !== entry.fingerprint) {
-        this.cache.delete(filePath);
-        return null;
-      }
+      if (!this.verify(filePath, entry, stats)) return null;
 
       // Fingerprint matches - update mtime
       entry.mtime = mtime;
@@ -237,6 +258,43 @@ class FileCache<T = unknown> {
     } catch {
       // File doesn't exist - don't cache
     }
+  }
+
+  /**
+   * Re-reads a cached file and reports whether its bytes still describe the
+   * revision the entry was verified against.
+   *
+   * @param filePath - Absolute path to the cached file
+   * @param entry - Entry whose fingerprint the bytes must reproduce
+   * @param snapshot - The stat {@link get} compared before this read
+   * @returns `true` when the file still carries that stat and hashes to the
+   *   entry's fingerprint; `false` after evicting the entry otherwise
+   *
+   * @remarks
+   * The read is bounded by `entry.size` ({@link readBoundedBySize}), the only
+   * size this cache has compared, so a document that grew after the lookup stat
+   * is declined instead of loaded whole. The stat is then taken again, because
+   * a fingerprint match proves only which bytes were hashed: a writer that
+   * swaps the file between the lookup stat and the read can leave a matching
+   * hash beside the restored revision's `mtime`/`size`, and a later
+   * metadata-only hit would then serve a verdict about bytes the cache never
+   * hashed for that stat. Requiring the post-read stat to still equal the
+   * compared one keeps the entry's stat and its bytes one revision; anything
+   * else evicts, since a verification cannot lift `verifyOnce` for a revision
+   * it cannot pin down.
+   */
+  private verify(filePath: string, entry: CacheEntry<T>, snapshot: FileStatSnapshot): boolean {
+    const content = readBoundedBySize(filePath, entry.size);
+    if (content !== null) {
+      const after = fs.statSync(filePath);
+      if (after.mtimeMs === snapshot.mtimeMs
+        && after.size === snapshot.size
+        && computeFingerprint(content) === entry.fingerprint) {
+        return true;
+      }
+    }
+    this.cache.delete(filePath);
+    return false;
   }
 
   /**

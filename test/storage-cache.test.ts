@@ -5,6 +5,7 @@ import path from 'path';
 import os from 'os';
 import { FileCache, UNSETTLED_HORIZON, MAX_CACHE_ENTRIES } from '../src/storage/cache';
 import { computeFingerprint } from '../src/storage/frontmatter';
+import { MAX_NOTE_SOURCE_BYTES } from '../src/storage/source-cap';
 
 describe('File Cache', () => {
   let testDir: string;
@@ -306,6 +307,102 @@ describe('File Cache', () => {
       measuredCache.get(file),
       null,
       'the first read of a measured entry must fingerprint-check instead of trusting mtime and size'
+    );
+  });
+
+  test('a file that grows between the lookup stat and the verification read is evicted, not read whole', () => {
+    const file = path.join(testDir, 'growth-race.md');
+    const content = '# Topic A\nbody\n';
+    fs.writeFileSync(file, content, 'utf8');
+    const measured = measuredSnapshot(file);
+
+    const raceCache = new FileCache();
+    raceCache.set(file, { topic: 'A' }, computeFingerprint(content), measured);
+
+    // The growth lands in the window nothing bounds: the lookup stat still
+    // describes the small revision the entry was built from, so the read that
+    // follows it would pull the whole document into memory. The entry's own size
+    // is the only size this cache has vouched for, so that is the read's bound.
+    const originalStatSync = fs.statSync;
+    const originalReadFileSync = fs.readFileSync;
+    let grew = false;
+    let wholeReads = 0;
+    fs.statSync = ((...args: unknown[]): fs.Stats => {
+      const stats = (originalStatSync as (...a: unknown[]) => fs.Stats)(...args);
+      if (!grew && String(args[0]) === file) {
+        grew = true;
+        fs.appendFileSync(file, 'x'.repeat(MAX_NOTE_SOURCE_BYTES), 'utf8');
+      }
+      return stats;
+    }) as typeof fs.statSync;
+    fs.readFileSync = ((...args: unknown[]): unknown => {
+      if (String(args[0]) === file) wholeReads += 1;
+      return (originalReadFileSync as (...a: unknown[]) => unknown)(...args);
+    }) as typeof fs.readFileSync;
+
+    let cached: unknown;
+    try {
+      cached = raceCache.get(file);
+    } finally {
+      fs.statSync = originalStatSync;
+      fs.readFileSync = originalReadFileSync;
+    }
+
+    assert.ok(grew, 'precondition: the writer grew the file after the lookup stat');
+    assert.strictEqual(cached, null, 'a document past the entry size must not be served');
+    assert.strictEqual(wholeReads, 0, 'the verification read must stay bounded by the entry size');
+  });
+
+  test('a swap between the lookup stat and the verification read cannot leave a verified entry', () => {
+    const file = path.join(testDir, 'verify-race.md');
+    const originalBytes = '# Topic A\nbody\n';
+    const swappedBytes = '# Topic B\nbody\n';
+    assert.strictEqual(swappedBytes.length, originalBytes.length, 'the swap must keep the size identical');
+
+    fs.writeFileSync(file, originalBytes, 'utf8');
+    const measured = measuredSnapshot(file);
+
+    // What the loader stores when another process swapped A for equal-length B
+    // between its stat and its read: B's fingerprint, A's metadata, one check due.
+    const raceCache = new FileCache();
+    raceCache.set(file, { topic: 'B' }, computeFingerprint(swappedBytes), measured);
+
+    // The temporary revision is swapped back in between the lookup stat and the
+    // verification read, so the lookup stat describes A while the hash is taken
+    // over B. Its mtime moved; its size held, so only the re-stat can tell.
+    const originalStatSync = fs.statSync;
+    let swapped = false;
+    fs.statSync = ((...args: unknown[]): fs.Stats => {
+      const stats = (originalStatSync as (...a: unknown[]) => fs.Stats)(...args);
+      if (!swapped && String(args[0]) === file) {
+        swapped = true;
+        fs.writeFileSync(file, swappedBytes, 'utf8');
+        fs.utimesSync(file, measured.pin + 7, measured.pin + 7);
+      }
+      return stats;
+    }) as typeof fs.statSync;
+
+    try {
+      // This call's verdict is the race's to give: it may decline or serve. What
+      // it must not do is clear `verifyOnce` on a hash it cannot tie to the stat
+      // it compared before the read.
+      raceCache.get(file);
+    } finally {
+      fs.statSync = originalStatSync;
+    }
+
+    assert.ok(swapped, 'precondition: the swap landed between the lookup stat and the read');
+
+    // The writer restores A, byte-identical and at the same pin, so every value
+    // the next get can see equals the entry's own stat. Only the verification
+    // outcome decides whether it serves metadata alone.
+    fs.writeFileSync(file, originalBytes, 'utf8');
+    fs.utimesSync(file, measured.pin, measured.pin);
+
+    assert.strictEqual(
+      raceCache.get(file),
+      null,
+      'a verification that hashed a different revision must evict instead of clearing verifyOnce',
     );
   });
 });
