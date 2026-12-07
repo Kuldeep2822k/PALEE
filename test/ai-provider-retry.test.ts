@@ -104,6 +104,52 @@ describe('transient failure retries (#636 AC#4)', () => {
     assert.strictEqual(calls.length, 4, 'after the cooldown one trial request is allowed');
   });
 
+  test('the half-open trial is exclusive: a concurrent call is refused while it runs', async () => {
+    let clock = 1_000;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let reachedTrial!: () => void;
+    const trialStarted = new Promise<void>((resolve) => { reachedTrial = resolve; });
+
+    const { p, calls } = providerFor(
+      async (call) => {
+        if (call <= 3) return jsonResponse({ error: 'provider down' }, 503);
+        reachedTrial();
+        await gate;
+        return completion('OK');
+      },
+      {
+        retry: {
+          sleep: instant,
+          random: () => 0,
+          maxTransportTries: 1,
+          breakerThreshold: 3,
+          breakerCooldownMs: 1_000,
+          now: () => clock,
+        },
+      }
+    );
+
+    const request = { messages: [{ role: 'user' as const, content: 'ping' }] };
+    for (let i = 0; i < 3; i += 1) await assert.rejects(() => p.complete(request));
+    assert.strictEqual(calls.length, 3, 'three failures open the breaker');
+
+    // The cooldown expires while the endpoint is still down: the documented policy is
+    // one trial request, so a second caller must not race it onto the wire.
+    clock += 1_001;
+    const trial = p.complete(request);
+    await trialStarted;
+
+    await assert.rejects(() => p.complete(request), /trial request is already in flight/);
+    assert.strictEqual(calls.length, 4, 'a concurrent call must not send while the trial is in flight');
+
+    release();
+    assert.strictEqual((await trial).text, 'OK');
+    // A succeeding trial closes the breaker, so the next call is an ordinary one.
+    assert.strictEqual((await p.complete(request)).text, 'OK');
+    assert.strictEqual(calls.length, 5, 'the closed breaker lets the next caller through');
+  });
+
   test('an abort during backoff ends the wait without another transport try', async () => {
     const controller = new AbortController();
     const { p, calls } = providerFor(() => jsonResponse({ error: 'rate limited' }, 429), {

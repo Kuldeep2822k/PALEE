@@ -195,7 +195,7 @@ async function assessCommand(topicQuery: string, options: AssessOptions = {}): P
     if (!target) return;
     const vaultPath = target.vaultPath;
     const loaded = loadTopics(vaultPath);
-    const resolution = resolveTopicQuery(loaded, query);
+    const resolution = resolveTopicQuery(loaded, query, topicQuery);
 
     if (resolution.kind === 'none') {
       console.error(`Error: No topic found matching "${query}"`);

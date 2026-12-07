@@ -141,7 +141,7 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
 
 
     if (topicQuery !== undefined) {
-      const resolution = resolveTopicQuery(loaded, topicQuery);
+      const resolution = resolveTopicQuery(loaded, topicQuery, options.topic ?? topicQuery);
 
       if (resolution.kind === 'none') {
         if (jsonMode) {

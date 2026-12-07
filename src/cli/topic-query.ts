@@ -71,6 +71,10 @@ function normalizeTopicOption(value: string | undefined): string | undefined {
  *
  * @param loaded - Topics from `loadTopics` or `loadTopicMetadata`, in load order.
  * @param query - The raw user argument.
+ * @param rawQuery - The value the learner actually typed, when `query` has already
+ *   been trimmed. Only the exact-path branch reads it: a note's filename may begin
+ *   with a space, `walkVault` keeps it, and the CLI prints that path verbatim — so
+ *   comparing the trimmed spelling can resolve to a different note, or to none.
  * @returns The single match, every candidate when more than one matches and none
  * is exact, or `none` when nothing matches.
  *
@@ -82,7 +86,8 @@ function normalizeTopicOption(value: string | undefined): string | undefined {
  */
 function resolveTopicQuery<T extends TopicMetadata>(
   loaded: T[],
-  query: string
+  query: string,
+  rawQuery: string = query
 ): TopicQueryResolution<T> {
   // An exact id wins outright: `T-math` is the learner naming a topic, and a
   // neighbour called `T-math-2` matching it by substring must not turn a
@@ -114,7 +119,9 @@ function resolveTopicQuery<T extends TopicMetadata>(
   // path: `#313` requires `one.md`/`w/one` to stay refused for a note at `w/one.md`
   // (a bare fragment turns every lookup into a candidate hunt, and a shared stem is
   // ambiguous). The CLI prints the full path, so `01-python-basics.md` already resolves.
-  const wanted = normalizeTopicPath(query);
+  // The exact-path branch reads `rawQuery`, not the trimmed `query`: the path the
+  // CLI printed is the path on disk, and a leading space is part of the name.
+  const wanted = normalizeTopicPath(rawQuery);
   const byPath = loaded.filter((t) => normalizeTopicPath(t.path) === wanted);
   if (byPath.length === 0) return { kind: 'none' };
   if (byPath.length > 1) return { kind: 'ambiguous', candidates: byPath };

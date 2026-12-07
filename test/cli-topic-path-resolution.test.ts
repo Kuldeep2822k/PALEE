@@ -212,4 +212,35 @@ describe('topic path resolution (#313)', () => {
       assert.strictEqual(process.exitCode ?? 0, 0, output);
     });
   });
+
+  test('a path whose name begins with a space resolves to that note, not to the trimmed spelling', async () => {
+    // `walkVault` keeps the space; the CLI prints `LoadedTopic.path` verbatim, so the
+    // lookup must not trim the path it is handed back. Two notes exist on purpose: the
+    // trimmed query is a valid path to the *other* one, which is why the failure mode
+    // is a review recorded against the wrong topic rather than a plain refusal.
+    await runInTempVault(
+      {
+        ' notes/alpha.md': note('Spaced Alpha', 'T-spaced'),
+        'notes/alpha.md': note('Plain Alpha', 'T-plain'),
+      },
+      async (vaultPath) => {
+        const spaced = loadTopics(vaultPath).find((t) => t.palee_id === 'T-spaced');
+        assert.ok(spaced, 'the leading-space note must load as a topic');
+        assert.strictEqual(spaced.path, ' notes/alpha.md');
+
+        const output = await captureOutput(() => reviewCommand(spaced.path, '5'));
+        assert.match(output, /Review recorded for Spaced Alpha/, output);
+        assert.strictEqual(process.exitCode ?? 0, 0, output);
+
+        const reviewed = parseFrontmatter(
+          fs.readFileSync(path.join(vaultPath, ' notes', 'alpha.md'), 'utf8')
+        );
+        assert.strictEqual(reviewed.frontmatter?.repetition, 1, 'the spaced note is the one written');
+        const untouched = parseFrontmatter(
+          fs.readFileSync(path.join(vaultPath, 'notes', 'alpha.md'), 'utf8')
+        );
+        assert.strictEqual(untouched.frontmatter?.repetition, 0, 'the trimmed spelling must stay untouched');
+      }
+    );
+  });
 });

@@ -609,6 +609,17 @@ export class OpenAICompatibleProvider {
   private consecutiveTransientFailures = 0;
   /** Epoch ms before which no request is sent; 0 when the breaker is closed. */
   private breakerOpenUntil = 0;
+  /**
+   * True while the single half-open trial is outstanding.
+   *
+   * @remarks
+   * The cooldown ending is not by itself permission to send: without a claim, every
+   * caller that arrives between the cooldown expiring and the trial finishing would
+   * send its own request to the endpoint that just failed three times. One call owns
+   * the trial; the rest are refused until it ends, which is what
+   * {@link DEFAULT_BREAKER_COOLDOWN_MS}'s "one trial request" promises.
+   */
+  private trialInFlight = false;
 
   constructor(
     private readonly settings: ProviderSettings,
@@ -753,30 +764,62 @@ export class OpenAICompatibleProvider {
    * two attempts, so one complete() is bounded at 6 tries.
    */
   private async attempt(request: ChatRequest, omitResponseFormat = false): Promise<ChatReply> {
-    this.assertBreakerClosed();
-
-    for (let tryIndex = 0; ; tryIndex += 1) {
-      // Re-checked before every try, not once per call: a shared instance can have its
-      // breaker opened by another call while this one waits between tries.
-      if (tryIndex > 0) this.assertBreakerClosed();
-      try {
-        const reply = await this.sendOnce(request, omitResponseFormat);
-        this.consecutiveTransientFailures = 0;
-        return reply;
-      } catch (err) {
-        if (!isTransientFailure(err)) throw err;
-        this.consecutiveTransientFailures += 1;
-        if (this.consecutiveTransientFailures >= this.breakerThreshold) {
-          // Open the breaker and report this failure to the caller: the next call
-          // fails fast instead of spending its own budget against a dead endpoint.
-          this.breakerOpenUntil = this.retryNow() + this.breakerCooldownMs;
-          throw err;
+    const trial = this.claimTrial();
+    try {
+      for (let tryIndex = 0; ; tryIndex += 1) {
+        // Re-checked before every try, not once per call: a shared instance can have its
+        // breaker opened by another call while this one waits between tries.
+        if (tryIndex > 0) this.assertBreakerClosed();
+        try {
+          const reply = await this.sendOnce(request, omitResponseFormat);
+          this.consecutiveTransientFailures = 0;
+          return reply;
+        } catch (err) {
+          if (!isTransientFailure(err)) throw err;
+          this.consecutiveTransientFailures += 1;
+          if (this.consecutiveTransientFailures >= this.breakerThreshold) {
+            // Open the breaker and report this failure to the caller: the next call
+            // fails fast instead of spending its own budget against a dead endpoint.
+            this.breakerOpenUntil = this.retryNow() + this.breakerCooldownMs;
+            throw err;
+          }
+          const outOfBudget = tryIndex + 1 >= this.maxTransportTries;
+          if (outOfBudget) throw err;
+          await this.pauseBetweenTries(fullJitterDelay(tryIndex, this.retryRandom));
         }
-        const outOfBudget = tryIndex + 1 >= this.maxTransportTries;
-        if (outOfBudget) throw err;
-        await this.pauseBetweenTries(fullJitterDelay(tryIndex, this.retryRandom));
       }
+    } finally {
+      // The trial lasts for the whole attempt, retries included; a caller waiting on
+      // the cooldown is let in again once this one has an answer, not before.
+      if (trial) this.trialInFlight = false;
     }
+  }
+
+  /**
+   * Claims the right to send one attempt, or throws the documented refusal.
+   *
+   * @returns True when this call owns the half-open trial and must release it
+   * @throws {ProviderError} `kind: 'network'` while the breaker is open, or while
+   * another call already owns the half-open trial
+   *
+   * @remarks
+   * A closed breaker (`consecutiveTransientFailures` below the threshold) returns
+   * immediately: ordinary calls are not serialised against each other. Only the
+   * half-open state — the cooldown elapsed with the failure count still at the
+   * threshold — is exclusive, and it is exclusive for exactly one request.
+   */
+  private claimTrial(): boolean {
+    this.assertBreakerClosed();
+    if (this.consecutiveTransientFailures < this.breakerThreshold) return false;
+    if (this.trialInFlight) {
+      throw new ProviderError(
+        'network',
+        `The provider at ${this.host} failed ${this.breakerThreshold} times in a row and its trial request is ` +
+          'already in flight; not sending a concurrent one. Retry shortly, or use an offline command.'
+      );
+    }
+    this.trialInFlight = true;
+    return true;
   }
 
   /** Throws the documented cooldown failure while the breaker is open. */
