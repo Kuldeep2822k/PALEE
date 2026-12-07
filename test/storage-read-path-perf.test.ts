@@ -424,4 +424,31 @@ describe('single-topic commands read only the resolved note (WS6-006)', () => {
     assert.strictEqual(fs.readFileSync(decoy, 'utf8'), decoyBytes, 'the redirect target is never rewritten');
     assert.ok(fs.lstatSync(target).isSymbolicLink(), 'the planted link is left intact');
   });
+
+  test('a containment refusal carrying a terminal escape is printed sanitized', async () => {
+    const target = path.join(vault, 'b.md');
+    // The refusal names the path it resolved. Injecting that resolution puts a
+    // terminal escape in the message without needing a filename Windows forbids,
+    // and the refusal itself is the real one the guard produces.
+    const canonicalTarget = fs.realpathSync(target);
+    const escaped = path.join(tmpDir, 'outside', '\u001b[2Jb.md');
+    const holder = fs as unknown as Record<string, unknown>;
+    const original = fs.realpathSync;
+    const patched = ((filePath: unknown, ...rest: unknown[]): unknown => {
+      if (filePath === target || filePath === canonicalTarget) return escaped;
+      return (original as unknown as (...args: unknown[]) => unknown).apply(fs, [filePath, ...rest]);
+    }) as unknown as typeof fs.realpathSync;
+    patched.native = original.native;
+    holder.realpathSync = patched;
+    let output: string;
+    try {
+      output = await reviewRefusal('T-b');
+    } finally {
+      holder.realpathSync = original;
+    }
+
+    assert.strictEqual(process.exitCode, 3, output);
+    assert.match(output, /refusing to write outside the vault/);
+    assert.ok(!output.includes('\u001b'), 'a terminal escape must never reach the output');
+  });
 });

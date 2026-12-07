@@ -847,6 +847,90 @@ describe('CLI assess — the guards behind the selected-note read', () => {
       }
     );
   });
+
+  test('a containment refusal carrying a terminal escape is printed sanitized', async () => {
+    await runInTempVault(
+      {
+        'prereq.md': note('Prerequisites', [], 0.9, '0.9'),
+        'gated.md': note('Gated Lesson', ['T-prerequisites']),
+      },
+      async (vaultPath) => {
+        const notePath = path.join(vaultPath, 'prereq.md');
+        const canonical = fs.realpathSync(notePath);
+        // The refusal names the path it resolved. Injecting that resolution puts a
+        // terminal escape in the message without needing a filename Windows
+        // forbids, and the refusal itself is the one the guard really produces.
+        const escaped = path.join(vaultPath, '..', '\u001b[2Jsecret.md');
+        const holder = fs as unknown as Record<string, unknown>;
+        const original = fs.realpathSync;
+        const patched = ((filePath: unknown, ...rest: unknown[]): unknown => {
+          if (filePath === notePath || filePath === canonical) return escaped;
+          return (original as unknown as (...args: unknown[]) => unknown).apply(fs, [filePath, ...rest]);
+        }) as unknown as typeof fs.realpathSync;
+        patched.native = original.native;
+        holder.realpathSync = patched;
+        let output: string;
+        try {
+          output = await captureOutput(() =>
+            assessCommand('Prerequisites', { debug: '0.5', dryRun: true })
+          );
+        } finally {
+          holder.realpathSync = original;
+        }
+
+        assert.strictEqual(process.exitCode, 3, output);
+        assert.match(output, /refusing to write outside the vault/);
+        assert.ok(!output.includes('\u001b'), 'a terminal escape must never reach the output');
+        assert.doesNotMatch(output, /Assessment preview/, 'a refused preview must not report anything');
+      }
+    );
+  });
+
+  test('a POSIX note swapped for an ESC-named file is refused with a sanitized diagnostic', async (t) => {
+    if (process.platform === 'win32') {
+      t.skip('Windows rejects control characters in filenames');
+      return;
+    }
+    const outsideDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palee-assess-esc-')));
+    try {
+      const outsideFile = path.join(outsideDir, '\u001b[2Jsecret.md');
+      const secret = note('Prerequisites', [], 0.9, '0.99');
+      fs.writeFileSync(outsideFile, secret, 'utf8');
+
+      await runInTempVault(
+        {
+          'prereq.md': note('Prerequisites', [], 0.9, '0.9'),
+          'gated.md': note('Gated Lesson', ['T-prerequisites']),
+        },
+        async (vaultPath) => {
+          if (!canCreateFileLink(vaultPath)) {
+            t.skip('file symlink creation is not permitted on this platform');
+            return;
+          }
+          const notePath = path.join(vaultPath, 'prereq.md');
+          const restore = editAfterMetadataRead(notePath, () => {
+            fs.unlinkSync(notePath);
+            fs.symlinkSync(outsideFile, notePath);
+          });
+          let output: string;
+          try {
+            output = await captureOutput(() =>
+              assessCommand('Prerequisites', { debug: '0.5', dryRun: true })
+            );
+          } finally {
+            restore();
+          }
+
+          assert.strictEqual(process.exitCode, 3, output);
+          assert.match(output, /refusing to write outside the vault/);
+          assert.ok(!output.includes('\u001b'), 'the escape in the refused name must be stripped');
+          assert.strictEqual(fs.readFileSync(outsideFile, 'utf8'), secret, 'the outside file is untouched');
+        }
+      );
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('CLI assess — the availability report describes the revision read', () => {
