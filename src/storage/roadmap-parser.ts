@@ -188,6 +188,12 @@ export function parseRoadmapContent(rawContent: string, filePath?: string): Pars
     }
   }
 
+  // The runtime is loaded outside the format probes below: a broken installation
+  // is not a malformed roadmap. Acquired inside them, a failed `require` would
+  // read as "this format did not match" and the caller would report invalid
+  // input instead of a package missing its declared dependency.
+  const yaml = yamlRuntime();
+
   // 2. Try Embedded YAML Code Blocks (supports whitespace or info strings after language tag)
   const codeBlockRegex = /```(?:ya?ml)[^\n\r]*\r?\n([\s\S]*?)\r?\n```/gi;
   let match: RegExpExecArray | null;
@@ -197,7 +203,7 @@ export function parseRoadmapContent(rawContent: string, filePath?: string): Pars
     const codeBlockContent = match[1];
     if (codeBlockContent === undefined) continue;
     try {
-      const parsed = yamlRuntime().parse(codeBlockContent);
+      const parsed = yaml.parse(codeBlockContent);
       if (parsed && typeof parsed === 'object' && Array.isArray(parsed.topics)) {
         const normalized = normalizeRoadmap(parsed.topics);
         if ('error' in normalized) {
@@ -216,7 +222,7 @@ export function parseRoadmapContent(rawContent: string, filePath?: string): Pars
 
   // 3. Try Pure YAML parsing
   try {
-    const parsed = yamlRuntime().parse(rawContent);
+    const parsed = yaml.parse(rawContent);
     if (parsed && typeof parsed === 'object' && Array.isArray(parsed.topics)) {
       const normalized = normalizeRoadmap(parsed.topics);
       if ('error' in normalized) {
