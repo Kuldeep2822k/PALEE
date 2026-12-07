@@ -60,14 +60,14 @@ flowchart TD
     subgraph DepSub ["3. Dependency Graph Subsystem (src/engine/dependency.ts)"]
         DEP_READY["getReadyTopics()"]
         DEP_SAT["areDependenciesSatisfied()"]
-        DEP_CYCLE["detectCycle() (Tarjan SCC)"]
+        DEP_CYCLE["detectCycle() (Tarjan SCC)<br/>detectCyclesBounded() (Johnson)"]
         DEP_VAL["validateDependencyGraph()"]
         DEP_EXT["getTopicDependencies()"]
     end
 
     subgraph CLI ["CLI Command Layer"]
         CmdReview["palee review"]
-        CmdAssess["palee progress"]
+        CmdAssess["palee assess / progress"]
         CmdPlan["palee plan"]
         CmdNext["palee next"]
         CmdRoadmap["palee roadmap"]
