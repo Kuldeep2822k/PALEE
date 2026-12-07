@@ -148,6 +148,33 @@ describe('yaml loads lazily (WS6-004)', () => {
     assert.ok(result.after > 0, 'the first parse must load yaml');
     assert.strictEqual(result.title, 'Lazy', 'the lazily loaded parser must still parse');
   });
+
+  test('a yaml load failure reaches the caller instead of reading as a note error', () => {
+    // A package installed without its declared `yaml` dependency cannot parse
+    // frontmatter. Caught inside `parseFrontmatter`'s try, that failure came back
+    // as a per-file `{ error }` the loaders discard, so every note read as a
+    // non-topic and a command reported an empty vault instead of a broken
+    // installation. It must throw.
+    const storage = path.resolve('src', 'storage', 'frontmatter.ts');
+    const script = `
+      const Module = require('module');
+      const load = Module._load;
+      Module._load = function (request, parent, isMain) {
+        if (request === 'yaml') throw new Error('yaml is not installed');
+        return load.apply(this, arguments);
+      };
+      const { parseFrontmatter } = require(${JSON.stringify(storage)});
+      try {
+        parseFrontmatter('---\\npalee_id: T-broken\\n---\\nbody');
+        console.log('absorbed');
+      } catch (e) {
+        console.log('threw: ' + e.message);
+      }
+    `;
+    const run = spawnSync(process.execPath, ['--import', 'tsx', '-e', script], { encoding: 'utf8', timeout: CLI_SPAWN_TIMEOUT_MS });
+    assert.strictEqual(run.status, 0, run.stderr);
+    assert.match(run.stdout, /threw: yaml is not installed/, run.stdout);
+  });
 });
 
 describe('single-topic commands read only the resolved note (WS6-006)', () => {

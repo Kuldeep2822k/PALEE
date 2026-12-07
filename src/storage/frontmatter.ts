@@ -66,8 +66,13 @@ function parseFrontmatter(content: string): FrontmatterResult {
     return { frontmatter: null, body: stripped, raw: null };
   }
 
+  // The runtime is loaded outside the `try`: a broken installation is not a
+  // malformed note. Caught below it would surface as a per-file parse error,
+  // which every loader discards — a missing `yaml` package would then read as a
+  // vault whose notes are all non-topics instead of failing the command.
+  const yaml = yamlRuntime();
   try {
-    const doc = yamlRuntime().parseDocument(raw);
+    const doc = yaml.parseDocument(raw);
     if (doc.errors && doc.errors.length > 0) {
       // `length > 0` was checked, so a first error exists; the fallback names
       // the failure explicitly instead of producing an undefined message.
