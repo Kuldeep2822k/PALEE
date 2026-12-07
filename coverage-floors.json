@@ -1,0 +1,20 @@
+{
+  "src/storage": {
+    "lines": 97,
+    "branches": 84,
+    "functions": 96,
+    "statements": 97
+  },
+  "src/validation": {
+    "lines": 93,
+    "branches": 87,
+    "functions": 97,
+    "statements": 93
+  },
+  "src/application": {
+    "lines": 98,
+    "branches": 87,
+    "functions": 99,
+    "statements": 98
+  }
+}

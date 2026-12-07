@@ -40,7 +40,7 @@
     "pretest:fuzz": "node scripts/ensure-dist.mjs",
     "test:fuzz": "node --import tsx --test --test-concurrency=4 \"test/property-fuzz.test.ts\" \"test/stress-concurrency.test.ts\" \"test/challenger1-*.test.ts\"",
     "pretest:coverage": "node scripts/ensure-dist.mjs",
-    "test:coverage": "node --max-old-space-size=8192 ./node_modules/c8/bin/c8.js node --import tsx --test --test-concurrency=4 \"test/**/*.test.ts\""
+    "test:coverage": "node --max-old-space-size=8192 ./node_modules/c8/bin/c8.js node --import tsx --test --test-concurrency=4 \"test/**/*.test.ts\" && node scripts/check-coverage-floors.mjs"
   },
   "keywords": [
     "spaced-repetition",
