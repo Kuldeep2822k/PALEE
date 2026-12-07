@@ -220,6 +220,35 @@ describe('CI workflow matrix parity (#269 release health)', () => {
     }
   });
 
+  test('every pretest hook uses the content-hash build guard', () => {
+    const pkgPath = path.resolve(__dirname, '../package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    const pretestScripts = Object.entries(pkg.scripts ?? {}).filter(([name]) =>
+      name.startsWith('pretest')
+    );
+    assert.ok(pretestScripts.length >= 5, 'precondition: shortcut scripts declare pretest hooks');
+    for (const [name, script] of pretestScripts) {
+      assert.strictEqual(
+        script,
+        'node scripts/ensure-dist.mjs',
+        `${name} must use the shared build guard instead of rebuilding tsc`
+      );
+    }
+    assert.ok(
+      fs.existsSync(path.resolve(__dirname, '../scripts/ensure-dist.mjs')),
+      'the build guard must exist'
+    );
+  });
+
+  test('test:fast excludes the spawn-heavy CLI and e2e suites', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8'));
+    const fast: string = pkg.scripts?.['test:fast'] ?? '';
+    assert.ok(fast.length > 0, 'precondition: test:fast exists');
+    assert.ok(!fast.includes('test/cli-'), 'test:fast must not include the spawn-heavy cli suites');
+    assert.ok(!fast.includes('test/e2e/'), 'test:fast must not include e2e');
+    assert.ok(!fast.includes('challenger1-'), 'test:fast must not include stress suites');
+  });
+
   test('plain npm test bounds worker fan-out with the same cap as coverage', () => {
     const pkgPath = path.resolve(__dirname, '../package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
@@ -312,16 +341,9 @@ describe('CI workflow matrix parity (#269 release health)', () => {
         'test/types-difficulty.test.ts',
       ],
       'test:fast': [
-        'test/cli-adopt-batch.test.ts',
-        'test/cli-commands.test.ts',
         'test/engine-sm2.test.ts',
-        'test/fault-injection.test.ts',
-        'test/property-fuzz.test.ts',
-        'test/session-cli.test.ts',
         'test/smoke.test.ts',
         'test/storage-lock.test.ts',
-        'test/stress-concurrency.test.ts',
-        'test/timezone-matrix.test.ts',
         'test/types-difficulty.test.ts',
       ],
     };
@@ -343,9 +365,7 @@ describe('CI workflow matrix parity (#269 release health)', () => {
     const families: Record<string, string[]> = {
       'test:unit': ['test/engine-*.test.ts', 'test/storage-*.test.ts', 'test/types-*.test.ts'],
       'test:fast': [
-        'test/cli-*.test.ts',
         'test/engine-*.test.ts',
-        'test/session-*.test.ts',
         'test/storage-*.test.ts',
         'test/types-*.test.ts',
       ],
@@ -391,8 +411,8 @@ describe('CI workflow matrix parity (#269 release health)', () => {
     for (const name of ['test', 'test:fast', 'test:e2e', 'test:fuzz', 'test:coverage']) {
       assert.strictEqual(
         shortcutScripts[`pre${name}`],
-        'npm run build',
-        `${name} spawns the built CLI, so it must keep its build hook`
+        'node scripts/ensure-dist.mjs',
+        `${name} spawns the built CLI, so it must use the shared build guard`
       );
     }
   });

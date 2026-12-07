@@ -830,7 +830,10 @@ describe('config dir guard (#316)', () => {
   test('an 8.3 short-name path inside the profile is reconciled, not falsely refused', { skip: process.platform !== 'win32' }, (t) => {
     // 8.3 reconciliation is a Windows-only concern.
     const profile = process.env.USERPROFILE;
-    assert.ok(profile, 'USERPROFILE must exist on a Windows test host');
+    if (!profile) {
+      t.skip('USERPROFILE is not set on this Windows host');
+      return;
+    }
     // A real dir inside the profile; its long name is obviously storable. The CI
     // runner reached the same dir through an 8.3 alias (RUNNER~1), and the old
     // lexical realpath left that spelling intact, so the containment check refused
