@@ -20,8 +20,7 @@ import assert from 'node:assert';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { spawnSync } from 'node:child_process';
-import { PALEE_ARGV } from './palee-cli';
+import { runCLI } from './harness';
 
 /** Symlink type that works on both POSIX and Windows without elevated rights. */
 const LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
@@ -115,28 +114,10 @@ describe('palee session end containment', () => {
     return { configDir, vault, sessionsDir, outsideDir };
   }
 
-  /** Runs the CLI in a child process against the given config dir. */
-  function runCLI(
-    configDir: string,
-    args: string[]
-  ): { status: number | null; stdout: string; stderr: string } {
-    const result = spawnSync(
-      process.execPath,
-      [...PALEE_ARGV, ...args],
-      {
-        cwd: path.resolve(__dirname, '..'),
-        env: { ...process.env, PALEE_CONFIG_DIR: configDir },
-        encoding: 'utf8',
-        stdio: 'pipe',
-      }
-    );
-    return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
-  }
-
   test('refuses a junctioned sessions dir, exits nonzero, writes nothing outside', () => {
     const { configDir, vault, sessionsDir, outsideDir } = makeFixture('junction', true);
 
-    const result = runCLI(configDir, ['session', 'end', '--topic', 'T-264']);
+    const result = runCLI(['session', 'end', '--topic', 'T-264'], configDir);
 
     assert.notStrictEqual(result.status, 0, `the escaping write must not report success: ${result.stdout}`);
     // Vault integrity, not an unexpected crash: this is the code `palee roadmap`
@@ -170,7 +151,7 @@ describe('palee session end containment', () => {
       'utf8'
     );
 
-    const result = runCLI(configDir, ['session', 'end', '--topic', 'T-264']);
+    const result = runCLI(['session', 'end', '--topic', 'T-264'], configDir);
 
     assert.strictEqual(result.status, 0, `stdout: ${result.stdout} stderr: ${result.stderr}`);
     assert.match(result.stdout, /Session recorded/);
@@ -203,7 +184,7 @@ describe('palee session end containment', () => {
     createdLinks.push(paleeDir);
     writeTopicNote(vault);
 
-    const result = runCLI(configDir, ['session', 'end', '--topic', 'T-264']);
+    const result = runCLI(['session', 'end', '--topic', 'T-264'], configDir);
 
     assert.strictEqual(result.status, 3, `stdout: ${result.stdout} stderr: ${result.stderr}`);
     assert.match(result.stderr, /Security error: refusing to write outside the vault/);

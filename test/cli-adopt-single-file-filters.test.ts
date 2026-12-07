@@ -3,8 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execSync } from 'node:child_process';
-import { PALEE_CMD } from './palee-cli';
+import { runCLI } from './harness';
 import { parseFrontmatter } from '../src/storage/frontmatter';
 
 /**
@@ -17,32 +16,22 @@ import { parseFrontmatter } from '../src/storage/frontmatter';
 describe('CLI adopt refuses batch filters in single-file mode (#303)', () => {
   let tempDir: string;
   let vaultDir: string;
+  const previousConfigDir = process.env.PALEE_CONFIG_DIR;
 
   before(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-adopt-single-filter-'));
+    // The suite's CLI runs all target this config dir; the harness inherits it.
+    process.env.PALEE_CONFIG_DIR = tempDir;
     vaultDir = path.join(tempDir, 'vault');
     fs.mkdirSync(path.join(vaultDir, 'a'), { recursive: true });
     runCLI(['config', 'set-vault', vaultDir]);
   });
 
   after(() => {
+    if (previousConfigDir === undefined) delete process.env.PALEE_CONFIG_DIR;
+    else process.env.PALEE_CONFIG_DIR = previousConfigDir;
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
-
-  function runCLI(args: string[]): { status: number; stdout: string; stderr: string } {
-    try {
-      const escapedArgs = args.map((arg) => (/[*?[\]\s,]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg));
-      const stdout = execSync(`${PALEE_CMD} ${escapedArgs.join(' ')}`, {
-        cwd: path.resolve(__dirname, '..'),
-        env: { ...process.env, PALEE_CONFIG_DIR: tempDir },
-        encoding: 'utf8',
-        stdio: 'pipe',
-      });
-      return { status: 0, stdout, stderr: '' };
-    } catch (e: any) {
-      return { status: e.status ?? 1, stdout: e.stdout || '', stderr: e.stderr || '' };
-    }
-  }
 
   /** A fresh, untracked note under `a/`, so each test runs against the same starting state. */
   function freshNote(name: string): { rel: string; abs: string } {

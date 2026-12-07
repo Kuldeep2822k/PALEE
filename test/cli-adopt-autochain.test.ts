@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { PALEE_ARGV, CLI_SPAWN_TIMEOUT_MS } from './palee-cli';
-import { runPalee } from './e2e/test-env';
+import { runCLI } from './harness';
 import { parseFrontmatter } from '../src/storage/frontmatter';
 
 describe('CLI Adopt --auto-chain Integration (Issue #73, INV-46)', () => {
@@ -18,22 +18,6 @@ describe('CLI Adopt --auto-chain Integration (Issue #73, INV-46)', () => {
   after(() => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
-
-  /**
-   * Runs the real CLI through the shared launch helper with `PALEE_CONFIG_DIR`
-   * pointed at {@link configDir}; captures exit status, stdout and stderr
-   * instead of throwing on a non-zero exit.
-   *
-   * @remarks
-   * Arguments go to the child as an argv array, so nothing is shell-quoted and a
-   * glob or a space arrives as one word. The helper also carries the shared
-   * 120 s budget, keeps stderr on a successful exit, and throws a diagnostic when
-   * the child cannot start — a launch that hangs now names itself instead of
-   * taking the worker down with it.
-   */
-  function runCLI(args: string[], configDir: string): { status: number; stdout: string; stderr: string } {
-    return runPalee(args, configDir);
-  }
 
   /**
    * Creates a fresh vault with the given relPath -> content files and points
