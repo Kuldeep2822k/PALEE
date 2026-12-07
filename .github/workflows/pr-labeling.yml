@@ -1,11 +1,11 @@
 name: Pull Request Labeler
-# Renamed from pr-labeler.yml on 2026-12-07. That path started every run with
-# startup_failure before a job was created, from 2026-12-03 onward, while the file
-# itself was unchanged and every other workflow stayed green. Editing the content did
-# not help: GitHub kept the same broken registration, so the file needed a new path.
+# Runs on `pull_request`, not `pull_request_target`: every `pull_request_target`
+# trigger in this repository fails at startup with zero jobs, for any workflow file,
+# including a minimal echo-only job (verified 2026-12-07). PRs from branches in this
+# repository get a write token and are labelled; fork PRs are read-only and are not.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions: {}
