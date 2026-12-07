@@ -13,7 +13,7 @@ import { computeFingerprint, parseFrontmatter } from './frontmatter';
 import { FileCache } from './cache';
 import { MAX_NOTE_SOURCE_BYTES, noteExceedsReadCap } from './source-cap';
 import { normalizeDependencies } from './dependencies';
-import { assertContainedInVault } from './containment';
+import { assertContainedInVault, isContainmentError } from './containment';
 // P3-13 (#565): the "is this a topic" judgment is the engine's shared predicate —
 // the same one the adopt scans and `adopt --undo` apply — so this loader's copy
 // can never silently drift from them again.
@@ -770,7 +770,22 @@ export function loadTopicMetadata(
  * not the path, are what refuse a replacement that is not this topic.
  */
 export function loadSelectedTopic(vaultPath: string, filePath: string): LoadedTopic | undefined {
-  const contained = assertContainedInVault(vaultPath, filePath);
+  let contained: string;
+  try {
+    contained = assertContainedInVault(vaultPath, filePath);
+  } catch (error: unknown) {
+    // A containment refusal is the security answer and keeps its code. Anything
+    // else is the filesystem declining to say where the leaf points right now —
+    // another writer's rename can leave it unreadable for an instant — and the
+    // note was listed a moment ago, so this is the retryable outcome rather than
+    // an unexplained crash (exit 5). The cause travels in the message.
+    if (isContainmentError(error)) throw error;
+    const unresolved = new Error(
+      `Could not resolve ${filePath} on disk: ${(error as Error).message}`
+    ) as NodeError;
+    unresolved.code = 'ECONFLICT';
+    throw unresolved;
+  }
   if (contained !== path.resolve(filePath)) {
     const moved = new Error(`${filePath} resolves to ${contained} since the metadata pass`) as NodeError;
     moved.code = 'ECONFLICT';

@@ -1311,6 +1311,33 @@ describe('loadSelectedTopic checks vault containment at the read', () => {
     assert.strictEqual(loadSelectedTopic(vault, plain), undefined);
   });
 
+  test('a path the filesystem cannot resolve is a retryable conflict, not a crash', () => {
+    const notePath = path.join(vault, 'topic.md');
+    fs.writeFileSync(notePath, '---\npalee_id: T-selected\n---\n# Selected\n', 'utf8');
+
+    // Another writer's rename can make `realpathSync` fail for an instant. The
+    // command must report the retryable outcome instead of exiting 5 on an
+    // exception nobody can act on.
+    const holder = fs as unknown as { realpathSync: typeof fs.realpathSync };
+    const original = fs.realpathSync;
+    holder.realpathSync = ((..._args: unknown[]): unknown => {
+      const err = new Error('EPERM: operation not permitted') as NodeJS.ErrnoException;
+      err.code = 'EPERM';
+      throw err;
+    }) as unknown as typeof fs.realpathSync;
+    try {
+      assert.throws(
+        () => loadSelectedTopic(vault, notePath),
+        (e: unknown) =>
+          (e as NodeJS.ErrnoException).code === 'ECONFLICT' &&
+          /Could not resolve/.test((e as Error).message),
+        'a resolution failure must surface as ECONFLICT with its cause'
+      );
+    } finally {
+      holder.realpathSync = original;
+    }
+  });
+
   test('a note swapped for a link outside the vault is refused, not read', (t) => {
     const notePath = path.join(vault, 'topic.md');
     fs.writeFileSync(notePath, '---\npalee_id: T-selected\n---\n# Selected\n', 'utf8');
