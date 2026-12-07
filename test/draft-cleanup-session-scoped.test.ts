@@ -698,7 +698,7 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
 
   test('recoverDraft save retry writes a new session on a metadata-only started_at refresh', async () => {
     const oldStartedAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-    const newStartedAt = new Date(Date.now() - (10 * 60 - 20) * 1000).toISOString();
+    const newStartedAt = new Date(Date.now() - (10 * 60 - 60) * 1000).toISOString();
     const draft = await writeDraftCheckpoint(
       vaultDir,
       'DRAFT-S-ssss0022',
