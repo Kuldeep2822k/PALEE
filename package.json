@@ -73,7 +73,7 @@
   },
   "overrides": {
     "glob": "^14.0.7",
-    "minimatch": "11.0.9",
+    "minimatch": "11.0.10",
     "vite": "^6.4.3",
     "mermaid": {
       "katex": "0.19.1",
