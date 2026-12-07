@@ -69,19 +69,26 @@ flowchart TD
 
     subgraph CLI ["CLI Command Layer"]
         CmdReview["palee review"]
-        CmdAssess["palee assess / progress"]
+        CmdAssess["palee assess"]
+        CmdProgress["palee progress"]
         CmdPlan["palee plan"]
         CmdNext["palee next"]
         CmdRoadmap["palee roadmap"]
         CmdVal["palee validate"]
     end
 
+    subgraph AppSub ["Application Use Cases (src/application/)"]
+        APP_SUM["summarizeMastery()"]
+    end
+
     CLI --> TopicStore
     CmdReview --> SM2_PROC
     CmdAssess --> MAST_COMP
+    CmdProgress --> APP_SUM
     CmdPlan --> DEP_READY
     CmdNext --> DEP_SAT
     CmdRoadmap --> DEP_BOUNDED
+    CmdVal --> MAST_COMP
 
     ExpSM2 --> SM2_PROC
     ExpSM2 --> SM2_DATE
@@ -103,9 +110,13 @@ flowchart TD
     DEP_SAT -.-> MAST_THRESH
     DEP_VAL -.-> DEP_CYCLES
     DEP_VAL -.-> DEP_EXT
+
+    APP_SUM -.-> MAST_THRESH
 ```
 
 `palee validate` loads `src/cli/validate.ts`; that handler calls the `src/validation/` framework and imports `engine/mastery` directly. It does not import the `src/engine/index.ts` facade. The facade is the package surface for library consumers, while the CLI deep-imports the engine and subsystem modules it needs.
+
+`palee assess` and `palee progress` split the mastery path. `src/cli/assess.ts` recomputes the four pillars with `computeTopicMastery()`. `src/cli/progress.ts` never recomputes: it buckets the mastery values already stored on the notes with `summarizeMastery()` from `src/application/mastery-summary.ts`, which owns the `MASTERY_THRESHOLD` comparison, and its `--topic` view prints the stored value as-is.
 
 ---
 
