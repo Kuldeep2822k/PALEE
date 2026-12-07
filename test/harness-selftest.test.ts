@@ -156,4 +156,12 @@ describe('shared test harness (WS5-011)', () => {
     assert.strictEqual(parsed.frontmatter?.title, 'null');
     assert.deepStrictEqual(parsed.frontmatter?.depends_on, ['123']);
   });
+
+  test('buildNote keeps a multi-line value indented, so the note still parses', () => {
+    const parsed = parseFrontmatter(
+      buildNote({ id: 'T-multi', title: 'first\nsecond', deps: ['a\nb'] })
+    );
+    assert.strictEqual(parsed.frontmatter?.title, 'first\nsecond');
+    assert.deepStrictEqual(parsed.frontmatter?.depends_on, ['a\nb']);
+  });
 });

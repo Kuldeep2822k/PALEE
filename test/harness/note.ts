@@ -10,16 +10,6 @@ import { stringify } from 'yaml';
  * `depends_on` when non-empty) so a fixture cannot quietly drift from it.
  */
 
-/**
- * One string as a YAML scalar.
- *
- * @remarks
- * `stringify` quotes only when the plain form would be retyped: `Alpha` stays
- * `Alpha`, while `null`, `123` and `a: b` are quoted so they parse back as the
- * strings they were given as. Fixtures therefore keep their exact bytes.
- */
-const yamlScalar = (value: string): string => stringify(value).trimEnd();
-
 /** Fields for {@link buildNote}; string values are quoted when YAML would retype them. */
 export interface NoteFixtureOptions {
   /** `palee_id` the note declares. */
@@ -48,20 +38,24 @@ export interface NoteFixtureOptions {
  */
 export function buildNote(options: NoteFixtureOptions): string {
   const title = options.title ?? options.id;
+  // The managed keys go through the YAML serializer rather than being formatted
+  // here: it quotes a value whose plain form would be retyped (`null`, `123`),
+  // and indents a multi-line one instead of leaving its continuation at column 0.
+  const managed: Record<string, unknown> = {
+    palee_schema: options.schema ?? 1,
+    palee_id: options.id,
+    title,
+  };
+  if (options.difficulty !== undefined) managed.difficulty = options.difficulty;
+  managed.depends_on = options.deps ?? [];
+  managed.topic_mastery = options.mastery ?? 0;
+
   const frontmatter = [
     '---',
-    `palee_schema: ${options.schema ?? 1}`,
-    `palee_id: ${yamlScalar(options.id)}`,
-    `title: ${yamlScalar(title)}`,
+    // `lineWidth: 0` keeps one key on one line; `stringify` ends the document
+    // with one newline, which the join would otherwise double.
+    ...stringify(managed, { lineWidth: 0 }).replace(/\n$/, '').split('\n'),
   ];
-  if (options.difficulty !== undefined) frontmatter.push(`difficulty: ${yamlScalar(options.difficulty)}`);
-  const deps = options.deps ?? [];
-  if (deps.length > 0) {
-    frontmatter.push('depends_on:', ...deps.map((dep) => `  - ${yamlScalar(dep)}`));
-  } else {
-    frontmatter.push('depends_on: []');
-  }
-  frontmatter.push(`topic_mastery: ${options.mastery ?? 0}`);
   if (options.extra) frontmatter.push(...options.extra);
   frontmatter.push('---', '', options.body ?? `# ${title}`, '');
 
