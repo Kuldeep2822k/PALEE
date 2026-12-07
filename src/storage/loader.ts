@@ -582,8 +582,10 @@ export function loadTopics(
       }
 
       // Negative cache (#331): a path already known not to be a topic note.
-      // The hit costs one `stat`, not a read plus a YAML parse, so scan cost
-      // tracks the topic count instead of the total vault size.
+      // Once a marker has been verified, a hit costs one `stat`, not a read plus
+      // a YAML parse, so scan cost tracks the topic count instead of the total
+      // vault size. The first hit after the marker is written re-hashes it: the
+      // stat it carries was taken before the bytes it fingerprints were read.
       if (nonTopicCache.get(filePath)) {
         continue;
       }
@@ -622,9 +624,12 @@ export function loadTopics(
     const identity = resolveTopicIdentity(frontmatter, vaultPath, filePath);
     if (identity === null) {
       // Record the verdict for the next scan. Snapshot bytes are excluded for
-      // the same reason topics are: they are not what the disk holds.
+      // the same reason topics are: they are not what the disk holds. The
+      // measured stat is the pre-read one, so the entry must be verified once
+      // before metadata alone can serve it — the same rule the topic entry
+      // below gets by default.
       if (!fromSnapshot) {
-        nonTopicCache.set(filePath, NON_TOPIC, computeFingerprint(content), measuredStat, false);
+        nonTopicCache.set(filePath, NON_TOPIC, computeFingerprint(content), measuredStat);
       }
       continue;
     }

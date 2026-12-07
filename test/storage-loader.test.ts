@@ -816,6 +816,8 @@ describe('loadTopics negative caching of non-topic notes (Issue #331)', () => {
     assert.strictEqual(first.reads.get(withFrontmatter), 1, 'the verdict needs the bytes once');
     assert.strictEqual(first.reads.get(withoutFrontmatter), 1);
 
+    // The marker was written from a pre-read stat, so the first hit verifies it
+    // against the bytes on disk before metadata alone is trusted.
     const second = countReads([topic, withFrontmatter, withoutFrontmatter], () =>
       loadTopics(tmpVault, { cache: injected })
     );
@@ -826,9 +828,15 @@ describe('loadTopics negative caching of non-topic notes (Issue #331)', () => {
     assert.ok(firstResult0 !== undefined);
     assert.strictEqual(secondResult0, firstResult0, 'topics keep their cached identity');
     assert.strictEqual(second.reads.get(topic), 0);
-    // The fix: a known non-topic note costs a `stat`, not a read plus a YAML parse.
-    assert.strictEqual(second.reads.get(withFrontmatter), 0, 'the marker serves the verdict');
-    assert.strictEqual(second.reads.get(withoutFrontmatter), 0);
+    assert.strictEqual(second.reads.get(withFrontmatter), 1, 'the marker is verified once');
+
+    // The fix: a verified non-topic note costs a `stat`, not a read plus a YAML parse.
+    const third = countReads([topic, withFrontmatter, withoutFrontmatter], () =>
+      loadTopics(tmpVault, { cache: injected })
+    );
+    assert.strictEqual(third.result.length, 1);
+    assert.strictEqual(third.reads.get(withFrontmatter), 0, 'the verified marker serves the verdict');
+    assert.strictEqual(third.reads.get(withoutFrontmatter), 0);
   });
 
   test('a marker is held by the negative cache and never by the topic cache', () => {
@@ -884,6 +892,49 @@ describe('loadTopics negative caching of non-topic notes (Issue #331)', () => {
       null,
       'the changed fingerprint must invalidate the marker'
     );
+  });
+
+  test('a marker built from a pre-read stat cannot hide a restored topic', () => {
+    // The interleaving the marker has to survive: the loader stats topic A,
+    // reads equal-length non-topic B (another writer's temporary revision), and
+    // records B's verdict against A's stat. B's bytes are not what A's metadata
+    // describes, so the marker must not be served from that stat alone.
+    const topicBytes = '---\npalee_id: T-331-restored\n---\n# Topic A\n';
+    const plainHead = '---\ntags: [swap]\n---\n';
+    const swappedBytes =
+      plainHead + 'x'.repeat(Buffer.byteLength(topicBytes) - Buffer.byteLength(plainHead));
+    assert.strictEqual(
+      Buffer.byteLength(swappedBytes),
+      Buffer.byteLength(topicBytes),
+      'the swap must keep the size identical'
+    );
+    assert.ok(!swappedBytes.includes('palee_id'), 'the temporary revision is not a topic note');
+
+    const file = writePlainNote('restored.md', topicBytes);
+    settleOutsideHorizon([file]);
+
+    const original = fs.readFileSync;
+    const holder = fs as unknown as { readFileSync: typeof fs.readFileSync };
+    holder.readFileSync = ((filePath: unknown, ...rest: unknown[]): unknown => {
+      if (filePath === file) return swappedBytes;
+      return (original as unknown as (...args: unknown[]) => unknown).apply(fs, [filePath, ...rest]);
+    }) as typeof fs.readFileSync;
+    let duringSwap: LoadedTopic[];
+    try {
+      duringSwap = loadTopics(tmpVault, { files: [file], cache: new TrackingCache() });
+    } finally {
+      holder.readFileSync = original;
+    }
+    assert.strictEqual(duringSwap.length, 0, 'the bytes read were not a topic');
+
+    // The disk held A throughout; only the read was swapped. The marker's first
+    // use re-hashes it, so it cannot stand in for a note it never described.
+    const after = loadTopics(tmpVault, { files: [file], cache: new TrackingCache() });
+    assert.strictEqual(after.length, 1, 'the restored topic is loaded, not skipped');
+    const [after0] = after;
+    assert.ok(after0 !== undefined);
+    assert.strictEqual(after0.palee_id, 'T-331-restored');
+    assert.strictEqual(getNonTopicCache().get(file), null, 'the stale marker was evicted');
   });
 
   test('a negatively cached file that disappears is retried rather than trusted', () => {
