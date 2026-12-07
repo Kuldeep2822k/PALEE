@@ -57,11 +57,29 @@ const writeConfig = (dir: string, baseUrl: string): void => {
 const readConfig = (dir: string): Record<string, unknown> =>
   JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')) as Record<string, unknown>;
 
-const completionServer = (): http.Server =>
+/**
+ * A stub completion endpoint.
+ *
+ * @param onRequest - Runs as the request lands, before the reply is written. A test
+ * that asserts on state captured here is asserting on what was true *at send time*,
+ * which is the only way to tell "notice, then request" from "request, then notice".
+ */
+const completionServer = (onRequest?: () => void): http.Server =>
   http.createServer((_req, res) => {
+    onRequest?.();
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ choices: [{ message: { content: 'OK' } }] }));
   });
+
+const listen = async (target: http.Server): Promise<string> => {
+  await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
+  return `http://127.0.0.1:${(target.address() as AddressInfo).port}`;
+};
+
+const close = async (target: http.Server): Promise<void> => {
+  target.closeAllConnections();
+  await new Promise<void>((resolve) => target.close(() => resolve()));
+};
 
 describe('privacy notice wiring (#636 AC#7)', () => {
   let tempDir = '';
@@ -71,29 +89,52 @@ describe('privacy notice wiring (#636 AC#7)', () => {
   before(async () => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-notice-'));
     server = completionServer();
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    base = await listen(server);
   });
 
   after(async () => {
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await close(server);
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
   test('the first request to an endpoint is preceded by the notice, and the stamp persists', async () => {
     const dir = fs.mkdtempSync(path.join(tempDir, 'cfg-'));
-    writeConfig(dir, base);
+    // The endpoint reads the config itself when the request arrives, so the ordering
+    // is observed instead of inferred from stderr after the child exits: a notice that
+    // moved after the probe would still leave both the text and the stamp behind.
+    let stampAtRequest: unknown;
+    let originAtRequest: unknown;
+    const endpoint = completionServer(() => {
+      const atSend = readConfig(dir);
+      stampAtRequest = atSend.aiPrivacyNoticeSeen;
+      originAtRequest = atSend.aiPrivacyNoticeOrigin;
+    });
+    const endpointBase = await listen(endpoint);
+    try {
+      writeConfig(dir, endpointBase);
 
-    const result = await run(['config', 'test-connection'], dir);
+      const result = await run(['config', 'test-connection'], dir);
 
-    assert.strictEqual(result.status, 0, result.stderr);
-    assert.match(result.stderr, /Privacy notice/, 'the notice must be shown before the request');
-    assert.match(result.stderr, /Authorization header/, 'it must say what actually leaves');
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.strictEqual(
+        stampAtRequest,
+        true,
+        'the notice must be recorded before the request is sent, not after it returns'
+      );
+      assert.strictEqual(
+        originAtRequest,
+        endpointBase,
+        'the stamp in place at send time must name the endpoint actually called'
+      );
+      assert.match(result.stderr, /Privacy notice/, 'the notice must be shown before the request');
+      assert.match(result.stderr, /Authorization header/, 'it must say what actually leaves');
 
-    const saved = readConfig(dir);
-    assert.strictEqual(saved.aiPrivacyNoticeSeen, true, 'showing the notice must be recorded');
-    assert.strictEqual(saved.aiPrivacyNoticeOrigin, base);
+      const saved = readConfig(dir);
+      assert.strictEqual(saved.aiPrivacyNoticeSeen, true, 'showing the notice must be recorded');
+      assert.strictEqual(saved.aiPrivacyNoticeOrigin, endpointBase);
+    } finally {
+      await close(endpoint);
+    }
   });
 
   test('a second run against the same endpoint does not repeat the notice', async () => {
@@ -113,15 +154,14 @@ describe('privacy notice wiring (#636 AC#7)', () => {
     assert.strictEqual((await run(['config', 'test-connection'], dir)).status, 0);
 
     const other = completionServer();
-    await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve));
     try {
-      const otherBase = `http://127.0.0.1:${(other.address() as AddressInfo).port}`;
+      const otherBase = await listen(other);
       // Keep the existing stamp: the point of this test is a changed origin, not a
       // missing acknowledgement. Rewriting the file wholesale would test `first-run`.
-      const before = readConfig(dir);
+      const previous = readConfig(dir);
       fs.writeFileSync(
         path.join(dir, 'config.json'),
-        JSON.stringify({ ...before, baseUrl: otherBase }),
+        JSON.stringify({ ...previous, baseUrl: otherBase }),
         'utf8'
       );
 
@@ -131,8 +171,7 @@ describe('privacy notice wiring (#636 AC#7)', () => {
       assert.match(result.stderr, /Privacy notice/, 'a new endpoint is a new disclosure');
       assert.strictEqual(readConfig(dir).aiPrivacyNoticeOrigin, otherBase);
     } finally {
-      other.closeAllConnections();
-      await new Promise<void>((resolve) => other.close(() => resolve()));
+      await close(other);
     }
   });
 

@@ -835,17 +835,6 @@ async function acquireConfigLock(
 }
 
 /**
- * Runs `fn` while holding the config lock.
- *
- * @param fn - The read-modify-write to serialize: its load and its save both
- * happen inside the lock, so a concurrent command waits instead of writing a
- * snapshot that predates the other's field.
- * @param timing - Internal test seam to shorten the timeout/stale windows.
- * @returns Whatever `fn` returns.
- * @throws {NodeError} `code: 'ECONFLICT'` when the lock cannot be acquired in
- * time; `fn`'s own errors pass through after the lock is released.
- */
-/**
  * Shows the first-run privacy notice, then records that it was shown.
  *
  * @remarks
@@ -879,6 +868,17 @@ async function announcePrivacyNoticeIfNeeded(
   });
 }
 
+/**
+ * Runs `fn` while holding the config lock.
+ *
+ * @param fn - The read-modify-write to serialize: its load and its save both
+ * happen inside the lock, so a concurrent command waits instead of writing a
+ * snapshot that predates the other's field.
+ * @param timing - Internal test seam to shorten the timeout/stale windows.
+ * @returns Whatever `fn` returns.
+ * @throws {NodeError} `code: 'ECONFLICT'` when the lock cannot be acquired in
+ * time; `fn`'s own errors pass through after the lock is released.
+ */
 async function withConfigLock<T>(
   fn: () => T | Promise<T>,
   timing: { timeoutMs?: number; staleMs?: number } = {}
