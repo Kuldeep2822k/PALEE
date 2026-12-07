@@ -79,11 +79,15 @@ function editAfterMetadataRead(target: string, edit: () => void): () => void {
   const holder = fs as unknown as Record<string, unknown>;
   const originalOpen = fs.openSync;
   const originalClose = fs.closeSync;
+  // The CLI canonicalises the vault root, so on macOS the note arrives as
+  // `/private/var/...` while the fixture was created under `/var/...`. Both
+  // spellings name the file, and the seam has to fire for either.
+  const canonicalTarget = fs.realpathSync(target);
   const noteFds = new Set<number>();
   let edited = false;
   holder.openSync = ((filePath: unknown, ...rest: unknown[]): unknown => {
     const fd = (originalOpen as unknown as (...args: unknown[]) => unknown).apply(fs, [filePath, ...rest]);
-    if (filePath === target) noteFds.add(fd as number);
+    if (filePath === target || filePath === canonicalTarget) noteFds.add(fd as number);
     return fd;
   }) as typeof fs.openSync;
   holder.closeSync = ((fd: number): void => {
