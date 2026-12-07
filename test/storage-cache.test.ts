@@ -253,11 +253,11 @@ describe('File Cache', () => {
    * comparison this pair of tests is about: a whole-second mtime would trip the
    * #367 fallback instead, and a fresh one would trip the horizon.
    */
-  const measuredSnapshot = (file: string): { mtimeMs: number; size: number } => {
+  const measuredSnapshot = (file: string): { mtimeMs: number; size: number; pin: number } => {
     const pinned = Math.floor((Date.now() - 60_000) / 1000) + 0.123;
     fs.utimesSync(file, pinned, pinned);
     const stats = fs.statSync(file);
-    return { mtimeMs: stats.mtimeMs, size: stats.size };
+    return { mtimeMs: stats.mtimeMs, size: stats.size, pin: pinned };
   };
 
   test('a measured snapshot still serves the entry after one fingerprint check', () => {
@@ -292,9 +292,15 @@ describe('File Cache', () => {
     const measuredCache = new FileCache();
     measuredCache.set(file, { topic: 'B' }, computeFingerprint(swappedBytes), measured);
 
-    // The other process now restores A, mtime and size included.
+    // The other process now restores A, mtime and size included. The *same* pin the
+    // snapshot was taken at is reused: deriving a fresh one from the clock could land
+    // in a later second, and the resulting mtime mismatch would send `get` down the
+    // fingerprint path on its own — letting a verifyOnce regression pass.
     fs.writeFileSync(file, originalBytes, 'utf8');
-    measuredSnapshot(file);
+    fs.utimesSync(file, measured.pin, measured.pin);
+    const restored = fs.statSync(file);
+    assert.strictEqual(restored.mtimeMs, measured.mtimeMs, 'the fixture must restore the measured mtime exactly');
+    assert.strictEqual(restored.size, measured.size);
 
     assert.strictEqual(
       measuredCache.get(file),
