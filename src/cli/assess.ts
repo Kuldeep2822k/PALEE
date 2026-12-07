@@ -1,4 +1,3 @@
-import fs from 'fs';
 import { loadConfig } from './config';
 import { resolveVaultTarget } from './vault-echo';
 import { ExitCode, exitCodeFor } from './exit-codes';
@@ -6,7 +5,6 @@ import { resolveTopicQuery } from './topic-query';
 import {
   loadTopics,
   loadTopicMetadata,
-  parseFrontmatter,
   updateFrontmatter,
   computeFingerprint,
   atomicWrite,
@@ -238,38 +236,14 @@ async function assessCommand(topicQuery: string, options: AssessOptions = {}): P
       titleErr.code = 'ECONFLICT';
       throw titleErr;
     }
-    const initialFingerprint = computeFingerprint(topic.content);
+    // One read, not four (WS7-002): the loader's bytes and parse are the base,
+    // and `atomicWrite` re-reads under the lock for the authoritative OCC check.
+    // A dry run reports on this snapshot, exactly as every other preview derives
+    // its numbers from the loaded state rather than a second look at the disk.
+    const baseContent = topic.content;
+    const baseFingerprint = computeFingerprint(baseContent);
 
-    // OCC TOCTOU protection: re-read disk immediately prior to write
-    let freshContent: string;
-    try {
-      if (!fs.existsSync(filePath)) {
-        const err = new Error(`OCC conflict: Topic note ${filePath} does not exist`) as NodeError;
-        err.code = 'ECONFLICT';
-        throw err;
-      }
-      freshContent = fs.readFileSync(filePath, 'utf8');
-    } catch (readErr: unknown) {
-      if ((readErr as NodeError).code === 'ENOENT') {
-        const conflictErr = new Error(`OCC conflict: Topic note ${filePath} does not exist or was removed`) as NodeError;
-        conflictErr.code = 'ECONFLICT';
-        throw conflictErr;
-      }
-      throw readErr;
-    }
-
-    const freshFingerprint = computeFingerprint(freshContent);
-
-    if (initialFingerprint !== freshFingerprint) {
-      const conflictErr = new Error(`OCC conflict: Topic note ${filePath} was modified concurrently during assessment`) as NodeError;
-      conflictErr.code = 'ECONFLICT';
-      throw conflictErr;
-    }
-
-    const { frontmatter: rawFm } = parseFrontmatter(freshContent);
-    const frontmatter = rawFm || {};
-
-    const result = buildAssessmentUpdate(frontmatter, parsed, new Date());
+    const result = buildAssessmentUpdate(topic.frontmatter, parsed, new Date());
     if (!result.ok) {
       console.error(result.error);
       process.exitCode = ExitCode.Usage;
@@ -283,18 +257,18 @@ async function assessCommand(topicQuery: string, options: AssessOptions = {}): P
     const { unlocked, newlyBlocked } = assessmentAvailabilityDiff(metadata, topic.palee_id, previousMastery, topicMastery);
 
     if (options.dryRun) {
-      // Every check a recording runs has passed by this point: the vault, the
-      // topic resolution, the note re-read and fingerprint compare, and each
-      // stored pillar. No lock is taken and no byte is written.
+      // Every check a recording runs before the lock has passed by this point:
+      // the vault, the topic resolution, the body read and its identity checks,
+      // and each stored pillar. No lock is taken and no byte is written.
       console.log(`Assessment preview for ${sanitizeForDisplay(topic.title)} (${sanitizeForDisplay(topic.palee_id)})`);
       printAssessmentEffect(parsed, scores, previousMastery, topicMastery, unlocked, newlyBlocked, { recording: false });
       console.log('Dry-run complete. No files were modified.');
       return;
     }
 
-    const updatedContent = updateFrontmatter(freshContent, updates);
+    const updatedContent = updateFrontmatter(baseContent, updates);
 
-    await atomicWrite(vaultPath, filePath, updatedContent, freshFingerprint);
+    await atomicWrite(vaultPath, filePath, updatedContent, baseFingerprint);
 
     console.log(`✓ Assessment recorded for ${sanitizeForDisplay(topic.title)} (${sanitizeForDisplay(topic.palee_id)})`);
     printAssessmentEffect(parsed, scores, previousMastery, topicMastery, unlocked, newlyBlocked, {
