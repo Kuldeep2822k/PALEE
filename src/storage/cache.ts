@@ -163,6 +163,14 @@ class FileCache<T = unknown> {
       const mtime = stats.mtimeMs;
       const size = stats.size;
 
+      // A path that is no longer a regular file — a pipe or device substituted
+      // for the note — has no content to hash and could block the read, so the
+      // entry is dropped instead of verified.
+      if (!stats.isFile()) {
+        this.cache.delete(filePath);
+        return null;
+      }
+
       // Size mismatch - cache invalid
       if (entry.size !== size) {
         this.cache.delete(filePath);

@@ -11,7 +11,7 @@ import path from 'path';
 import { walkVault, relativeVaultPath, stemOfNote } from './vault-walker';
 import { computeFingerprint, parseFrontmatter } from './frontmatter';
 import { FileCache } from './cache';
-import { MAX_NOTE_SOURCE_BYTES, noteExceedsReadCap } from './source-cap';
+import { MAX_NOTE_SOURCE_BYTES, isReadableNoteSource } from './source-cap';
 import { normalizeDependencies } from './dependencies';
 import { assertContainedInVault, isContainmentError } from './containment';
 // P3-13 (#565): the "is this a topic" judgment is the engine's shared predicate —
@@ -597,9 +597,11 @@ export function loadTopics(
         // note, and reading it whole on every scan made scan cost unbounded.
         // The scan path reports the same decline as a per-file diagnostic;
         // here the file simply is not a topic, exactly as an unreadable one is
-        // not, so the skip is silent by design.
+        // not, so the skip is silent by design. The same stat gates the type:
+        // a pipe or device left at this pathname must not be opened at all,
+        // because a read of one can block instead of failing.
         const stats = fs.statSync(filePath);
-        if (stats.size > MAX_NOTE_SOURCE_BYTES) {
+        if (!isReadableNoteSource(stats)) {
           continue;
         }
         measuredStat = stats;
@@ -707,15 +709,16 @@ export function loadTopicMetadata(
   const topics: TopicMetadata[] = [];
 
   for (const filePath of scanFiles) {
-    let fileSize: number;
+    let stats: fs.Stats;
     try {
-      fileSize = fs.statSync(filePath).size;
+      stats = fs.statSync(filePath);
     } catch {
       continue; // Transient error or file deleted/locked by concurrent writer - skip gracefully
     }
-    // Stat first (ADR-0018): the same read-cap decline as the full load —
-    // the file is never opened, so an oversized document costs no IO.
-    if (noteExceedsReadCap(fileSize)) {
+    // Stat first (ADR-0018): the same read-cap decline as the full load — the
+    // file is never opened, so an oversized document costs no IO. The stat also
+    // gates the type, so a pipe left at a note's pathname is never opened.
+    if (!isReadableNoteSource(stats)) {
       continue;
     }
     const slice = readFrontmatterSlice(filePath, MAX_NOTE_SOURCE_BYTES);
@@ -786,7 +789,21 @@ export function loadSelectedTopic(vaultPath: string, filePath: string): LoadedTo
     unresolved.code = 'ECONFLICT';
     throw unresolved;
   }
-  if (contained !== path.resolve(filePath)) {
+  // A parent spelled through a link (`/vault-link` → `/real-vault`) is not a
+  // moved note — both spellings name the same leaf — so the comparison is
+  // between the canonical parent plus the leaf and the canonical leaf. Only a
+  // leaf that resolves to a different file is refused.
+  let leafStillTheSame: boolean;
+  try {
+    const resolvedInput = path.resolve(filePath);
+    leafStillTheSame = contained === path.join(
+      fs.realpathSync(path.dirname(resolvedInput)),
+      path.basename(resolvedInput)
+    );
+  } catch {
+    leafStillTheSame = false; // A parent this command cannot resolve is not a note it can vouch for
+  }
+  if (!leafStillTheSame) {
     const moved = new Error(`${filePath} resolves to ${contained} since the metadata pass`) as NodeError;
     moved.code = 'ECONFLICT';
     throw moved;

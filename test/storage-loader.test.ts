@@ -1338,6 +1338,29 @@ describe('loadSelectedTopic checks vault containment at the read', () => {
     }
   });
 
+  test('a vault addressed through a parent link still loads its note', (t) => {
+    // `/vault-link` → `/vault`: both spellings name the same leaf, so the read is
+    // not a moved destination and must not be refused.
+    const notePath = path.join(vault, 'topic.md');
+    fs.writeFileSync(notePath, '---\npalee_id: T-linked\n---\n# Linked\n', 'utf8');
+    const link = path.join(path.dirname(vault), `link-${path.basename(vault)}`);
+    try {
+      fs.symlinkSync(vault, link, 'dir');
+    } catch {
+      t.skip('directory symlink creation is not permitted on this platform');
+      return;
+    }
+    try {
+      assert.strictEqual(
+        loadSelectedTopic(link, path.join(link, 'topic.md'))?.palee_id,
+        'T-linked',
+        'a parent alias is not a redirected leaf'
+      );
+    } finally {
+      fs.rmSync(link, { force: true });
+    }
+  });
+
   test('a note swapped for a link outside the vault is refused, not read', (t) => {
     const notePath = path.join(vault, 'topic.md');
     fs.writeFileSync(notePath, '---\npalee_id: T-selected\n---\n# Selected\n', 'utf8');

@@ -380,6 +380,36 @@ describe('File Cache', () => {
     assert.strictEqual(second.reads, 0, 'the verified entry must not be read again');
   });
 
+  test('a path that is no longer a regular file is evicted without a read', () => {
+    const file = path.join(testDir, 'became-a-pipe.md');
+    const content = '# note\n';
+    fs.writeFileSync(file, content, 'utf8');
+    const measuredCache = new FileCache();
+    measuredCache.set(file, { topic: 'X' }, computeFingerprint(content));
+
+    const holder = fs as unknown as Record<string, unknown>;
+    const realStat = fs.statSync;
+    const realRead = fs.readSync;
+    let reads = 0;
+    holder.statSync = ((...args: unknown[]): unknown => {
+      const stats = (realStat as unknown as (...a: unknown[]) => unknown).apply(fs, args) as fs.Stats;
+      // The path now stats as a pipe with the size the entry recorded: only the
+      // type check stands between the cache and a read that would block.
+      return { mtimeMs: stats.mtimeMs, size: stats.size, isFile: () => false } as unknown as fs.Stats;
+    }) as typeof fs.statSync;
+    holder.readSync = ((...args: unknown[]): unknown => {
+      reads += 1;
+      return (realRead as unknown as (...a: unknown[]) => unknown).apply(fs, args);
+    }) as typeof fs.readSync;
+    try {
+      assert.strictEqual(measuredCache.get(file), null, 'a non-regular path is never served');
+      assert.strictEqual(reads, 0, 'nothing was read from it');
+    } finally {
+      holder.statSync = realStat;
+      holder.readSync = realRead;
+    }
+  });
+
   test('a measured snapshot cannot serve a file another writer swapped and restored', () => {
     const file = path.join(testDir, 'measured-race.md');
     const originalBytes = '# Topic A\nbody\n';
