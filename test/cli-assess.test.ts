@@ -931,6 +931,54 @@ describe('CLI assess — the guards behind the selected-note read', () => {
       fs.rmSync(outsideDir, { recursive: true, force: true });
     }
   });
+  test('a parent-directory redirect beneath the vault is refused', async (t) => {
+    await runInTempVault(
+      { 'gated.md': note('Gated Lesson', ['T-prerequisites']) },
+      async (vaultPath) => {
+        const noteDir = path.join(vaultPath, 'a');
+        fs.mkdirSync(noteDir, { recursive: true });
+        const notePath = path.join(noteDir, 'prereq.md');
+        fs.writeFileSync(notePath, note('Prerequisites', [], 0.9, '0.9'), 'utf8');
+
+        // A dot-directory, so the metadata pass never lists it as a topic: the
+        // redirected note is the only `T-prerequisites` the vault offers.
+        const archive = path.join(vaultPath, '.archive');
+        fs.mkdirSync(archive, { recursive: true });
+        const archived = note('Prerequisites', [], 0.9, '0.99');
+        fs.writeFileSync(path.join(archive, 'prereq.md'), archived, 'utf8');
+
+        const restore = editAfterMetadataRead(notePath, () => {
+          fs.renameSync(noteDir, `${noteDir}-real`);
+          try {
+            fs.symlinkSync(archive, noteDir, 'dir');
+          } catch {
+            // Restored below; the assertion then reports the unchanged note.
+          }
+        });
+        let output: string;
+        try {
+          output = await captureOutput(() =>
+            assessCommand('Prerequisites', { debug: '0.5', dryRun: true })
+          );
+        } finally {
+          restore();
+        }
+
+        if (!fs.lstatSync(noteDir).isSymbolicLink()) {
+          t.skip('directory symlink creation is not permitted on this platform');
+          return;
+        }
+        assert.strictEqual(process.exitCode, 4, output);
+        assert.match(output, /resolves to .* since the metadata pass/);
+        assert.doesNotMatch(output, /Assessment preview/, 'a refused preview must not report anything');
+        assert.strictEqual(
+          fs.readFileSync(path.join(archive, 'prereq.md'), 'utf8'),
+          archived,
+          'the redirect target is untouched'
+        );
+      }
+    );
+  });
 });
 
 describe('CLI assess — the availability report describes the revision read', () => {

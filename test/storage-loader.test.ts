@@ -1362,6 +1362,44 @@ describe('loadSelectedTopic checks vault containment at the read', () => {
     }
   });
 
+  test('a note under a redirected directory is refused', (t) => {
+    // `/vault/a` → `/vault/.archive`: both operands resolve to the same leaf, so
+    // only the relative-path comparison can tell that the destination moved.
+    const noteDir = path.join(vault, 'a');
+    fs.mkdirSync(noteDir, { recursive: true });
+    const notePath = path.join(noteDir, 'topic.md');
+    fs.writeFileSync(notePath, '---\npalee_id: T-moved\n---\n# Moved\n', 'utf8');
+
+    const archive = path.join(vault, '.archive');
+    fs.mkdirSync(archive, { recursive: true });
+    fs.writeFileSync(path.join(archive, 'topic.md'), '---\npalee_id: T-moved\n---\n# Moved\n', 'utf8');
+
+    fs.renameSync(noteDir, path.join(vault, 'a-real'));
+    try {
+      fs.symlinkSync(archive, noteDir, 'dir');
+    } catch {
+      t.skip('directory symlink creation is not permitted on this platform');
+      return;
+    }
+
+    assert.throws(
+      () => loadSelectedTopic(vault, notePath),
+      (e: unknown) => (e as { code?: string }).code === 'ECONFLICT' && /resolves to/.test((e as Error).message),
+      'a redirected ancestor beneath the vault root is a moved destination'
+    );
+  });
+
+  test('a note under an untouched directory still loads', () => {
+    // Control: the same layout without the redirect, so the case above cannot
+    // pass because every nested note is refused.
+    const noteDir = path.join(vault, 'b');
+    fs.mkdirSync(noteDir, { recursive: true });
+    const notePath = path.join(noteDir, 'topic.md');
+    fs.writeFileSync(notePath, '---\npalee_id: T-kept\n---\n# Kept\n', 'utf8');
+
+    assert.strictEqual(loadSelectedTopic(vault, notePath)?.palee_id, 'T-kept');
+  });
+
   test('a note swapped for a link outside the vault is refused, not read', (t) => {
     const notePath = path.join(vault, 'topic.md');
     fs.writeFileSync(notePath, '---\npalee_id: T-selected\n---\n# Selected\n', 'utf8');

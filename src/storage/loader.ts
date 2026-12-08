@@ -13,7 +13,7 @@ import { computeFingerprint, parseFrontmatter } from './frontmatter';
 import { FileCache } from './cache';
 import { MAX_NOTE_SOURCE_BYTES, isReadableNoteSource } from './source-cap';
 import { normalizeDependencies } from './dependencies';
-import { assertContainedInVault, isContainmentError } from './containment';
+import { assertContainedInVault, isContainmentError, resolveVaultRoot } from './containment';
 // P3-13 (#565): the "is this a topic" judgment is the engine's shared predicate —
 // the same one the adopt scans and `adopt --undo` apply — so this loader's copy
 // can never silently drift from them again.
@@ -733,6 +733,26 @@ export function loadTopicMetadata(
 }
 
 /**
+ * The path of `target` below `root`, or `null` when it is not inside it.
+ *
+ * @param root - Absolute root to measure against
+ * @param target - Absolute path to measure
+ * @returns The relative path (`.` for the root itself), or `null` when outside
+ * @remarks
+ * `path.relative` answers `../…` for an unrelated path and an absolute path when
+ * the drives differ on Windows; both mean "not below this root". The comparison
+ * is case-insensitive on Windows because `path.relative` already is.
+ */
+function relativeBelow(root: string, target: string): string | null {
+  const relative = path.relative(root, target);
+  if (relative === '') return '.';
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    return null;
+  }
+  return relative;
+}
+
+/**
  * Reads the single note a command resolved from its metadata pass, refusing a
  * path that resolves outside the vault.
  *
@@ -789,21 +809,20 @@ export function loadSelectedTopic(vaultPath: string, filePath: string): LoadedTo
     unresolved.code = 'ECONFLICT';
     throw unresolved;
   }
-  // A parent spelled through a link (`/vault-link` → `/real-vault`) is not a
-  // moved note — both spellings name the same leaf — so the comparison is
-  // between the canonical parent plus the leaf and the canonical leaf. Only a
-  // leaf that resolves to a different file is refused.
-  let leafStillTheSame: boolean;
-  try {
-    const resolvedInput = path.resolve(filePath);
-    leafStillTheSame = contained === path.join(
-      fs.realpathSync(path.dirname(resolvedInput)),
-      path.basename(resolvedInput)
-    );
-  } catch {
-    leafStillTheSame = false; // A parent this command cannot resolve is not a note it can vouch for
-  }
-  if (!leafStillTheSame) {
+  // The relative path the caller named must survive resolution unchanged. A
+  // vault root reached through a link (`/vault-link` → `/real-vault`) keeps the
+  // same relative path, so an aliased vault still loads. A directory *beneath*
+  // the vault root that was redirected (`/vault/a` → `/vault/.archive`) changes
+  // it, and so does a redirected leaf — both name a different destination than
+  // the metadata pass selected, and the write would follow them. The named side
+  // is read against whichever spelling is a prefix: `walkVault` yields canonical
+  // paths while a command's `vaultPath` can keep the config's spelling.
+  const canonicalVault = resolveVaultRoot(vaultPath);
+  const namedAbs = path.resolve(filePath);
+  const namedRelative = relativeBelow(path.resolve(vaultPath), namedAbs)
+    ?? relativeBelow(canonicalVault, namedAbs);
+  const resolvedRelative = relativeBelow(canonicalVault, contained);
+  if (namedRelative === null || resolvedRelative === null || namedRelative !== resolvedRelative) {
     const moved = new Error(`${filePath} resolves to ${contained} since the metadata pass`) as NodeError;
     moved.code = 'ECONFLICT';
     throw moved;
