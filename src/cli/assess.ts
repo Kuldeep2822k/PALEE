@@ -17,6 +17,7 @@ import {
   Pillar,
   buildAssessmentUpdate,
   assessmentAvailabilityDiff,
+  replaceAssessedNode,
 } from '../application/record-assessment';
 import { AssessOptions, NodeError } from '../types';
 
@@ -261,13 +262,12 @@ async function assessCommand(topicQuery: string, options: AssessOptions = {}): P
     // here — the scores, the previous mastery and the fields written back all
     // come from `topic.frontmatter`, and `atomicWrite` re-checks the body under
     // the lock. The availability report must describe that same revision, so
-    // the metadata snapshot's copy of this topic is rebuilt from the node just
-    // read before the graph is walked: the snapshot entry is the revision the
-    // identity checks approved, not the one the scores came from.
+    // the node just read replaces the metadata snapshot's copy of this note —
+    // by path, since another note can carry the same `palee_id`.
     // The effect on dependents is computed before any write, so a `--dry-run`
     // preview and a recording report the same numbers and neither can drift
     // from the other (#269).
-    const graph = metadata.map((t) => (t.palee_id === topic.palee_id ? topic : t));
+    const graph = replaceAssessedNode(metadata, topic.filePath, topic);
     const { unlocked, newlyBlocked } = assessmentAvailabilityDiff(graph, topic.palee_id, previousMastery, topicMastery);
 
     if (options.dryRun) {
