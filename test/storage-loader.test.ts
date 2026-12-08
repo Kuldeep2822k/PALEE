@@ -7,6 +7,7 @@ import os from 'os';
 import { normalizeDependencies } from '../src/storage/dependencies';
 import {
   loadTopics,
+  loadTopicMetadata,
   loadSelectedTopic,
   getTopicCache,
   getNonTopicCache,
@@ -1381,5 +1382,90 @@ describe('loadSelectedTopic checks vault containment at the read', () => {
       () => loadSelectedTopic(vault, notePath),
       (e: unknown) => (e as { code?: string }).code === 'ECONTAINMENT'
     );
+  });
+});
+
+/**
+ * Reports `target` as the type `isFile` names for the duration of `body`.
+ *
+ * @param target - Absolute path whose stat is spoofed
+ * @param isFile - What `stats.isFile()` should answer for that path
+ * @param body - Code under observation
+ * @returns Whatever `body` returned
+ * @remarks
+ * A real named pipe cannot be created portably, and one that is really opened
+ * blocks instead of failing — which is the defect, not a test. Spoofing the stat
+ * lets the loader's own gate be driven with the size a pipe reports while the
+ * counters prove whether it went on to open the path.
+ */
+function withStatType<T>(target: string, isFile: boolean, body: () => T): T {
+  const holder = fs as unknown as { statSync: typeof fs.statSync };
+  const original = fs.statSync;
+  holder.statSync = ((filePath: unknown, ...rest: unknown[]): unknown => {
+    const stats = (original as unknown as (...a: unknown[]) => unknown).apply(fs, [filePath, ...rest]) as fs.Stats;
+    if (filePath === target) {
+      return { mtimeMs: stats.mtimeMs, size: stats.size, isFile: () => isFile } as unknown as fs.Stats;
+    }
+    return stats;
+  }) as typeof fs.statSync;
+  try {
+    return body();
+  } finally {
+    holder.statSync = original;
+  }
+}
+
+describe('the loaders decline a non-regular note source before opening it', () => {
+  let vault: string;
+  let notePath: string;
+
+  beforeEach(() => {
+    vault = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palee-loader-type-')));
+    notePath = path.join(vault, 'pipe.md');
+    fs.writeFileSync(notePath, '---\npalee_id: T-pipe\ntitle: Pipe\n---\n# Pipe\n', 'utf8');
+  });
+
+  afterEach(() => {
+    fs.rmSync(vault, { recursive: true, force: true });
+  });
+
+  test('loadTopics never opens a path that is not a regular file', () => {
+    const counted = countReads([notePath], () =>
+      withStatType(notePath, false, () => loadTopics(vault, { files: [notePath], cache: new TrackingCache() }))
+    );
+
+    assert.deepStrictEqual(counted.result, [], 'a pipe is not a topic note');
+    assert.strictEqual(counted.reads.get(notePath), 0, 'the path is never opened or read');
+  });
+
+  test('loadTopics loads the same note when the stat calls it a regular file', () => {
+    // The control: it proves the spoofed stat reaches the loader, so the case
+    // above cannot pass by reading a path the loader never considered.
+    const counted = countReads([notePath], () =>
+      withStatType(notePath, true, () => loadTopics(vault, { files: [notePath], cache: new TrackingCache() }))
+    );
+
+    assert.strictEqual(counted.result.length, 1, 'the note loads under the same mock');
+    assert.strictEqual(counted.result[0]?.palee_id, 'T-pipe');
+    assert.ok((counted.reads.get(notePath) ?? 0) > 0, 'and it was read to get there');
+  });
+
+  test('loadTopicMetadata never opens a path that is not a regular file', () => {
+    const counted = countReads([notePath], () =>
+      withStatType(notePath, false, () => loadTopicMetadata(vault, { files: [notePath] }))
+    );
+
+    assert.deepStrictEqual(counted.result, [], 'a pipe is not a topic note');
+    assert.strictEqual(counted.reads.get(notePath), 0, 'the path is never opened');
+  });
+
+  test('loadTopicMetadata reads the same note when the stat calls it a regular file', () => {
+    const counted = countReads([notePath], () =>
+      withStatType(notePath, true, () => loadTopicMetadata(vault, { files: [notePath] }))
+    );
+
+    assert.strictEqual(counted.result.length, 1, 'the metadata load reaches the file under the same mock');
+    assert.strictEqual(counted.result[0]?.palee_id, 'T-pipe');
+    assert.ok((counted.reads.get(notePath) ?? 0) > 0, 'and it was opened to get there');
   });
 });
