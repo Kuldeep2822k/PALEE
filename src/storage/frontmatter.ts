@@ -82,6 +82,11 @@ function parseFrontmatter(content: string): FrontmatterResult {
   // file serves and not of the layer. That difference is an identified gap, still
   // pending: no follow-up has been opened for it yet, and filing it (with an owner)
   // is an owner action tracked as PAL-678 R10.
+  //
+  // One caller does not wait on the parse to find out: `session start --interactive`
+  // calls {@link ensureYamlRuntime} before it offers its recovery menu, because that
+  // menu's discard answer unlinks a draft without parsing it, and an irreversible
+  // action must not precede the dependency check.
   const yaml = yamlRuntime();
   try {
     const doc = yaml.parseDocument(raw);
@@ -241,8 +246,46 @@ function computeFingerprint(content: string): string {
   return crypto.createHash('sha256').update(content, 'utf8').digest('hex');
 }
 
+/**
+ * Loads the `yaml` runtime without parsing anything.
+ *
+ * @returns Void
+ *
+ * @remarks
+ * This is a **dependency check, not a parse**: it performs no work on any note and
+ * returns nothing. Its only purpose is to make a broken or missing `yaml` install
+ * fail at a point the caller chooses, before that caller has done anything an
+ * ordinary run cannot undo.
+ *
+ * It exists for `session start --interactive`, which offers a menu whose `d` answer
+ * resolves the draft with `recoverDraft(vaultPath, draftPath, 'discard', …)` — an
+ * unlink that parses nothing, and therefore one that would otherwise complete an
+ * irreversible deletion while the dependency the confirmation step needs is missing.
+ * Calling this first restores fail-before-change ordering: the command stops, and the
+ * draft is still there.
+ *
+ * A failure throws and is not caught here. The caller's handler classifies it as an
+ * unexpected error (exit `5`), which is what the same broken install produced at
+ * module load before the parser was made lazy (WS6-004); this repo declares no
+ * dependency-specific exit code and this function does not invent one.
+ *
+ * Loading is process-cached by {@link yamlRuntime}, so a call here costs the one
+ * real load and costs nothing again afterwards — and a command that never reaches a
+ * draft still never pays for the module at all.
+ *
+ * @example
+ * ```typescript
+ * // Before offering a choice that cannot be undone:
+ * ensureYamlRuntime();
+ * ```
+ */
+function ensureYamlRuntime(): void {
+  yamlRuntime();
+}
+
 export {
   parseFrontmatter,
   updateFrontmatter,
   computeFingerprint,
+  ensureYamlRuntime,
 };

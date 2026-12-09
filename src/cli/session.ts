@@ -35,6 +35,10 @@ import {
   formatCheckpointMarker,
 } from '../storage';
 import type { DerivedHotState, TopicMetadata } from '../storage';
+// Imported from the module, not the barrel: this is the dependency probe, and
+// routing it through `../storage` would add it to the package's re-export surface
+// for a caller that has no use for it (ADR-0040).
+import { ensureYamlRuntime } from '../storage/frontmatter';
 import { resolveTopicQuery } from './topic-query';
 import { DraftRecoveryAction, SessionOptions } from '../types';
 
@@ -314,7 +318,18 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           return;
         }
 
-        
+        // The dependency check runs here, after the non-interactive return and
+        // before anything the user cannot undo. The menu below offers `d`, which
+        // resolves a draft by unlinking it — a path that parses nothing — so with a
+        // broken `yaml` install the draft could be destroyed by a command that then
+        // failed at its own confirmation step. Probing first means the command stops
+        // with the draft still on disk; the throw reaches this handler's catch and
+        // exits 5, which is the class a missing declared dependency already produced
+        // before the parser was made lazy (WS6-004). It is deliberately not called
+        // when there is no draft: `yaml` is the largest module here, and a plain
+        // `session start` must not pay for it (WS6-004).
+        ensureYamlRuntime();
+
         const rl = readline.createInterface({
           input: process.stdin,
           output: jsonMode ? process.stderr : process.stdout,
