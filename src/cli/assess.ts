@@ -215,7 +215,7 @@ async function assessCommand(topicQuery: string, options: AssessOptions = {}): P
     // an outside file would otherwise be read, and `--dry-run` would print that
     // file's stored assessment values. A note that resolved from metadata but
     // cannot be read back now was removed between the two passes.
-    const topic = loadSelectedTopic(vaultPath, resolution.topic.filePath);
+    const topic = loadSelectedTopic(vaultPath, resolution.topic.filePath, resolution.topic.resolvedPath);
     if (topic === undefined) {
       const missingErr = new Error(
         `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} does not exist or was removed`

@@ -78,7 +78,7 @@ async function reviewCommand(topicQuery: string, qualityStr: string, options: Re
     // A note that resolved from metadata but cannot be read back now was
     // removed between the two passes; `atomicWrite` reports any later change as
     // an OCC conflict under the lock.
-    const topic = loadSelectedTopic(vaultPath, resolution.topic.filePath);
+    const topic = loadSelectedTopic(vaultPath, resolution.topic.filePath, resolution.topic.resolvedPath);
     if (topic === undefined) {
       const missingErr = new Error(
         `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} does not exist or was removed`

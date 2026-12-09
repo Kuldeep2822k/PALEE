@@ -107,6 +107,18 @@ export interface TopicMetadata extends TopicNode {
   path: string;
   /** Absolute filesystem path to the Markdown note */
   filePath: string;
+  /**
+   * Where `filePath` resolved when an explicit file list supplied it.
+   *
+   * @remarks
+   * A caller may hand `loadTopicMetadata` a path spelled through a directory
+   * alias (`vault/alias/topic.md` → `vault/real/topic.md`). The walk never
+   * produces one — it skips linked directories — so this is recorded only for
+   * an explicit list, and only so {@link loadSelectedTopic} can tell that
+   * unchanged alias apart from a redirect that happened after selection. Absent
+   * for walked paths, which are already canonical.
+   */
+  resolvedPath?: string;
   /** Parsed YAML frontmatter dictionary */
   frontmatter: Record<string, unknown>;
 }
@@ -705,7 +717,8 @@ export function loadTopicMetadata(
   vaultPath: string,
   options?: LoadTopicMetadataOptions
 ): TopicMetadata[] {
-  const scanFiles = options?.files ?? walkVault(vaultPath);
+  const namedFiles = options?.files;
+  const scanFiles = namedFiles ?? walkVault(vaultPath);
   const topics: TopicMetadata[] = [];
 
   for (const filePath of scanFiles) {
@@ -726,10 +739,32 @@ export function loadTopicMetadata(
     const { frontmatter } = parseFrontmatter(slice);
     const identity = resolveTopicIdentity(frontmatter, vaultPath, filePath);
     if (identity === null) continue;
-    topics.push(buildTopicMetadata(identity, filePath));
+    const metadata = buildTopicMetadata(identity, filePath);
+    // Only an explicitly supplied path can be spelled through an alias — the walk
+    // skips linked directories — so this is the one case that needs the
+    // destination recorded for `loadSelectedTopic` to compare against.
+    if (namedFiles !== undefined) {
+      const resolved = tryRealpath(filePath);
+      if (resolved !== null) metadata.resolvedPath = resolved;
+    }
+    topics.push(metadata);
   }
 
   return topics;
+}
+
+/**
+ * `fs.realpathSync` with a miss reported as `null`.
+ *
+ * @param filePath - Absolute path to resolve
+ * @returns The canonical path, or `null` when it cannot be resolved now
+ */
+function tryRealpath(filePath: string): string | null {
+  try {
+    return fs.realpathSync(filePath);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -758,11 +793,14 @@ function relativeBelow(root: string, target: string): string | null {
  *
  * @param vaultPath - Absolute path to the Obsidian vault root
  * @param filePath - Absolute path the caller resolved for that note
+ * @param expectedResolvedPath - Where that path resolved when the metadata pass
+ *   read it, when that pass was handed an explicit file list and recorded it
+ *   ({@link TopicMetadata.resolvedPath}). Compared instead of relative paths, so
+ *   a stable directory alias is not mistaken for a redirect.
  * @returns The loaded topic, or `undefined` when the note is absent, unreadable,
  *   or not a topic note
  * @throws {NodeError} With code `ECONTAINMENT` when the path resolves outside the vault,
- *   or `ECONFLICT` when the leaf now resolves to a file other than the one the
- *   metadata pass named
+ *   or `ECONFLICT` when it now resolves somewhere other than the metadata pass saw
  *
  * @remarks
  * `loadTopics(vaultPath, { files: [...] })` opens exactly the paths it is handed
@@ -781,18 +819,22 @@ function relativeBelow(root: string, target: string): string | null {
  * which spans the caller's own work — and every link that already resolves out
  * of the vault is refused rather than followed.
  *
- * The read stays on the path the metadata pass resolved rather than the
- * canonical target the guard returns, and a leaf that resolves elsewhere is
- * refused before any read: the walk skips links (`followSymlinks` is off), so
- * the note that was resolved is a regular file. A leaf that now points at
- * another file — even another in-vault note carrying the same id and title — is
- * a destination that moved after resolution, not the note the command selected,
- * and `atomicWrite` would resolve that same path and record against the
- * replacement. Refusing is the retryable outcome: the next run resolves the
- * note against what the vault holds now. The identity checks below the read,
- * not the path, are what refuse a replacement that is not this topic.
+ * The destination check is the metadata pass's own answer when it has one
+ * ({@link TopicMetadata.resolvedPath}, recorded for explicitly supplied paths) —
+ * an alias that pointed at the same file then is accepted, anything that moved
+ * since is refused. Without it, the note's relative path below the vault root is
+ * compared with its relative path after resolution: a vault root reached through
+ * a link keeps its relative path, a redirected directory beneath the root does
+ * not, and a redirected leaf does not either. Both forms refuse a note that now
+ * points somewhere else, before any read, because `atomicWrite` would resolve the
+ * same path and record against the replacement; the identity checks below the
+ * read are what refuse a replacement that is a different topic.
  */
-export function loadSelectedTopic(vaultPath: string, filePath: string): LoadedTopic | undefined {
+export function loadSelectedTopic(
+  vaultPath: string,
+  filePath: string,
+  expectedResolvedPath?: string
+): LoadedTopic | undefined {
   let contained: string;
   try {
     contained = assertContainedInVault(vaultPath, filePath);
@@ -809,23 +851,29 @@ export function loadSelectedTopic(vaultPath: string, filePath: string): LoadedTo
     unresolved.code = 'ECONFLICT';
     throw unresolved;
   }
-  // The relative path the caller named must survive resolution unchanged. A
-  // vault root reached through a link (`/vault-link` → `/real-vault`) keeps the
-  // same relative path, so an aliased vault still loads. A directory *beneath*
-  // the vault root that was redirected (`/vault/a` → `/vault/.archive`) changes
-  // it, and so does a redirected leaf — both name a different destination than
-  // the metadata pass selected, and the write would follow them. The named side
-  // is read against whichever spelling is a prefix: `walkVault` yields canonical
-  // paths while a command's `vaultPath` can keep the config's spelling.
-  const canonicalVault = resolveVaultRoot(vaultPath);
-  const namedAbs = path.resolve(filePath);
-  const namedRelative = relativeBelow(path.resolve(vaultPath), namedAbs)
-    ?? relativeBelow(canonicalVault, namedAbs);
-  const resolvedRelative = relativeBelow(canonicalVault, contained);
-  if (namedRelative === null || resolvedRelative === null || namedRelative !== resolvedRelative) {
-    const moved = new Error(`${filePath} resolves to ${contained} since the metadata pass`) as NodeError;
-    moved.code = 'ECONFLICT';
-    throw moved;
+  const moved = (): Error => {
+    const error = new Error(`${filePath} resolves to ${contained} since the metadata pass`) as NodeError;
+    error.code = 'ECONFLICT';
+    return error;
+  };
+  if (expectedResolvedPath !== undefined) {
+    if (contained !== expectedResolvedPath) throw moved();
+  } else {
+    // The relative path the caller named must survive resolution unchanged. A
+    // vault root reached through a link (`/vault-link` → `/real-vault`) keeps the
+    // same relative path, so an aliased vault still loads. A directory *beneath*
+    // the vault root that was redirected (`/vault/a` → `/vault/.archive`) changes
+    // it, and so does a redirected leaf. The named side is read against whichever
+    // spelling is a prefix: `walkVault` yields canonical paths while a command's
+    // `vaultPath` can keep the config's spelling.
+    const canonicalVault = resolveVaultRoot(vaultPath);
+    const namedAbs = path.resolve(filePath);
+    const namedRelative = relativeBelow(path.resolve(vaultPath), namedAbs)
+      ?? relativeBelow(canonicalVault, namedAbs);
+    const resolvedRelative = relativeBelow(canonicalVault, contained);
+    if (namedRelative === null || resolvedRelative === null || namedRelative !== resolvedRelative) {
+      throw moved();
+    }
   }
   const [topic] = loadTopics(vaultPath, { files: [filePath] });
   return topic;

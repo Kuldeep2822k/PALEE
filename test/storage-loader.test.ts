@@ -1362,6 +1362,64 @@ describe('loadSelectedTopic checks vault containment at the read', () => {
     }
   });
 
+  test('an unchanged in-vault alias recorded at metadata time still loads', (t) => {
+    // `vault/alias` → `vault/real`: the metadata pass was handed the alias path,
+    // so it recorded where that resolved. The same destination later is not a
+    // redirect, and refusing it would be a conflict no retry could clear.
+    const real = path.join(vault, 'real');
+    fs.mkdirSync(real, { recursive: true });
+    const realNote = path.join(real, 'topic.md');
+    fs.writeFileSync(realNote, '---\npalee_id: T-alias\n---\n# Alias\n', 'utf8');
+    const alias = path.join(vault, 'alias');
+    try {
+      fs.symlinkSync(real, alias, 'dir');
+    } catch {
+      t.skip('directory symlink creation is not permitted on this platform');
+      return;
+    }
+    const aliasNote = path.join(alias, 'topic.md');
+
+    const [selected] = loadTopicMetadata(vault, { files: [aliasNote] });
+    assert.ok(selected !== undefined);
+    assert.strictEqual(selected.resolvedPath, fs.realpathSync(realNote), 'the destination is recorded at selection');
+
+    assert.strictEqual(
+      loadSelectedTopic(vault, aliasNote, selected.resolvedPath)?.palee_id,
+      'T-alias',
+      'an unchanged alias names the destination the metadata pass saw'
+    );
+  });
+
+  test('a redirect after selection is refused against the recorded destination', (t) => {
+    const real = path.join(vault, 'real-two');
+    fs.mkdirSync(real, { recursive: true });
+    fs.writeFileSync(path.join(real, 'topic.md'), '---\npalee_id: T-alias-two\n---\n# Alias\n', 'utf8');
+    const alias = path.join(vault, 'alias-two');
+    try {
+      fs.symlinkSync(real, alias, 'dir');
+    } catch {
+      t.skip('directory symlink creation is not permitted on this platform');
+      return;
+    }
+    const aliasNote = path.join(alias, 'topic.md');
+    const [selected] = loadTopicMetadata(vault, { files: [aliasNote] });
+    assert.ok(selected !== undefined);
+
+    // The alias now points somewhere else, so the recorded destination no longer
+    // matches even though the path is spelled the same.
+    const elsewhere = path.join(vault, 'elsewhere');
+    fs.mkdirSync(elsewhere, { recursive: true });
+    fs.writeFileSync(path.join(elsewhere, 'topic.md'), '---\npalee_id: T-alias-two\n---\n# Alias\n', 'utf8');
+    fs.unlinkSync(alias);
+    fs.symlinkSync(elsewhere, alias, 'dir');
+
+    assert.throws(
+      () => loadSelectedTopic(vault, aliasNote, selected.resolvedPath),
+      (e: unknown) => (e as { code?: string }).code === 'ECONFLICT',
+      'a redirect after selection is still refused'
+    );
+  });
+
   test('a note under a redirected directory is refused', (t) => {
     // `/vault/a` → `/vault/.archive`: both operands resolve to the same leaf, so
     // only the relative-path comparison can tell that the destination moved.
