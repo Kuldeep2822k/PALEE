@@ -980,6 +980,60 @@ describe('CLI assess — the guards behind the selected-note read', () => {
       }
     );
   });
+
+  // The metadata pass resolves the note; the body read is a separate pass, and a
+  // local actor can remove the note between them. `loadSelectedTopic` then returns
+  // `undefined` and `assess` must refuse as a conflict rather than destructure it.
+  // Removing WITHOUT relinking is what reaches that branch: relinking, as the three
+  // symlink fixtures above do, answers with the containment refusal instead.
+  test('--dry-run refuses a selected note removed after resolution at exit 4, writing nothing', async () => {
+    await runInTempVault(
+      {
+        'prereq.md': note('Prerequisites', [], 0.9, '0.9'),
+        'gated.md': note('Gated Lesson', ['T-prerequisites']),
+      },
+      async (vaultPath) => {
+        const notePath = path.join(vaultPath, 'prereq.md');
+        const siblingPath = path.join(vaultPath, 'gated.md');
+        const siblingBefore = fs.readFileSync(siblingPath, 'utf8');
+
+        // `loader.ts:505-513` swallows a throw out of the seam's `closeSync`
+        // silently, so "the edit ran" is a precondition to assert, not an
+        // assumption — the same discipline as the `grew` and `swapped` guards.
+        let seamFired = false;
+        const restore = editAfterMetadataRead(notePath, () => {
+          fs.unlinkSync(notePath);
+          seamFired = true;
+        });
+        let output: string;
+        try {
+          output = await captureOutput(() =>
+            assessCommand('Prerequisites', { debug: '0.5', dryRun: true })
+          );
+        } finally {
+          restore();
+        }
+
+        assert.ok(seamFired, 'precondition: the metadata pass must have opened and closed the note');
+        assert.ok(!fs.existsSync(notePath), 'precondition: the note really was removed between the passes');
+
+        assert.strictEqual(process.exitCode, 4, output);
+        assert.match(output, /prereq\.md/, 'the refusal must name the note it could not read');
+        // INTEGRATION DEPENDENCY (impl-core R6): this is an alternation, not a pin.
+        // The cause clause is being softened to "could not be re-read after
+        // selection"; collapse this to the single final wording before merge.
+        assert.match(
+          output,
+          /does not exist or was removed|could not be re-read after selection/,
+          `unrecognised refusal wording: ${output.split('\n').filter((l) => /Error/.test(l)).join(' / ')}`
+        );
+        assert.doesNotMatch(output, /Security error/, 'this is not the containment branch');
+        assert.doesNotMatch(output, /since the metadata pass/, 'this is not the destination-moved branch');
+        assert.doesNotMatch(output, /Assessment preview/, 'a refused command reports nothing');
+        assert.strictEqual(fs.readFileSync(siblingPath, 'utf8'), siblingBefore, 'the sibling note is untouched');
+      }
+    );
+  });
 });
 
 describe('CLI assess — the availability report describes the revision read', () => {

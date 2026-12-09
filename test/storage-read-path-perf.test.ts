@@ -451,4 +451,47 @@ describe('single-topic commands read only the resolved note (WS6-006)', () => {
     assert.match(output, /refusing to write outside the vault/);
     assert.ok(!output.includes('\u001b'), 'a terminal escape must never reach the output');
   });
+
+  // A note removed between the metadata pass and the body read returns `undefined`
+  // from `loadSelectedTopic`, and `review` must refuse as a conflict rather than
+  // destructure it — the write side of the same two-pass window the identity guards
+  // cover. Removal without relinking is what reaches this branch.
+  test('review refuses a selected note removed after resolution at exit 4 and writes nothing', async () => {
+    const target = path.join(vault, 'b.md');
+    const sibling = path.join(vault, 'c.md');
+    const siblingBefore = fs.readFileSync(sibling, 'utf8');
+
+    // `loader.ts:505-513` swallows a throw out of the seam's `closeSync` silently:
+    // the mutation landing is a precondition to prove, not an assumption to make.
+    let seamFired = false;
+    const restore = editAfterMetadataRead(target, () => {
+      fs.unlinkSync(target);
+      seamFired = true;
+    });
+    let output: string;
+    try {
+      output = await reviewRefusal('T-b');
+    } finally {
+      restore();
+    }
+
+    assert.ok(seamFired, 'precondition: the metadata pass must have opened and closed the note');
+    assert.ok(!fs.existsSync(target), 'precondition: the note really was removed between the passes');
+
+    assert.strictEqual(process.exitCode, 4, output);
+    assert.match(output, /b\.md/, 'the refusal must name the note it could not read');
+    // INTEGRATION DEPENDENCY (impl-core R6): an alternation, not a pin. The cause
+    // clause is being softened to "could not be re-read after selection"; collapse
+    // this to the single final wording before merge.
+    assert.match(
+      output,
+      /does not exist or was removed|could not be re-read after selection/,
+      `unrecognised refusal wording: ${output.split('\n').filter((l) => /Error/.test(l)).join(' / ')}`
+    );
+    assert.doesNotMatch(output, /Security error/, 'this is not the containment branch');
+    assert.doesNotMatch(output, /since the metadata pass/, 'this is not the destination-moved branch');
+    assert.doesNotMatch(output, /Review recorded/, 'a refused review records nothing');
+    assert.ok(!fs.existsSync(path.join(vault, 'b.md')), 'no note was recreated by the refused write');
+    assert.strictEqual(fs.readFileSync(sibling, 'utf8'), siblingBefore, 'the sibling note is untouched');
+  });
 });
