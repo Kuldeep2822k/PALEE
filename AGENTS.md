@@ -2,7 +2,7 @@
 
 `@kuldeep2822k/palee` is a TypeScript CommonJS CLI (`engines.node` >= 22.12) that schedules Obsidian-vault study topics with SM-2 and dependency-aware recommendations. `palee_schema` is 1.
 
-This file routes; it does not own the details. Durable rules live in `docs/`, `planning/invariants.md`, `architecture/` and `docs/adr/` — link to them, do not restate them. Hard cap: 10,000 characters, the size an agent receives whole; shorter is better and padding is not a goal.
+This file routes; it does not own the details. Durable rules live in `docs/`, `planning/invariants.md` and `docs/adr/` — link to them, do not restate them. Hard cap: 10,000 characters, the size an agent receives whole; shorter is better and padding is not a goal.
 
 ## Non-negotiables
 
@@ -77,7 +77,7 @@ Session ids are `S-<YYYYMMDDTHHMMSS>-<8 hex>` and drafts `DRAFT-S-<8 hex>`. A ze
 | a validation rule | `VALIDATION_RULES` (`src/validation/index.ts`), ADR-0008 |
 | tests, coverage, CLI launch | `docs/06-0`, ADR-0026, ADR-0029 |
 | CI, packaging, release | `docs/07-1`, `docs/07-2`, ADR-0030, ADR-0037 |
-| architecture and layer boundaries | `architecture/01-architecture-model.md`, [palee-architecture](https://github.com/Kuldeep2822k/palee-architecture) |
+| architecture and layer boundaries | `docs/01-2-architecture-overview.md`, [palee-architecture](https://github.com/Kuldeep2822k/palee-architecture) |
 | a decision that changes a rule | `docs/adr/README.md`, then add an ADR |
 
 The VitePress site is `docs/`; the deep system specification is the separate [palee-architecture](https://github.com/Kuldeep2822k/palee-architecture) repository. Link across, do not copy.
