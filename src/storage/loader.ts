@@ -107,18 +107,6 @@ export interface TopicMetadata extends TopicNode {
   path: string;
   /** Absolute filesystem path to the Markdown note */
   filePath: string;
-  /**
-   * Where `filePath` resolved when an explicit file list supplied it.
-   *
-   * @remarks
-   * A caller may hand `loadTopicMetadata` a path spelled through a directory
-   * alias (`vault/alias/topic.md` → `vault/real/topic.md`). The walk never
-   * produces one — it skips linked directories — so this is recorded only for
-   * an explicit list, and only so {@link loadSelectedTopic} can tell that
-   * unchanged alias apart from a redirect that happened after selection. Absent
-   * for walked paths, which are already canonical.
-   */
-  resolvedPath?: string;
   /** Parsed YAML frontmatter dictionary */
   frontmatter: Record<string, unknown>;
 }
@@ -740,31 +728,10 @@ export function loadTopicMetadata(
     const identity = resolveTopicIdentity(frontmatter, vaultPath, filePath);
     if (identity === null) continue;
     const metadata = buildTopicMetadata(identity, filePath);
-    // Only an explicitly supplied path can be spelled through an alias — the walk
-    // skips linked directories — so this is the one case that needs the
-    // destination recorded for `loadSelectedTopic` to compare against.
-    if (namedFiles !== undefined) {
-      const resolved = tryRealpath(filePath);
-      if (resolved !== null) metadata.resolvedPath = resolved;
-    }
     topics.push(metadata);
   }
 
   return topics;
-}
-
-/**
- * `fs.realpathSync` with a miss reported as `null`.
- *
- * @param filePath - Absolute path to resolve
- * @returns The canonical path, or `null` when it cannot be resolved now
- */
-function tryRealpath(filePath: string): string | null {
-  try {
-    return fs.realpathSync(filePath);
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -788,19 +755,31 @@ function relativeBelow(root: string, target: string): string | null {
 }
 
 /**
+ * Errnos that mean "the filesystem could not answer just now" rather than "this
+ * path cannot be resolved". Only these keep the retryable `ECONFLICT` class in
+ * {@link loadSelectedTopic}; every other resolution failure is vault-integrity.
+ *
+ * @remarks
+ * Deliberately one entry. `ENOENT` and `ENOTDIR` — the other spellings a moment
+ * would produce — are swallowed by `canonicalExistingPrefix`
+ * (`src/storage/containment.ts`), which walks up the chain instead of rethrowing
+ * them, so they cannot reach this classification; `EISDIR` is not something
+ * `fs.realpathSync` reports. Listing an errno no filesystem state can select would
+ * be a dead branch, the defect ADR-0040 removes elsewhere in this function.
+ */
+const TRANSIENT_RESOLUTION_ERRNOS: ReadonlySet<string> = new Set(['EPERM']);
+
+/**
  * Reads the single note a command resolved from its metadata pass, refusing a
  * path that resolves outside the vault.
  *
  * @param vaultPath - Absolute path to the Obsidian vault root
  * @param filePath - Absolute path the caller resolved for that note
- * @param expectedResolvedPath - Where that path resolved when the metadata pass
- *   read it, when that pass was handed an explicit file list and recorded it
- *   ({@link TopicMetadata.resolvedPath}). Compared instead of relative paths, so
- *   a stable directory alias is not mistaken for a redirect.
  * @returns The loaded topic, or `undefined` when the note is absent, unreadable,
  *   or not a topic note
- * @throws {NodeError} With code `ECONTAINMENT` when the path resolves outside the vault,
- *   or `ECONFLICT` when it now resolves somewhere other than the metadata pass saw
+ * @throws {NodeError} With code `ECONTAINMENT` when the path resolves outside the
+ *   vault or cannot be resolved at all, or `ECONFLICT` when a momentary filesystem
+ *   collision prevented the resolution
  *
  * @remarks
  * `loadTopics(vaultPath, { files: [...] })` opens exactly the paths it is handed
@@ -819,36 +798,56 @@ function relativeBelow(root: string, target: string): string | null {
  * which spans the caller's own work — and every link that already resolves out
  * of the vault is refused rather than followed.
  *
- * The destination check is the metadata pass's own answer when it has one
- * ({@link TopicMetadata.resolvedPath}, recorded for explicitly supplied paths) —
- * an alias that pointed at the same file then is accepted, anything that moved
- * since is refused. Without it, the note's relative path below the vault root is
- * compared with its relative path after resolution: a vault root reached through
- * a link keeps its relative path, a redirected directory beneath the root does
- * not, and a redirected leaf does not either. Both forms refuse a note that now
- * points somewhere else, before any read, because `atomicWrite` would resolve the
- * same path and record against the replacement; the identity checks below the
- * read are what refuse a replacement that is a different topic.
+ * The destination check compares the note's relative path below the vault root
+ * with its relative path after resolution: a vault root reached through a link
+ * keeps its relative path, a redirected directory beneath the root does not, and
+ * a redirected leaf does not either. Both forms refuse a note that now points
+ * somewhere else, before any read, because `atomicWrite` would resolve the same
+ * path and record against the replacement; the identity checks below the read are
+ * what refuse a replacement that is a different topic.
+ *
+ * A vault addressed through a *pre-existing* alias whose spelling differs from the
+ * canonical one is refused by that comparison, and the refusal is retried rather
+ * than followed. ADR-0040 records this as a named limitation, with the reason the
+ * previously recorded destination was removed instead of kept.
  */
 export function loadSelectedTopic(
   vaultPath: string,
-  filePath: string,
-  expectedResolvedPath?: string
+  filePath: string
 ): LoadedTopic | undefined {
   let contained: string;
   try {
     contained = assertContainedInVault(vaultPath, filePath);
   } catch (error: unknown) {
-    // A containment refusal is the security answer and keeps its code. Anything
-    // else is the filesystem declining to say where the leaf points right now —
-    // another writer's rename can leave it unreadable for an instant — and the
-    // note was listed a moment ago, so this is the retryable outcome rather than
-    // an unexplained crash (exit 5). The cause travels in the message.
+    // A containment refusal is the security answer and keeps its code.
     if (isContainmentError(error)) throw error;
+    // What is left is the filesystem declining to say where the leaf points right
+    // now, and the two possible answers used to get the same one. ADR-0024
+    // separates 4 from 3 by whether a retry can change the outcome — 4 is "re-read
+    // and re-run", 3 is a vault-integrity condition "no retry makes safe" — so the
+    // class follows the errno: a momentary collision (`EPERM`, another writer's
+    // rename in progress) is retried, while a symlink cycle, a denied ancestry and
+    // a name the path layer cannot express will answer identically on the second
+    // attempt, and stamping them retryable told a script to loop forever. An
+    // unrecognised errno goes with those: this function cannot promise a retry
+    // would clear a code it has never seen, and refusing is the safe direction.
+    //
+    // The message names the OS cause and carries no `Security error:` prefix.
+    // `isContainmentError` recognises the class from the `code` alone, so the
+    // routing needs no prefix — and prefixing a cycle that never left the vault
+    // would print a security accusation about an ordinary filesystem state, and
+    // leave a caller unable to tell a resolution failure from a planted escape.
+    //
+    // NAMED DEBT (TF-F9): on Windows a genuine traversal denial is reported as
+    // `EPERM`, the same errno a momentary rename produces, so this errno-keyed
+    // split cannot reclassify it — a real Windows permission failure stays exit 4.
+    // ADR-0040 records it as a residual rather than claiming the class is closed.
     const unresolved = new Error(
       `Could not resolve ${filePath} on disk: ${(error as Error).message}`
     ) as NodeError;
-    unresolved.code = 'ECONFLICT';
+    unresolved.code = TRANSIENT_RESOLUTION_ERRNOS.has(String((error as NodeJS.ErrnoException).code))
+      ? 'ECONFLICT'
+      : 'ECONTAINMENT';
     throw unresolved;
   }
   const moved = (): Error => {
@@ -856,24 +855,20 @@ export function loadSelectedTopic(
     error.code = 'ECONFLICT';
     return error;
   };
-  if (expectedResolvedPath !== undefined) {
-    if (contained !== expectedResolvedPath) throw moved();
-  } else {
-    // The relative path the caller named must survive resolution unchanged. A
-    // vault root reached through a link (`/vault-link` → `/real-vault`) keeps the
-    // same relative path, so an aliased vault still loads. A directory *beneath*
-    // the vault root that was redirected (`/vault/a` → `/vault/.archive`) changes
-    // it, and so does a redirected leaf. The named side is read against whichever
-    // spelling is a prefix: `walkVault` yields canonical paths while a command's
-    // `vaultPath` can keep the config's spelling.
-    const canonicalVault = resolveVaultRoot(vaultPath);
-    const namedAbs = path.resolve(filePath);
-    const namedRelative = relativeBelow(path.resolve(vaultPath), namedAbs)
-      ?? relativeBelow(canonicalVault, namedAbs);
-    const resolvedRelative = relativeBelow(canonicalVault, contained);
-    if (namedRelative === null || resolvedRelative === null || namedRelative !== resolvedRelative) {
-      throw moved();
-    }
+  // The relative path the caller named must survive resolution unchanged. A
+  // vault root reached through a link (`/vault-link` → `/real-vault`) keeps the
+  // same relative path, so an aliased vault still loads. A directory *beneath*
+  // the vault root that was redirected (`/vault/a` → `/vault/.archive`) changes
+  // it, and so does a redirected leaf. The named side is read against whichever
+  // spelling is a prefix: `walkVault` yields canonical paths while a command's
+  // `vaultPath` can keep the config's spelling.
+  const canonicalVault = resolveVaultRoot(vaultPath);
+  const namedAbs = path.resolve(filePath);
+  const namedRelative = relativeBelow(path.resolve(vaultPath), namedAbs)
+    ?? relativeBelow(canonicalVault, namedAbs);
+  const resolvedRelative = relativeBelow(canonicalVault, contained);
+  if (namedRelative === null || resolvedRelative === null || namedRelative !== resolvedRelative) {
+    throw moved();
   }
   const [topic] = loadTopics(vaultPath, { files: [filePath] });
   return topic;

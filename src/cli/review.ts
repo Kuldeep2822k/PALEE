@@ -75,16 +75,21 @@ async function reviewCommand(topicQuery: string, qualityStr: string, options: Re
     // `loadSelectedTopic` opens exactly that path — no vault walk — after
     // asserting it still resolves inside the vault: a note swapped for a link to
     // an outside file would otherwise be read, and rewritten, through that link.
-    // A note that resolved from metadata but cannot be read back now was
-    // removed between the two passes; `atomicWrite` reports any later change as
-    // an OCC conflict under the lock.
-    const topic = loadSelectedTopic(vaultPath, resolution.topic.filePath, resolution.topic.resolvedPath);
+    //
+    // `undefined` is the loader declining, and it declines for several reasons at
+    // once: the note vanished, it was replaced by something that is not a readable
+    // note, it grew past `MAX_NOTE_SOURCE_BYTES`, or its frontmatter no longer
+    // carries a usable `palee_id`. This boundary cannot tell those apart, so the
+    // message states only what is known — the note did not read back — and leaves
+    // the cause to `palee validate`. `atomicWrite` reports any later change as an
+    // OCC conflict under the lock.
+    const topic = loadSelectedTopic(vaultPath, resolution.topic.filePath);
     if (topic === undefined) {
-      const missingErr = new Error(
-        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} does not exist or was removed`
+      const unreadableErr = new Error(
+        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} could not be re-read after selection`
       ) as NodeError;
-      missingErr.code = 'ECONFLICT';
-      throw missingErr;
+      unreadableErr.code = 'ECONFLICT';
+      throw unreadableErr;
     }
     const { filePath } = topic;
     // The metadata pass resolved topic A; this body read must still be A. If the

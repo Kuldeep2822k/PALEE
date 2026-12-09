@@ -66,10 +66,20 @@ function parseFrontmatter(content: string): FrontmatterResult {
     return { frontmatter: null, body: stripped, raw: null };
   }
 
-  // The runtime is loaded outside the `try`: a broken installation is not a
-  // malformed note. Caught below it would surface as a per-file parse error,
-  // which every loader discards — a missing `yaml` package would then read as a
-  // vault whose notes are all non-topics instead of failing the command.
+  // The runtime is loaded outside the `try` so a broken installation is not
+  // reported as this file's malformed frontmatter.
+  //
+  // The claim is scoped to the loaders, and it holds because of how they are
+  // written: `loadTopics` guards only a file's stat and read, and
+  // `loadTopicMetadata` only its stat — both reach this function through that
+  // guard, not inside it. A throw from `yamlRuntime()` therefore propagates out of
+  // the loader and fails the command, instead of being discarded per file and
+  // leaving a vault that reads as though none of its notes were topics.
+  //
+  // No wider promise is intended. Other callers of `parseFrontmatter` wrap it in a
+  // catch-all and do swallow a missing runtime today — `src/storage/drafts.ts` is
+  // one — so "a broken install fails the command" is true of the read path this
+  // file serves and not of the layer, which is a separately filed gap.
   const yaml = yamlRuntime();
   try {
     const doc = yaml.parseDocument(raw);

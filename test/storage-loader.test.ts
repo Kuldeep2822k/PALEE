@@ -16,6 +16,7 @@ import {
 import { FileCache } from '../src/storage/cache';
 import { MAX_NOTE_SOURCE_BYTES } from '../src/storage/source-cap';
 import * as frontmatterModule from '../src/storage/frontmatter';
+import { exitCodeFor } from '../src/cli/exit-codes';
 import type { LoadedTopic } from '../src/storage/loader';
 import type { TopicNode } from '../src/types';
 
@@ -1280,6 +1281,72 @@ describe('loadTopics snapshot parse sharing (P3-07)', () => {
   });
 });
 
+/** Marks a call that returned instead of throwing, so no row passes on `undefined`. */
+const NO_THROW = '(no throw)';
+
+/**
+ * Runs `body` and reports how the shipped contract would answer it.
+ *
+ * @param body - The call under observation
+ * @returns The thrown error's `code` (or {@link NO_THROW}) and the exit number
+ *   `exitCodeFor()` produces for it
+ *
+ * @remarks
+ * Both are read because the contract has two links: the `code` the loader stamps
+ * and the `exitCodeFor` mapping that turns it into an exit number (ADR-0024). A
+ * test asserting only the code would survive the mapping moving, and one
+ * asserting only the exit would survive the code being renamed.
+ */
+function classify(body: () => unknown): { code: string; exit: number | undefined; message: string } {
+  try {
+    body();
+    return { code: NO_THROW, exit: undefined, message: '' };
+  } catch (e: unknown) {
+    const err = e as { code?: string; message?: string };
+    return {
+      code: String(err.code ?? '(none)'),
+      exit: exitCodeFor(e) as number,
+      message: typeof err.message === 'string' ? err.message : '(no message)',
+    };
+  }
+}
+
+/**
+ * Makes `fs.realpathSync` answer `errno` for any path containing `match`, and
+ * resolve normally for every other path.
+ *
+ * @param match - Substring of the path whose resolution should fail
+ * @param errno - The `code` to report, as the platform would name it
+ * @param body - Code under observation
+ * @returns Whatever `body` returned
+ *
+ * @remarks
+ * Injection at the real primitive rather than at `loadSelectedTopic`, so what is
+ * exercised is the production catch and `containment.ts`'s fail-closed rethrow.
+ * Not every errno is producible on every platform — a symlink cycle is (asserted
+ * below, unmonkeypatched), while a name too long and a POSIX-spelling denial are
+ * not — which is why those rows say they are injected in their names. The
+ * `finally` restore keeps a failing assertion from leaking the patch into the
+ * next test.
+ */
+function withRealpathErrno<T>(match: string, errno: string, body: () => T): T {
+  const holder = fs as unknown as { realpathSync: typeof fs.realpathSync };
+  const original = fs.realpathSync;
+  holder.realpathSync = ((p: unknown, ...rest: unknown[]): unknown => {
+    if (String(p).includes(match)) {
+      const err = new Error(`${errno}: operation could not be completed`) as NodeJS.ErrnoException;
+      err.code = errno;
+      throw err;
+    }
+    return (original as unknown as (...a: unknown[]) => unknown).apply(fs, [p, ...rest]);
+  }) as unknown as typeof fs.realpathSync;
+  try {
+    return body();
+  } finally {
+    holder.realpathSync = original;
+  }
+}
+
 // A command resolves a note in a metadata pass and reads it in a second.
 // `loadTopics` with an explicit file list never walks, so the walker's symlink
 // exclusion does not protect that read: the guard has to be bound to it.
@@ -1339,6 +1406,122 @@ describe('loadSelectedTopic checks vault containment at the read', () => {
     }
   });
 
+  // ADR-0024 draws the line between 4 and 3 by whether a retry can change the
+  // answer: 4 is "re-read and re-run", 3 is a vault-integrity condition no retry
+  // makes safe. Stamping every non-containment errno as `ECONFLICT` therefore
+  // told a script to retry forever on a symlink cycle, a name the path layer
+  // cannot express, and a denied ancestry — none of which resolves itself. These
+  // rows pin the classes, one per errno, with the real-filesystem case first.
+  test('a real symlink cycle beneath the vault is refused as unretryable, not as a conflict', (t) => {
+    // `vault/loopA` → `vault/loopB` → `vault/loopA`. Nothing is injected: the
+    // filesystem itself answers the resolution, so this row cannot be satisfied
+    // by a stub that happens to report the errno the assertion expects.
+    const a = path.join(vault, 'loopA');
+    const b = path.join(vault, 'loopB');
+    try {
+      fs.symlinkSync(b, a, 'dir');
+      fs.symlinkSync(a, b, 'dir');
+    } catch {
+      t.skip('directory symlink creation is not permitted on this platform');
+      return;
+    }
+    const cycled = path.join(a, 'topic.md');
+
+    // The raw errno first: if the platform ever stops answering ELOOP, the class
+    // assertion below would be judging a different state, so it must fail here.
+    const raw = classify(() => fs.realpathSync(cycled));
+    assert.strictEqual(raw.code, 'ELOOP', `the cycle must really answer ELOOP, saw ${raw.code}`);
+
+    const seen = classify(() => loadSelectedTopic(vault, cycled));
+    t.diagnostic(`real ELOOP -> code=${seen.code} exit=${seen.exit}`);
+    assert.strictEqual(seen.code, 'ECONTAINMENT', 'a permanent cycle is a vault-integrity condition, not a collision');
+    assert.strictEqual(seen.exit, 3, 'exit 4 would tell a script to re-read and re-run a condition that never clears');
+    // The class is carried by the code alone. Prefixing the sentence with
+    // `Security error: refusing to write outside the vault:` would accuse a loop
+    // that never left the vault of being an escape, and would leave a caller
+    // unable to tell the two apart from the text the user actually sees.
+    assert.doesNotMatch(seen.message, /Security error/u);
+    // The cause has to survive the re-classification, or exit 3 loses its
+    // diagnostic value: the classifier says "do not retry", only the message says why.
+    assert.match(seen.message, /Could not resolve/u, 'the OS cause must still travel in the message');
+    assert.match(seen.message, /ELOOP/u, 'the message must name which resolution failed');
+  });
+
+  test('EACCES injected at the resolution is unretryable (POSIX spelling of a denial)', (t) => {
+    // Injected, and named as such: on Windows a real traversal denial arrives as
+    // `EPERM`, not `EACCES`, so this errno cannot be produced natively here.
+    const denied = path.join(vault, 'denied', 'topic.md');
+    const seen = withRealpathErrno('denied', 'EACCES', () => classify(() => loadSelectedTopic(vault, denied)));
+    t.diagnostic(`injected EACCES -> code=${seen.code} exit=${seen.exit}`);
+    assert.strictEqual(seen.code, 'ECONTAINMENT', 'an ancestry nobody can vouch for is not fixed by retrying');
+    assert.strictEqual(seen.exit, 3);
+    assert.doesNotMatch(seen.message, /Security error/u, 'a denial is not an accusation of an escape');
+  });
+
+  test('ENAMETOOLONG injected at the resolution is unretryable', (t) => {
+    // Injected: a 300-character component makes `mkdirSync` answer `EINVAL` on
+    // this platform, and `realpathSync` of a long absent path answers `ENOENT`,
+    // which the walk-up swallows — so no filesystem state here yields this errno.
+    const toolong = path.join(vault, 'toolong', 'topic.md');
+    const seen = withRealpathErrno('toolong', 'ENAMETOOLONG', () => classify(() => loadSelectedTopic(vault, toolong)));
+    t.diagnostic(`injected ENAMETOOLONG -> code=${seen.code} exit=${seen.exit}`);
+    assert.strictEqual(seen.code, 'ECONTAINMENT', 'a name the path layer cannot express is not a collision');
+    assert.strictEqual(seen.exit, 3);
+  });
+
+  test('an errno this layer has never seen is not assumed retryable', (t) => {
+    // The blanket catch this replaced defaulted every unknown code to the
+    // retryable class. The default now runs the other way: an unrecognised errno
+    // is one this function cannot promise a retry will clear.
+    const odd = path.join(vault, 'odd', 'topic.md');
+    const seen = withRealpathErrno('odd', 'EMAXSIZE', () => classify(() => loadSelectedTopic(vault, odd)));
+    t.diagnostic(`injected EMAXSIZE -> code=${seen.code} exit=${seen.exit}`);
+    assert.strictEqual(seen.code, 'ECONTAINMENT');
+    assert.strictEqual(seen.exit, 3);
+  });
+
+  test('EPERM from a momentary collision stays the retryable class', (t) => {
+    // The bucket the split exists to preserve: another writer's rename can leave
+    // the leaf unresolvable for an instant, and re-reading is the right advice.
+    //
+    // NAMED DEBT (TF-F9): Windows reports a genuine traversal denial as this same
+    // `EPERM` — measured by two members, not assumed — so an errno-keyed split
+    // cannot reclassify a real Windows permission failure, which stays exit 4.
+    // ADR-0040 records the residual.
+    const raced = path.join(vault, 'raced', 'topic.md');
+    const seen = withRealpathErrno('raced', 'EPERM', () => classify(() => loadSelectedTopic(vault, raced)));
+    t.diagnostic(`injected EPERM -> code=${seen.code} exit=${seen.exit}`);
+    assert.strictEqual(seen.code, 'ECONFLICT', 'the transient class must survive the split');
+    assert.strictEqual(seen.exit, 4);
+  });
+
+  test('an ENOENT or ENOTDIR decline never reaches the classification', (t) => {
+    // Why the transient set lists only `EPERM`. `canonicalExistingPrefix` treats
+    // these two as "this component is simply missing" and walks up the chain, so
+    // they are swallowed inside `containment.ts` before the catch here can see
+    // them — measured on win32, where a path through a *file* component reports
+    // `ENOENT` rather than `ENOTDIR`. Listing them as transient would be a branch
+    // no filesystem state can select. If a change ever lets them through, this row
+    // goes RED instead of quietly making the set unjustified.
+    const blocker = path.join(vault, 'blocker.md');
+    fs.writeFileSync(blocker, '---\npalee_id: T-block\n---\n# Block\n', 'utf8');
+    const throughFile = classify(() => loadSelectedTopic(vault, path.join(blocker, 'topic.md')));
+    t.diagnostic(`ENOENT-behind-a-file -> code=${throughFile.code}`);
+    assert.strictEqual(throughFile.code, NO_THROW, 'a leaf below a non-directory is the sentinel, not a throw');
+
+    const absent = classify(() => loadSelectedTopic(vault, path.join(vault, 'gone', 'topic.md')));
+    assert.strictEqual(absent.code, NO_THROW, 'a missing directory is the sentinel, not a throw');
+  });
+
+  test('a missing leaf is the undefined return, not a throw', () => {
+    // Control on the other side of the catch: `canonicalExistingPrefix` treats
+    // `ENOENT` as "this component is simply missing" and walks up, so an absent
+    // note reaches the caller as the sentinel, never as a resolution failure.
+    const seen = classify(() => loadSelectedTopic(vault, path.join(vault, 'gone.md')));
+    assert.strictEqual(seen.code, NO_THROW, 'an absent leaf must not be raised as an error class');
+    assert.strictEqual(loadSelectedTopic(vault, path.join(vault, 'gone.md')), undefined);
+  });
+
   test('a vault addressed through a parent link still loads its note', (t) => {
     // `/vault-link` → `/vault`: both spellings name the same leaf, so the read is
     // not a moved destination and must not be refused.
@@ -1362,14 +1545,22 @@ describe('loadSelectedTopic checks vault containment at the read', () => {
     }
   });
 
-  test('an unchanged in-vault alias recorded at metadata time still loads', (t) => {
-    // `vault/alias` → `vault/real`: the metadata pass was handed the alias path,
-    // so it recorded where that resolved. The same destination later is not a
-    // redirect, and refusing it would be a conflict no retry could clear.
+  // These two rows are the cost of removing the recorded destination, and they
+  // are pinned on purpose rather than deleted: ADR-0040 names the alias refusal as
+  // an accepted limitation, and a limitation nobody can re-run is a limitation
+  // nobody can revisit. Both states answer the same way, which is the limitation —
+  // the surviving comparison sees a spelling, not a history, so a stable alias and
+  // a destination that actually moved are indistinguishable to it.
+  test('an in-vault alias spelling is refused, and the refusal is not retryable by re-running', (t) => {
+    // `vault/alias` → `vault/real`, unchanged. Before the seam was removed a caller
+    // that passed the destination its metadata pass recorded loaded here at exit 0;
+    // now the relative paths differ (`alias/topic.md` against `real/topic.md`) and
+    // the note is refused. The read is still never followed outside the vault —
+    // `assertContainedInVault` ran first and passed — so this is a false refusal,
+    // not an escape, and it is the one stable-state outcome this change moves.
     const real = path.join(vault, 'real');
     fs.mkdirSync(real, { recursive: true });
-    const realNote = path.join(real, 'topic.md');
-    fs.writeFileSync(realNote, '---\npalee_id: T-alias\n---\n# Alias\n', 'utf8');
+    fs.writeFileSync(path.join(real, 'topic.md'), '---\npalee_id: T-alias\n---\n# Alias\n', 'utf8');
     const alias = path.join(vault, 'alias');
     try {
       fs.symlinkSync(real, alias, 'dir');
@@ -1380,17 +1571,19 @@ describe('loadSelectedTopic checks vault containment at the read', () => {
     const aliasNote = path.join(alias, 'topic.md');
 
     const [selected] = loadTopicMetadata(vault, { files: [aliasNote] });
-    assert.ok(selected !== undefined);
-    assert.strictEqual(selected.resolvedPath, fs.realpathSync(realNote), 'the destination is recorded at selection');
+    assert.ok(selected !== undefined, 'the metadata pass still resolves an aliased note');
 
-    assert.strictEqual(
-      loadSelectedTopic(vault, aliasNote, selected.resolvedPath)?.palee_id,
-      'T-alias',
-      'an unchanged alias names the destination the metadata pass saw'
-    );
+    const seen = classify(() => loadSelectedTopic(vault, aliasNote));
+    t.diagnostic(`stable alias spelling -> code=${seen.code} exit=${seen.exit}`);
+    assert.strictEqual(seen.code, 'ECONFLICT', 'an aliased destination is refused rather than followed');
+    assert.strictEqual(seen.exit, 4);
+    assert.match(seen.message, /resolves to/u, 'the refusal names both spellings it compared');
+    assert.doesNotMatch(seen.message, /Security error/u, 'an in-vault alias is not an escape accusation');
   });
 
-  test('a redirect after selection is refused against the recorded destination', (t) => {
+  test('a redirect after selection is refused by the surviving comparison', (t) => {
+    // The state the deleted seam existed for, still refused — through the relative
+    // path alone now, which is why it cannot tell this apart from the row above.
     const real = path.join(vault, 'real-two');
     fs.mkdirSync(real, { recursive: true });
     fs.writeFileSync(path.join(real, 'topic.md'), '---\npalee_id: T-alias-two\n---\n# Alias\n', 'utf8');
@@ -1405,19 +1598,16 @@ describe('loadSelectedTopic checks vault containment at the read', () => {
     const [selected] = loadTopicMetadata(vault, { files: [aliasNote] });
     assert.ok(selected !== undefined);
 
-    // The alias now points somewhere else, so the recorded destination no longer
-    // matches even though the path is spelled the same.
+    // The alias now points somewhere else, so the destination moved after selection.
     const elsewhere = path.join(vault, 'elsewhere');
     fs.mkdirSync(elsewhere, { recursive: true });
     fs.writeFileSync(path.join(elsewhere, 'topic.md'), '---\npalee_id: T-alias-two\n---\n# Alias\n', 'utf8');
     fs.unlinkSync(alias);
     fs.symlinkSync(elsewhere, alias, 'dir');
 
-    assert.throws(
-      () => loadSelectedTopic(vault, aliasNote, selected.resolvedPath),
-      (e: unknown) => (e as { code?: string }).code === 'ECONFLICT',
-      'a redirect after selection is still refused'
-    );
+    const seen = classify(() => loadSelectedTopic(vault, aliasNote));
+    assert.strictEqual(seen.code, 'ECONFLICT', 'a redirect after selection is still refused');
+    assert.strictEqual(seen.exit, 4);
   });
 
   test('a note under a redirected directory is refused', (t) => {

@@ -213,15 +213,22 @@ async function assessCommand(topicQuery: string, options: AssessOptions = {}): P
     // `loadSelectedTopic` opens exactly that path — no vault walk — after
     // asserting it still resolves inside the vault: a note swapped for a link to
     // an outside file would otherwise be read, and `--dry-run` would print that
-    // file's stored assessment values. A note that resolved from metadata but
-    // cannot be read back now was removed between the two passes.
-    const topic = loadSelectedTopic(vaultPath, resolution.topic.filePath, resolution.topic.resolvedPath);
+    // file's stored assessment values.
+    //
+    // `undefined` is the loader declining, and it declines for several reasons at
+    // once: the note vanished, it was replaced by something that is not a readable
+    // note, it grew past `MAX_NOTE_SOURCE_BYTES`, or its frontmatter no longer
+    // carries a usable `palee_id`. This boundary cannot tell those apart, so the
+    // message states only what is known — the note did not read back — and leaves
+    // the cause to `palee validate`. Exit 4 is still the right class: for the
+    // transient causes, which are the common ones, re-running does help.
+    const topic = loadSelectedTopic(vaultPath, resolution.topic.filePath);
     if (topic === undefined) {
-      const missingErr = new Error(
-        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} does not exist or was removed`
+      const unreadableErr = new Error(
+        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} could not be re-read after selection`
       ) as NodeError;
-      missingErr.code = 'ECONFLICT';
-      throw missingErr;
+      unreadableErr.code = 'ECONFLICT';
+      throw unreadableErr;
     }
     const { filePath } = topic;
     // The metadata pass resolved topic A; this body read must still be A. If the

@@ -480,12 +480,12 @@ describe('single-topic commands read only the resolved note (WS6-006)', () => {
 
     assert.strictEqual(process.exitCode, 4, output);
     assert.match(output, /b\.md/, 'the refusal must name the note it could not read');
-    // INTEGRATION DEPENDENCY (impl-core R6): an alternation, not a pin. The cause
-    // clause is being softened to "could not be re-read after selection"; collapse
-    // this to the single final wording before merge.
+    // R6 landed: the cause clause states only what the boundary knows, because
+    // `undefined` collapses removal, a non-note replacement, over-cap growth and
+    // a stripped `palee_id` into one sentinel.
     assert.match(
       output,
-      /does not exist or was removed|could not be re-read after selection/,
+      /could not be re-read after selection/,
       `unrecognised refusal wording: ${output.split('\n').filter((l) => /Error/.test(l)).join(' / ')}`
     );
     assert.doesNotMatch(output, /Security error/, 'this is not the containment branch');
