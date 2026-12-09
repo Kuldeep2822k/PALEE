@@ -245,7 +245,7 @@ class FileCache<T = unknown> {
    * cache.set('/vault/note.md', parsedAst, hash);
    * ```
    */
-  set(filePath: string, data: T, fingerprint?: string, measured?: FileStatSnapshot, verifyMeasured = true): void {
+  set(filePath: string, data: T, fingerprint?: string, measured?: FileStatSnapshot): void {
     try {
       const stats = measured ?? fs.statSync(filePath);
       const fp = fingerprint ?? computeFingerprint(fs.readFileSync(filePath, 'utf8'));
@@ -260,7 +260,14 @@ class FileCache<T = unknown> {
         fingerprint: fp,
         data,
         lastVerified: Date.now(),
-        verifyOnce: measured !== undefined && verifyMeasured,
+        // An entry written from a caller's snapshot carries a stat taken before
+        // these bytes were read, so it owes one verification before it may serve
+        // a verdict; an entry that stat'ed for itself needs none. There is no way
+        // to opt out: the two production writers both pass `measured`, and a
+        // caller that suppressed the verification would be asking the cache to
+        // trust a snapshot it has not checked — which is the property the entry
+        // exists to provide.
+        verifyOnce: measured !== undefined,
       });
       this.evictIfNeeded();
     } catch {
