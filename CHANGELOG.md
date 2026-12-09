@@ -16,7 +16,7 @@ script could be relying on either. See ADR-0040.
 
 ### Added
 
-- **Single-note selected read**: `loadSelectedTopic(vaultPath, filePath)` opens exactly the one note a command resolved, instead of loading every body in the vault to get it. The path is asserted against the vault before it is opened, so a note swapped for a link that escapes between the metadata pass and the read is refused rather than read and rewritten ([#678](https://github.com/Kuldeep2822k/cli/pull/678)).
+- **Single-note selected read**: `loadSelectedTopic(vaultPath, filePath)` opens exactly the one note a command resolved, instead of loading every body in the vault to get it. The path is asserted against the vault before it is opened, and the bytes are then read from the file whose identity was verified at open, so a note swapped for a link or another file between the metadata pass and the read is refused rather than read and rewritten. What remains is a *content* replacement at that same certified path carrying the selected note's own `palee_id` and title: it is indistinguishable from a legitimate concurrent edit, is not detectable at read time, and is covered by the fingerprint check `atomicWrite` makes under the target lock ([#678](https://github.com/Kuldeep2822k/cli/pull/678)).
 - **AI prompt templates** ([#642](https://github.com/Kuldeep2822k/cli/issues/642)): `src/ai/prompts.ts` holds the Socratic tutor and session-summary templates as plain data, one shared prompt-injection guard, and `wrapUntrusted`, which escapes fence markers found in learner material.
 
 ### Changed
