@@ -616,7 +616,7 @@ function usageRefusal(options: AdoptOptions): string | null {
 async function adoptUndoCommand(targetPath?: string, options: AdoptOptions = {}): Promise<void> {
   try {
     const config = loadConfig();
-    const vaultPath = validateVaultPath(config.vaultPath);
+    const vaultPath = validateVaultPath(config.vaultPath, { json: false });
     if (!vaultPath) return;
 
     const refusal = usageRefusal(options);
