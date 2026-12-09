@@ -61,22 +61,34 @@ flowchart TD
         DEP_READY["getReadyTopics()"]
         DEP_SAT["areDependenciesSatisfied()"]
         DEP_CYCLE["detectCycle() (Tarjan SCC)"]
+        DEP_CYCLES["detectCycles() (Johnson)"]
+        DEP_BOUNDED["detectCyclesBounded() (capped form)"]
         DEP_VAL["validateDependencyGraph()"]
         DEP_EXT["getTopicDependencies()"]
     end
 
     subgraph CLI ["CLI Command Layer"]
         CmdReview["palee review"]
-        CmdAssess["palee progress"]
-        CmdPlan["palee plan / next / roadmap"]
+        CmdAssess["palee assess"]
+        CmdProgress["palee progress"]
+        CmdPlan["palee plan"]
+        CmdNext["palee next"]
+        CmdRoadmap["palee roadmap"]
         CmdVal["palee validate"]
     end
 
-    TopicStore --> CLI
-    CmdReview --> ExpSM2
-    CmdAssess --> ExpMastery
-    CmdPlan --> ExpDep
-    CmdVal --> ExpDep
+    subgraph AppSub ["Application Use Cases (src/application/)"]
+        APP_SUM["summarizeMastery()"]
+    end
+
+    CLI --> TopicStore
+    CmdReview --> SM2_PROC
+    CmdAssess --> MAST_COMP
+    CmdProgress --> APP_SUM
+    CmdPlan --> DEP_READY
+    CmdNext --> DEP_SAT
+    CmdRoadmap --> DEP_BOUNDED
+    CmdVal --> MAST_COMP
 
     ExpSM2 --> SM2_PROC
     ExpSM2 --> SM2_DATE
@@ -91,12 +103,20 @@ flowchart TD
     ExpDep --> DEP_READY
     ExpDep --> DEP_SAT
     ExpDep --> DEP_CYCLE
+    ExpDep --> DEP_CYCLES
+    ExpDep --> DEP_BOUNDED
     ExpDep --> DEP_VAL
     DEP_READY -.-> DEP_SAT
     DEP_SAT -.-> MAST_THRESH
-    DEP_VAL -.-> DEP_CYCLE
+    DEP_VAL -.-> DEP_CYCLES
     DEP_VAL -.-> DEP_EXT
+
+    APP_SUM -.-> MAST_THRESH
 ```
+
+`palee validate` loads `src/cli/validate.ts`; that handler calls the `src/validation/` framework and imports `engine/mastery` directly. It does not import the `src/engine/index.ts` facade. The facade is the package surface for library consumers, while the CLI deep-imports the engine and subsystem modules it needs.
+
+`palee assess` and `palee progress` split the mastery path. `src/cli/assess.ts` recomputes the four pillars with `computeTopicMastery()`. `src/cli/progress.ts` never recomputes: it buckets the mastery values already stored on the notes with `summarizeMastery()` from `src/application/mastery-summary.ts`, which owns the `MASTERY_THRESHOLD` comparison, and its `--topic` view prints the stored value as-is.
 
 ---
 
@@ -140,7 +160,7 @@ Rather than reducing topic comprehension to a single 1-dimensional recall score,
 
 The Dependency Graph Engine models curriculum relationships as a Directed Acyclic Graph (DAG), ensuring learners tackle foundational prerequisites before advanced concepts.
 
-- **SCC Cycle Detection**: `computeSccs` runs an iterative Tarjan pass over the prerequisite edge map. Multi-node components are cyclic, as are single-node components with a self-edge. `detectCycle` returns the lexicographically smallest canonical cycle; `detectCycles` uses Johnson enumeration when every distinct loop is needed.
+- **SCC Cycle Detection**: `computeSccs` runs an iterative Tarjan pass over the prerequisite edge map. Multi-node components are cyclic, as are single-node components with a self-edge. `detectCycle` returns the lexicographically smallest canonical cycle; `detectCycles` uses Johnson enumeration when every distinct loop is needed, `detectCyclesBounded` is its capped form (what `roadmap` uses), and `validateDependencyGraph` reports every distinct cycle through the unbounded `detectCycles`.
 - **Prerequisite Readiness**: `areDependenciesSatisfied(topic, topics, threshold = 0.70)` verifies that all prerequisites referenced in the canonical `depends_on` array exist in the vault and possess `topic_mastery >= 0.70` — but only for a gating note. A topic whose `depends_on_source` is `toc` or `tie` returns satisfied outright, before the loop runs: its edges rank it and take part in cycle detection, and never hold it off the ready list. Any other label, including an absent or unrecognized one, gates fail-closed.
 - **Ready Topic Queuing**: `getReadyTopics` scans the vault, filtering for unmastered topics (`topic_mastery < 0.70`) whose prerequisites are fully satisfied.
 - **Topological Integrity Validation**: `validateDependencyGraph` inspects the entire graph, detecting dangling prerequisites (`missing_dependency`) and circular loops (`cycle`).
