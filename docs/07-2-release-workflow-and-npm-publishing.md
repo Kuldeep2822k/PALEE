@@ -20,7 +20,7 @@ The workflow is defined in `.github/workflows/release.yml` and consists of four 
 
 ### Workflow Trigger and Concurrency
 
-The pipeline is triggered by the push of a tag matching the `v*.*.*` pattern or via manual `workflow_dispatch`[.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml) To prevent race conditions during publishing, it uses a concurrency group `release-production` with `cancel-in-progress: false`[.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
+The pipeline is triggered by the push of a tag matching the `v*.*.*` pattern or via manual `workflow_dispatch` [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml) To prevent race conditions during publishing, it uses a concurrency group `release-production` with `cancel-in-progress: false` [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 
 ### Release Data Flow and Code Entities
 
@@ -62,7 +62,7 @@ This job prepares the distribution artifact. It performs three critical validati
 
 - Version Consistency Check: It extracts the version from the Git tag and compares it against the `version` field in `package.json`. If they do not match, the pipeline fails immediately [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 - Quality Gates: It executes `npm run check` (Lint/Typecheck) and `npm run test:coverage` (Unit/Invariant tests) to ensure the code is stable [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
-- Artifact Validation: After running `npm pack`, it invokes a custom validation script, `scripts/verify-tarball.js`[.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
+- Artifact Validation: After running `npm pack`, it invokes a custom validation script, `scripts/verify-tarball.js` [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 
 #### `verify-tarball.js` Implementation
 
@@ -70,8 +70,8 @@ The validation script ensures the tarball contains only necessary production fil
 
 | Category | Files/Directories |
 | --- | --- |
-| Required | `package.json`, `dist/`, `README.md`, `LICENSE`, `dist/bin/palee.js`[scripts/verify-tarball.js](https://github.com/Kuldeep2822k/cli/blob/main/scripts/verify-tarball.js) |
-| Forbidden | `src/`, `test/`, `.github/`, `planning/`, `coverage/`[scripts/verify-tarball.js](https://github.com/Kuldeep2822k/cli/blob/main/scripts/verify-tarball.js) |
+| Required | `package.json`, `dist/`, `README.md`, `LICENSE`, `dist/bin/palee.js` [scripts/verify-tarball.js](https://github.com/Kuldeep2822k/cli/blob/main/scripts/verify-tarball.js) |
+| Forbidden | `src/`, `test/`, `.github/`, `planning/`, `coverage/` [scripts/verify-tarball.js](https://github.com/Kuldeep2822k/cli/blob/main/scripts/verify-tarball.js) |
 
 
 #### The local publish path runs the same assertions
@@ -109,7 +109,7 @@ The real-command smoke ships with the repository, not with the published package
 
 After installation, it verifies:
 
-1. Binary Availability: Running `palee --version`[.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
+1. Binary Availability: Running `palee --version` [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 2. Version Accuracy: The CLI output must exactly match the release version [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 3. Command Execution: Running `palee --help` to ensure dependencies like `commander` are correctly resolved [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 4. Real Command: Runs `scripts/smoke-installed.js`, which executes `palee next --json` against an isolated temporary vault outside the checkout and asserts the documented empty-state JSON contract [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)

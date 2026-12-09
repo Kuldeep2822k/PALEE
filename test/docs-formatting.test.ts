@@ -31,7 +31,7 @@ describe('documentation source formatting', () => {
     const glued: string[] = [];
     for (const file of markdownFiles(DOCS_ROOT)) {
       const text = fs.readFileSync(file, 'utf8');
-      const matches = text.match(/[A-Za-z0-9)\].]\[[^\]\n]+\]\([^)\n]+\)/g);
+      const matches = text.match(/[A-Za-z0-9)\]`.]\[[^\]\n]+\]\([^)\n]+\)/g);
       if (matches) glued.push(`${path.relative(DOCS_ROOT, file)}: ${matches[0]}`);
     }
     assert.deepStrictEqual(glued, [], 'put a space before a citation link');

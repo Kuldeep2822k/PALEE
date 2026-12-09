@@ -46,8 +46,8 @@ The validation layer is the audit framework behind `palee validate`: `collectVau
 
 The entry point for users and external agents. It coordinates the application and validation layers, which in turn depend on storage and engine.
 
-- CLI Interface: Commands like `palee next`, `palee plan`, and `palee review`[bin/palee.ts](https://github.com/Kuldeep2822k/cli/blob/main/bin/palee.ts)
-- Session Manager: Handles the lifecycle of a study session, including "hot memory" persistence in `.palee/hot.md`[src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts)
+- CLI Interface: Commands like `palee next`, `palee plan`, and `palee review` [bin/palee.ts](https://github.com/Kuldeep2822k/cli/blob/main/bin/palee.ts)
+- Session Manager: Handles the lifecycle of a study session, including "hot memory" persistence in `.palee/hot.md` [src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts)
 - AI Module (Optional): Provides Feynman testing and tutoring, constrained by a "Human-in-the-loop" contract where the user must confirm any state changes [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)
 
 ---

@@ -182,7 +182,7 @@ flowchart TD
 
 ---
 
-### Auto-Chain Ordering (INV-46/47)
+### Auto-Chain Ordering (INV-46 and INV-47)
 
 `adopt --auto-chain` is a batch-only boolean. `--chain-tier strict|full` selects how much of the vault is chained (default `strict`); an unknown tier, or `--chain-tier` without the flag, exits `2`.
 
@@ -205,7 +205,7 @@ The adopt plan spans every note in the scanned scope — the notes being adopted
 | **Prerequisite Gating** | Downstream topics are locked until all direct *gating* prerequisites achieve $\ge 0.70$ mastery. A `depends_on_source` of `toc` or `tie` makes the whole edge list advisory: it still ranks the topic and takes part in cycle detection, and it never locks. |
 | **Canonical Dependencies** | Legacy `dependencies` aliases are unioned and deduplicated into `depends_on` once at the storage boundary (`normalizeDependencies`); the engine consumes canonical `depends_on` only. |
 | **Deterministic Traversal** | Iterative Tarjan SCC runs in $O(V + E)$; the bounded `detectCycle` wrapper is $O(V \cdot (V + E))$ and never recurses. Both visit nodes in sorted order. |
-| **Auto-Chain Ordering (INV-46/47)** | Tiered ordering for `adopt --auto-chain` and `roadmap --auto-chain`. See [Auto-Chain Ordering](#auto-chain-ordering-inv-46-47). |
+| **Auto-Chain Ordering (INV-46 and INV-47)** | Tiered ordering for `adopt --auto-chain` and `roadmap --auto-chain`. See [Auto-Chain Ordering](#auto-chain-ordering-inv-46-and-inv-47). |
 | **Fail-Closed Wikilinks (INV-48)** | Wikilink roadmap resolution strips anchors, resolves exact paths then unique basenames, and errors (exit 3, zero writes) on ambiguous, unresolvable, or duplicated targets. |
 
 - Dependency Graph Engine: [src/engine/dependency.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/dependency.ts)

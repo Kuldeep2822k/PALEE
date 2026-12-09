@@ -3,6 +3,15 @@ description: "The pure use-case layer shared by the CLI commands: what it owns, 
 ---
 
 # Application Layer
+::: details Relevant Source Files
+
+- [src/application/due-topics.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/application/due-topics.ts)
+- [src/application/get-next-topics.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/application/get-next-topics.ts)
+- [src/application/mastery-summary.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/application/mastery-summary.ts)
+- [src/application/record-review.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/application/record-review.ts)
+- [src/application/record-assessment.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/application/record-assessment.ts)
+
+:::
 
 `src/application/` holds the use cases that sit between a CLI handler and the
 engine. It is deliberately small: five modules, no filesystem access, no
@@ -31,10 +40,12 @@ of the handlers is what makes those commands agree.
 | `record-review.ts` | What frontmatter changes does a review produce? | `review` |
 | `record-assessment.ts` | What frontmatter changes does an assessment produce? | `assess` |
 
-Each module is pure with respect to the vault: given the same inputs it returns
-the same result, and it never writes. The caller passes the loaded note and the
-command's options; the handler performs the `atomicWrite` with the fingerprint
-the storage layer read.
+Each module is pure with respect to the vault: it never writes, and given the
+same inputs — including the same clock and timezone — it returns the same result.
+The record builders format dates with the local timezone, so for one instant
+`record-review`'s `last_reviewed_at` can differ across environments. The caller
+passes the loaded note and the command's options; the handler performs the
+`atomicWrite` with the fingerprint the storage layer read.
 
 ## Call flow
 

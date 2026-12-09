@@ -66,7 +66,7 @@ AI capabilities require a configured provider. Credentials and endpoints are sto
 - Unix/macOS: `~/.config/palee/ai_provider.json`
 - Windows: `%LOCALAPPDATA%\palee\ai_provider.json`
 
-The configuration includes `base_url`, `api_key`, and `model`[planning/ai_module_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/ai_module_design.md?plain=1)
+The configuration includes `base_url`, `api_key`, and `model` [planning/ai_module_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/ai_module_design.md?plain=1)
 
 ### Session Memory (`hot.md`)
 
@@ -93,7 +93,7 @@ The `palee test <topic>` command (Phase 2) implements the Feynman technique:
 
 ## Guided Roadmap Generation
 
-While Phase 1 supports deterministic YAML/Markdown roadmap imports, Phase 2 introduces a guided interview mode via `palee roadmap`[planning/roadmap_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/roadmap_design.md?plain=1)
+While Phase 1 supports deterministic YAML/Markdown roadmap imports, Phase 2 introduces a guided interview mode via `palee roadmap` [planning/roadmap_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/roadmap_design.md?plain=1)
 
 ### The Interview Flow
 

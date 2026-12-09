@@ -3,6 +3,15 @@ description: "The collector → managed-note classifier → rule runner → form
 ---
 
 # Validation Architecture
+::: details Relevant Source Files
+
+- [src/validation/collect-vault.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/validation/collect-vault.ts)
+- [src/validation/managed-note.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/validation/managed-note.ts)
+- [src/validation/run-rules.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/validation/run-rules.ts)
+- [src/validation/format.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/validation/format.ts)
+- [src/cli/validate.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/validate.ts)
+
+:::
 
 `palee validate` is a read-only report unless `--fix` is passed. The report is
 produced by four layers, not by the command handler; the 19-rule catalog is the
@@ -30,8 +39,8 @@ flowchart LR
   records per-note read/parse failures instead of throwing, and loads the
   session index and hot memory the rules need. A note that cannot be parsed is a
   warning (`parse-frontmatter` reports it in `warnings[]`), not a schema error.
-  `--fix` uses the same collector for the first snapshot and re-reads only what
-  it repaired.
+  `--fix` reuses the first snapshot and re-reads only the notes it wrote or
+  skipped, plus the derived views when the pass touched them.
 - **Managed-note classifier** (`src/validation/managed-note.ts`) separates notes
   PALEE owns from notes it merely observes. A plain Markdown file without the
   managed frontmatter is not a schema violation.
@@ -66,10 +75,11 @@ exit.
 
 Read and parse failures are data. A note that cannot be read appears in
 `warnings[]` under the `read-failure` rule with its path, and the run continues;
-one unreadable note does not hide the other 99. A malformed managed note can
-still produce an `errors[]` entry under `parse-frontmatter`. The same contract
-applies to the session index and hot memory, which are derived views: their
-absence is reported, never repaired by a read-only run.
+one unreadable note does not hide the other 99. A malformed managed note is a
+`parse-frontmatter` warning as well, so it gates the exit code only under
+`--strict`. The session index and hot memory are derived views: a missing one is
+accepted as a legal state with no finding, a corrupt one is a warning, and a
+read-only run never rebuilds either.
 
 ## Related material
 

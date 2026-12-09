@@ -37,9 +37,9 @@ The `PaleeConfig` interface defines the core settings required for PALEE to oper
 
 The location of `config.json` is determined by the `getConfigPath` function [src/cli/config-path.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config-path.ts) which follows platform-specific conventions:
 
-1. Environment Override: If the `PALEE_CONFIG_DIR` environment variable is set, the config is stored in `${PALEE_CONFIG_DIR}/config.json`[src/cli/config-path.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config-path.ts) This is primarily used for test isolation [test/cli-commands.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/cli-commands.test.ts)
-2. Windows: `%LOCALAPPDATA%\palee\config.json`[src/cli/config-path.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config-path.ts)
-3. POSIX (Linux/macOS): `~/.config/palee/config.json`[src/cli/config-path.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config-path.ts)
+1. Environment Override: If the `PALEE_CONFIG_DIR` environment variable is set, the config is stored in `${PALEE_CONFIG_DIR}/config.json` [src/cli/config-path.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config-path.ts) This is primarily used for test isolation [test/cli-commands.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/cli-commands.test.ts)
+2. Windows: `%LOCALAPPDATA%\palee\config.json` [src/cli/config-path.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config-path.ts)
+3. POSIX (Linux/macOS): `~/.config/palee/config.json` [src/cli/config-path.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config-path.ts)
 
 ### Configuration Flow
 
@@ -56,11 +56,11 @@ The `loadConfig` function reads the JSON file and returns a `PaleeConfig` object
 
 ## Difficulty Normalization
 
-The `Difficulty` type is a union of `'beginner'`, `'intermediate'`, and `'advanced'`[src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts) Because users may provide difficulty levels as numbers (1-5) or varied strings, the system employs a `normalizeDifficulty` function [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
+The `Difficulty` type is a union of `'beginner'`, `'intermediate'`, and `'advanced'` [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts) Because users may provide difficulty levels as numbers (1-5) or varied strings, the system employs a `normalizeDifficulty` function [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 
 ### Mapping Logic
 
-- Numbers: 1 maps to `beginner`; 2-3 maps to `intermediate`; 4-5 maps to `advanced`[src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
+- Numbers: 1 maps to `beginner`; 2-3 maps to `intermediate`; 4-5 maps to `advanced` [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 - Strings: Case-insensitive matching for canonical names. Stringified numbers are parsed and mapped using the number logic [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 - Fallback: Defaults to `intermediate` for null, undefined, or invalid inputs [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 
@@ -88,7 +88,7 @@ Each CLI command has a corresponding TypeScript interface that defines its accep
 
 ### Implementation Detail: Adopt Command
 
-The `adoptCommand` utilizes `AdoptOptions` to initialize a note's frontmatter. It validates that the difficulty provided matches valid inputs (beginner, intermediate, advanced, or 1-5) before calling `normalizeDifficulty`[src/cli/adopt.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/adopt.ts)
+The `adoptCommand` utilizes `AdoptOptions` to initialize a note's frontmatter. It validates that the difficulty provided matches valid inputs (beginner, intermediate, advanced, or 1-5) before calling `normalizeDifficulty` [src/cli/adopt.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/adopt.ts)
 
 
 - [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)

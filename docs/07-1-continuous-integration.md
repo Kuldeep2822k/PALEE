@@ -46,14 +46,14 @@ The matrix is **one list for every event** — a pull request, a push to `main`,
 | Windows | 22.x, 24.x | Always |
 | macOS | 22.x, 24.x | Always |
 
-- Coverage: Tests are executed via `npm run test:coverage`[.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
-- PR Coverage Guard: On every pull-request leg of the matrix, the `diff-cover` tool ensures that new or changed code maintains at least 50% coverage relative to `origin/main`[.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
+- Coverage: Tests are executed via `npm run test:coverage` [.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
+- PR Coverage Guard: On every pull-request leg of the matrix, the `diff-cover` tool ensures that new or changed code maintains at least 50% coverage relative to `origin/main` [.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
 
 ### 3. Global Smoke Test
 
 The `smoke-install` job verifies the integrity of the NPM package by simulating a global installation on ubuntu, windows and macOS alike, on a pull request rather than only after the merge [.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
 
-1. Pack: Creates a `.tgz` tarball using `npm pack`[.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
+1. Pack: Creates a `.tgz` tarball using `npm pack` [.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
 2. Verify: Runs `scripts/verify-tarball.js` to assert the contents of the package [.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
 3. Install: Installs the CLI globally from the local tarball [.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
 4. Version Match: Compares `palee --version` output against the `package.json` version [.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
@@ -150,11 +150,11 @@ The repository uses automated labeling to categorize changes and enforce contrib
 
 - PR Sanitizer: Validates that PR titles follow the Conventional Commits specification (e.g., `feat:`, `fix:`, `chore:`) [.github/workflows/pr-sanitizer.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/pr-sanitizer.yml)
 - PR Labeler: Automatically assigns labels based on the file paths modified (e.g., `core` for `src/**/*`, `tests` for `test/**/*`) [.github/workflows/pr-labeling.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/pr-labeling.yml) [.github/labeler.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/labeler.yml)
-- Label Sync: The `sync-labels.yml` workflow ensures the repository's label set matches the definitions in `.github/labels.yml`[.github/workflows/sync-labels.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/sync-labels.yml)
+- Label Sync: The `sync-labels.yml` workflow ensures the repository's label set matches the definitions in `.github/labels.yml` [.github/workflows/sync-labels.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/sync-labels.yml)
 
 ### Renovate Configuration
 
-Renovate performs the automated dependency updates via the free Mend-hosted Renovate App: a weekly Monday run in the `Asia/Kolkata` timezone covers both `npm` dependencies and `github-actions`[renovate.json](https://github.com/Kuldeep2822k/cli/blob/main/renovate.json) It replaces Dependabot and preserves its tuning in Renovate primitives:
+Renovate performs the automated dependency updates via the free Mend-hosted Renovate App: a weekly Monday run in the `Asia/Kolkata` timezone covers both `npm` dependencies and `github-actions` [renovate.json](https://github.com/Kuldeep2822k/cli/blob/main/renovate.json) It replaces Dependabot and preserves its tuning in Renovate primitives:
 
 - Release Age Gates: `minimumReleaseAge` holds updates for 5 days after a release reaches npm (30 days for majors), the equivalent of the previous Dependabot `cooldown` — a release has to prove itself before an update PR is even opened.
 - Grouping: production and development `minor`/`patch` updates each land as a single grouped PR to minimize noise; GitHub Actions updates form their own group with the `ci` and `actions` labels.
@@ -202,12 +202,12 @@ Renovate scans the `github-actions` ecosystem on the same weekly Monday run (`ma
 
 A critical security invariant in PALEE is the exclusion of native binaries from the production dependency tree to ensure cross-platform portability and reduce attack surface. The `security.yml` workflow enforces this via a custom script [.github/workflows/security.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/security.yml)
 
-- Banned Toolchains: Detects packages like `node-gyp`, `napi-rs`, or `prebuild-install`[.github/workflows/security.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/security.yml)
+- Banned Toolchains: Detects packages like `node-gyp`, `napi-rs`, or `prebuild-install` [.github/workflows/security.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/security.yml)
 - Banned Extensions: Scans `node_modules` for `.node`, `.so`, `.dylib`, `.dll`, and `.exe` files [.github/workflows/security.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/security.yml)
 
 ### Vulnerability Auditing
 
-- Production Audit: Triggered on every PR to check for high-severity vulnerabilities in production dependencies using `npm audit --omit=dev`[.github/workflows/security.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/security.yml)
+- Production Audit: Triggered on every PR to check for high-severity vulnerabilities in production dependencies using `npm audit --omit=dev` [.github/workflows/security.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/security.yml)
 - Full Audit: A weekly scheduled scan covering both production and development dependencies [.github/workflows/security.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/security.yml)
 
 
@@ -223,7 +223,7 @@ The project uses `typescript-eslint` for static analysis. The configuration in `
 
 ### Coverage Configuration
 
-Code coverage is managed by `c8` with thresholds defined in `.c8rc.json`[.c8rc.json](https://github.com/Kuldeep2822k/cli/blob/main/.c8rc.json)
+Code coverage is managed by `c8` with thresholds defined in `.c8rc.json` [.c8rc.json](https://github.com/Kuldeep2822k/cli/blob/main/.c8rc.json)
 
 - Inclusions: Targets all `.ts` files within the `src` directory [.c8rc.json](https://github.com/Kuldeep2822k/cli/blob/main/.c8rc.json)
 - Thresholds: Enforces a minimum of 96% line/statement coverage, 93% function coverage, and 88% branch coverage [.c8rc.json](https://github.com/Kuldeep2822k/cli/blob/main/.c8rc.json)

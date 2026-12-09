@@ -30,7 +30,7 @@ This page defines the codebase-specific terms, abbreviations, and domain concept
 
 The learning methodology used to optimize long-term retention. PALEE implements the SM-2 (SuperMemo-2) algorithm to calculate the optimal interval for reviewing topics.
 
-- Ease Factor (EF): A multiplier (default `2.5`) that determines how quickly the interval between reviews grows. It is updated based on the quality of the user's performance [src/engine/sm2.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/sm2.ts) The minimum allowed value is `1.3`[src/engine/sm2.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/sm2.ts)
+- Ease Factor (EF): A multiplier (default `2.5`) that determines how quickly the interval between reviews grows. It is updated based on the quality of the user's performance [src/engine/sm2.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/sm2.ts) The minimum allowed value is `1.3` [src/engine/sm2.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/sm2.ts)
 - Interval: The number of days until the next review. Initial intervals are `1` and `6` days for the first two successful repetitions [src/engine/sm2.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/sm2.ts)
 - Quality (0–5): A rating provided by the user or AI to assess performance. Ratings `< 3` are considered lapses and reset the repetition count [src/engine/sm2.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/sm2.ts)
 
@@ -38,7 +38,7 @@ The learning methodology used to optimize long-term retention. PALEE implements 
 
 The fundamental unit of learning in PALEE. A topic is a Markdown file within the user's Obsidian vault that has been "adopted" by injecting specific YAML frontmatter [src/cli/adopt.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/adopt.ts)
 
-- Mastery: A numerical value (0.0 to 1.0) representing the learner's proficiency. A topic is considered "mastered" at a threshold of `0.7`[src/engine/mastery.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/mastery.ts)
+- Mastery: A numerical value (0.0 to 1.0) representing the learner's proficiency. A topic is considered "mastered" at a threshold of `0.7` [src/engine/mastery.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/mastery.ts)
 - Difficulty: A categorical classification (`beginner`, `intermediate`, `advanced`). The system provides a normalization utility to convert various inputs (numeric or string) into these canonical types [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 
 ### Dependency Graph

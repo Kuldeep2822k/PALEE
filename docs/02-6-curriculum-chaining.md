@@ -3,6 +3,15 @@ description: "How batch adoption turns a repository's numbered tree and its own 
 ---
 
 # Curriculum Chaining
+::: details Relevant Source Files
+
+- [src/engine/tier0-hygiene.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/tier0-hygiene.ts)
+- [src/engine/toc-chain.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/toc-chain.ts)
+- [src/engine/auto-chain.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/auto-chain.ts)
+- [src/cli/adopt-scan.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/adopt-scan.ts)
+- [src/cli/adopt-plan.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/adopt-plan.ts)
+
+:::
 
 Batch adoption has two jobs before it writes a note: decide which files are
 lessons at all, and—when `--auto-chain` is requested—decide what gates what.
@@ -72,11 +81,10 @@ in code (`assertBackwardEdges`, `assertAcyclicPlan`).
 ## Topic IDs
 
 A batch may discover a note whose `palee_id` is missing, invalid, or
-non-string. In batch adoption, a truthy `palee_id` that fails
-`isValidPaleeId` (for example `palee_id: 12345`) is recorded as an invalid-ID
-skip and the note is neither adopted nor chained; it does not become a leaf.
-Under `--auto-chain`, a note that already carries such an id is demoted to a
-leaf so it stays attached but cannot gate everything after it. Topic-id
+non-string. In batch adoption, a present `palee_id` that fails
+`isValidPaleeId` (for example `palee_id: 12345`, `0`, or `""`) is recorded as an
+invalid-ID skip: the plan never sees the note, so it is neither adopted nor
+chained — not even as a leaf — until its ID is repaired. Topic-id
 lifecycle, aliases, and the migration surface are covered in
 [Topic Management Commands](./02-1-topic-management-commands.md) and
 [ADR-0015](/adr/0015-identity-preservation.md).

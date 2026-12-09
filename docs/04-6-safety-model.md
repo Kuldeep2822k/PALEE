@@ -3,6 +3,17 @@ description: "The trust boundaries and failure limits around vault content, writ
 ---
 
 # Safety Model
+::: details Relevant Source Files
+
+- [src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/atomic-write.ts)
+- [src/storage/lock.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/lock.ts)
+- [src/storage/containment.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/containment.ts)
+- [src/storage/source-cap.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/source-cap.ts)
+- [src/storage/hot-index.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/hot-index.ts)
+- [src/ai/provider.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/ai/provider.ts)
+- [src/cli/update-check.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/update-check.ts)
+
+:::
 
 PALEE treats the vault as both the user's data and untrusted input. The
 controls below are deliberately plain: containment before write, a content
@@ -51,8 +62,10 @@ by a grace window rather than an unsafe immediate reclaim. See
 
 ### Bounded input and derived state
 
-- A note source is capped at **512 KiB** (`MAX_NOTE_SOURCE_BYTES`); an
-  oversized note is reported, not loaded into memory and not rewritten.
+- A note source is capped at **512 KiB** (`MAX_NOTE_SOURCE_BYTES`). The scan and
+  validation paths report an oversized note; `loadTopics` skips it silently, so a
+  command that resolves a topic by id can answer "No topic found" instead of
+  naming the cap. It is never read whole and never rewritten.
 - `hot.md` is bounded to **250 words** (`MAX_HOT_WORDS`); it is a derived view,
   rebuilt from canonical sessions, never a second source of truth.
 - `index.md` is derived and rebuildable; deleting it is a legal state.
