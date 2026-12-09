@@ -3,8 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execSync } from 'node:child_process';
-import { PALEE_CMD } from './palee-cli';
+import { runCLI } from './harness';
 import { parseFrontmatter } from '../src/storage/frontmatter';
 
 /**
@@ -26,21 +25,6 @@ describe('CLI Adopt declared-prerequisite edges (PAL-205 WS6)', () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  function runCLI(args: string[], configDir: string): { status: number; stdout: string; stderr: string } {
-    try {
-      const stdout = execSync(`${PALEE_CMD} ${args.join(' ')}`, {
-        cwd: path.resolve(__dirname, '..'),
-        env: { ...process.env, PALEE_CONFIG_DIR: configDir },
-        encoding: 'utf8',
-        stdio: 'pipe',
-      });
-      return { status: 0, stdout, stderr: '' };
-    } catch (e: unknown) {
-      const err = e as { status?: number; stdout?: string; stderr?: string };
-      return { status: err.status ?? 1, stdout: err.stdout || '', stderr: err.stderr || '' };
-    }
-  }
-
   function freshVault(files: Record<string, string>): { vaultDir: string; configDir: string } {
     const vaultDir = fs.mkdtempSync(path.join(tempDir, 'vault-'));
     for (const [rel, content] of Object.entries(files)) {
@@ -49,7 +33,7 @@ describe('CLI Adopt declared-prerequisite edges (PAL-205 WS6)', () => {
       fs.writeFileSync(abs, content);
     }
     const configDir = fs.mkdtempSync(path.join(tempDir, 'cfg-'));
-    const setResult = runCLI(['config', 'set-vault', `"${vaultDir}"`], configDir);
+    const setResult = runCLI(['config', 'set-vault', vaultDir], configDir);
     assert.strictEqual(setResult.status, 0, `set-vault failed: ${setResult.stderr}`);
     return { vaultDir, configDir };
   }

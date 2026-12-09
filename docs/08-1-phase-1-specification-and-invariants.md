@@ -29,7 +29,6 @@ PALEE is designed with a strict separation of concerns, ensuring that the engine
 | Tool Interface | Validated mutation contract for state changes. | `src/types.ts` |
 | CLI Layer | Deterministic commands (e.g., `next`, `plan`, `review`). | `src/cli/`, `bin/palee.ts` |
 
-Sources: [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)
 
 ### 1.2 Data Flow: Command Execution
 
@@ -59,7 +58,6 @@ flowchart LR
     AW --> User
 ```
 
-Sources: [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)[planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)[planning/invariants.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)
 
 ---
 
@@ -76,11 +74,10 @@ Invariants are non-negotiable rules that the codebase must satisfy to ensure dat
 
 ### 2.2 SM-2 and Mastery Invariants
 
-- SM-2 Bounds: The `ease_factor` must never drop below `1.30`[planning/invariants.md — INV-14](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)
+- SM-2 Bounds: The `ease_factor` must never drop below `1.30` [planning/invariants.md — INV-14](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)
 - Interval Logic: A `quality < 3` result resets repetition to 0 and interval to 1 [planning/invariants.md — INV-16](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)
-- Mastery Calculation: `topic_mastery` is calculated as `round((conceptual + practical + debug + (feynman * 2)) / 5, 4)`[planning/invariants.md — INV-21](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)
+- Mastery Calculation: `topic_mastery` is calculated as `round((conceptual + practical + debug + (feynman * 2)) / 5, 4)` [planning/invariants.md — INV-21](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)
 
-Sources: [planning/invariants.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)[planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)
 
 ---
 
@@ -90,7 +87,7 @@ Phase 1 implements a set of deterministic commands designed for both human use a
 
 | Command | Purpose | Output/Contract |
 | --- | --- | --- |
-| `adopt` | Injects `palee_id` and schema into a note. | Adds `palee_schema: 1`[planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1) |
+| `adopt` | Injects `palee_id` and schema into a note. | Adds `palee_schema: 1` [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1) |
 | `next` | Suggests the next topic based on due date and dependencies. | Supports `--json` for automation [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1) |
 | `plan` | Generates an ordered study session. | Respects `depends_on` graph [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1) |
 | `validate` | Checks for cycles and missing dependencies. | Reports exact cycle paths [planning/invariants.md — INV-25](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1) |
@@ -121,7 +118,6 @@ flowchart TD
     DepGraph --> GraphEngine
 ```
 
-Sources: [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)[src/engine/sm2.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/sm2.ts)[src/engine/dependency.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/dependency.ts)[src/storage/vault-walker.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/vault-walker.ts)
 
 ---
 
@@ -142,4 +138,3 @@ All Phase 1 gates have been verified as of August 2026.
 - AI Integration: `test` and `tutor` are not shipped; they exist only as Phase 2 design. See [Future AI Module & Phase 2 Design](./08-2-future-ai-module-and-phase-2-design.md) and [planning/PHASE_2_GAPS.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/PHASE_2_GAPS.md?plain=1).
 - Broader Auto-Fix: `validate --fix` ships three conservative repairs - rebuilding `.palee/hot.md` and `.palee/index.md`, recomputing `topic_mastery` when all four pillars are present, and resetting invalid SM-2 fields to adopt defaults via OCC-safe atomic writes. A general transactional fix engine for every `fixable` finding remains future work; see [ADR-0035](https://github.com/Kuldeep2822k/cli/blob/main/docs/adr/0035-validate-fix-partial-pillar-eligibility.md) and [ADR-0008](https://github.com/Kuldeep2822k/cli/blob/main/docs/adr/0008-validation-framework-decisions.md).
 
-Sources: [planning/invariants.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)[planning/PHASE_2_GAPS.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/PHASE_2_GAPS.md?plain=1)

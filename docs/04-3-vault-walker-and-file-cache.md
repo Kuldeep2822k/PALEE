@@ -63,7 +63,6 @@ flowchart TD
     TYPE -- "Markdown (.md)" --> COLLECT["Add to results"]
 ```
 
-Sources: [src/storage/vault-walker.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/vault-walker.ts)[test/storage-walker.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/storage-walker.test.ts)
 
 ---
 
@@ -88,7 +87,7 @@ When `FileCache.get(filePath)` is called, the following validation sequence occu
 
 1. **Existence & Size Verification**: If the file is not in the cache or `fs.statSync(filePath).size` differs from `entry.size`, the entry is immediately evicted (`this.cache.delete(filePath)`) and `null` is returned [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts).
 2. **Horizon Check**: Evaluates whether `(Date.now() - mtime) < UNSETTLED_HORIZON` [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts).
-3. **Fingerprint Verification**: Uses `computeFingerprint` from `src/storage/frontmatter.ts` for mandatory verification inside the horizon and as a fallback on `mtime` shifts outside the horizon [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts)[src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts).
+3. **Fingerprint Verification**: Uses `computeFingerprint` from `src/storage/frontmatter.ts` for mandatory verification inside the horizon and as a fallback on `mtime` shifts outside the horizon [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts) [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts).
 
 ### Cache Validation Flowchart
 
@@ -123,7 +122,6 @@ flowchart TD
     UpdateMtime2 --> CacheHit
 ```
 
-Sources: [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts)[test/storage-cache.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/storage-cache.test.ts)
 
 ### Key Methods
 
@@ -134,7 +132,6 @@ Sources: [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/sr
 | `invalidate(filePath)` | Manually evicts a specific file entry from the cache | [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts) |
 | `clear()` | Flushes all entries from the in-memory cache | [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts) |
 
-Sources: [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts)
 
 ---
 
@@ -184,7 +181,6 @@ flowchart TD
     Scan -.-> Validate["palee validate reports<br/>a read-failure warning"]
 ```
 
-Sources: [src/storage/loader.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/loader.ts)[src/storage/source-cap.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/source-cap.ts)[test/storage-loader.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/storage-loader.test.ts)
 
 ### A swallowed heading before a `key: value`-shaped line is not reported as unclosed frontmatter
 
@@ -207,4 +203,3 @@ The point of the table is that the **heading line itself** (`## …`) is byte-fo
 unreported shape still parses, so the note keeps its metadata and only the *warning* is lost. Widening the rule
 to catch it would re-introduce the false positives the position test exists to eliminate.
 
-Sources: [src/storage/scanner.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/scanner.ts)[test/storage-scanner.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/storage-scanner.test.ts)

@@ -7,7 +7,7 @@ import { loadConfig } from './config';
 import { emitError, isJsonOutput, validateVaultPath } from './onboarding';
 import { ExitCode, exitCodeFor } from './exit-codes';
 import { ValidateOptions } from '../types';
-import { collectVault } from '../validation/collect-vault';
+import { collectVault, recollectAfterRepairs } from '../validation/collect-vault';
 import { runRules } from '../validation/run-rules';
 import { formatHuman, formatJson } from '../validation/format';
 import { VALIDATION_RULES } from '../validation';
@@ -17,6 +17,7 @@ import { sanitizeForDisplay } from './display-safety';
 import type { ValidationContext, ValidationIssue, ValidationRule } from '../validation/types';
 import {
   updateFrontmatter,
+  parseFrontmatter,
   computeFingerprint,
   atomicWrite,
   isConflictError,
@@ -187,6 +188,33 @@ function formatRepair(entry: RepairEntry): string {
 }
 
 /**
+ * Records a repaired note in both places the rest of the pass reads it.
+ *
+ * @param topic - Topic whose note was just rewritten
+ * @param updatedContent - The bytes that were written
+ * @param written - Pass-wide map of absolute path → written bytes
+ *
+ * @remarks
+ * Two consumers need the post-write state and neither may re-read it: a later
+ * repair step over the same `context.topics` snapshot (a review-field reset that
+ * must see the mastery value just written), and the report re-validation, which
+ * re-reads only the paths in `written` instead of the whole vault (WS7-003).
+ * The frontmatter is re-parsed from the written bytes rather than patched field
+ * by field, so what a downstream rule sees is exactly what `parseFrontmatter`
+ * would produce from the file.
+ */
+function recordRepairedTopic(
+  topic: LoadedTopic,
+  updatedContent: string,
+  written: Map<string, string>
+): void {
+  topic.content = updatedContent;
+  const { frontmatter } = parseFrontmatter(updatedContent);
+  if (frontmatter) topic.frontmatter = frontmatter;
+  written.set(topic.filePath, updatedContent);
+}
+
+/**
  * Repairs `valid-review-fields` corruption in collected topics by resetting
  * each invalid field to its adopt default.
  *
@@ -199,12 +227,16 @@ function formatRepair(entry: RepairEntry): string {
  * @param vaultPath - Resolved vault root
  * @param topics - Collected topics (raw frontmatter available)
  * @param issues - Validation issues from the same collection pass
+ * @param written - Pass-wide map of absolute path → bytes this pass wrote
+ * @param skipped - Pass-wide set of notes a concurrent writer changed under the pass
  * @returns Per-field repair entries and OCC conflict messages
  */
 async function applyReviewFieldRepairs(
   vaultPath: string,
   topics: LoadedTopic[],
-  issues: ValidationIssue[]
+  issues: ValidationIssue[],
+  written: Map<string, string>,
+  skipped: Set<string>
 ): Promise<{ repairs: RepairEntry[]; conflicts: string[] }> {
   const corruptTopicIds = new Set(
     issues
@@ -230,9 +262,15 @@ async function applyReviewFieldRepairs(
           to,
         });
       }
+      // After the report rows: `from` must read the pre-repair frontmatter, and
+      // recording the write replaces it.
+      recordRepairedTopic(topic, updatedContent, written);
     } catch (e: unknown) {
       if (isConflictError(e)) {
         // Machine output keeps the stored bytes; the human printer sanitises.
+        // The note is re-read for the report: OCC fired because disk and snapshot
+        // disagree, so the snapshot's findings for it are already stale.
+        skipped.add(topic.filePath);
         conflicts.push(`${topic.path}: ${(e as Error).message}`);
         continue;
       }
@@ -263,12 +301,16 @@ async function applyReviewFieldRepairs(
  * @param vaultPath - Resolved vault root
  * @param topics - Collected topics (raw frontmatter and content available)
  * @param issues - Validation issues from the same collection pass
+ * @param written - Pass-wide map of absolute path → bytes this pass wrote
+ * @param skipped - Pass-wide set of notes a concurrent writer changed under the pass
  * @returns Per-field repair entries and OCC conflict messages
  */
 async function applyMasteryRepairs(
   vaultPath: string,
   topics: LoadedTopic[],
-  issues: ValidationIssue[]
+  issues: ValidationIssue[],
+  written: Map<string, string>,
+  skipped: Set<string>
 ): Promise<{ repairs: RepairEntry[]; conflicts: string[] }> {
   const driftedTopicIds = new Set(
     issues
@@ -301,7 +343,7 @@ async function applyMasteryRepairs(
       // see the bytes we just wrote: otherwise it rebuilds from the pre-mastery
       // content and its OCC fingerprint no longer matches disk, so the note is
       // left half-fixed with a spurious conflict in a single --fix run (#323).
-      topic.content = updatedContent;
+      recordRepairedTopic(topic, updatedContent, written);
       repairs.push({
         topic_id: topic.palee_id,
         file: topic.path,
@@ -312,6 +354,9 @@ async function applyMasteryRepairs(
     } catch (e: unknown) {
       if (isConflictError(e)) {
         // Machine output keeps the stored bytes; the human printer sanitises.
+        // The note is re-read for the report: OCC fired because disk and snapshot
+        // disagree, so the snapshot's findings for it are already stale.
+        skipped.add(topic.filePath);
         conflicts.push(`${topic.path}: ${(e as Error).message}`);
         continue;
       }
@@ -342,13 +387,19 @@ async function applyMasteryRepairs(
  * @param vaultPath - Resolved vault root
  * @param context - Collection snapshot the findings were derived from
  * @param ruleIds - Memory rule ids whose findings motivated the rebuild
- * @returns Rebuild entries and conflict messages
+ * @returns Rebuild entries, conflict messages, and whether the rebuild ran
+ * @remarks
+ * `attempted` is true whenever `rebuildHotAndIndex` was called, including when it
+ * then threw a conflict. The rebuild writes `hot.md` before `index.md`, so a
+ * conflict on the second file leaves the first already rewritten: neither derived
+ * view can be read from the collection snapshot afterwards, whether or not the
+ * rebuild reported success.
  */
 async function applyDerivedViewRebuild(
   vaultPath: string,
   context: ValidationContext,
   ruleIds: string[]
-): Promise<{ repairs: RepairEntry[]; conflicts: string[] }> {
+): Promise<{ repairs: RepairEntry[]; conflicts: string[]; attempted: boolean }> {
   const label = DERIVED_VIEW_LABELS.join(' + ');
 
   if (context.readIncomplete) {
@@ -357,6 +408,7 @@ async function applyDerivedViewRebuild(
       conflicts: [
         `${label}: rebuild skipped — the vault snapshot is incomplete (a note could not be read), so the canonical sessions are not a safe basis for a rebuild`
       ],
+      attempted: false,
     };
   }
 
@@ -364,7 +416,9 @@ async function applyDerivedViewRebuild(
     await rebuildHotAndIndex(vaultPath);
   } catch (e: unknown) {
     if (isConflictError(e)) {
-      return { repairs: [], conflicts: [`${label}: ${(e as Error).message}`] };
+      // `hot.md` may already carry this rebuild's bytes even though `index.md`
+      // was refused, so the pass still touched the derived state.
+      return { repairs: [], conflicts: [`${label}: ${(e as Error).message}`], attempted: true };
     }
     throw e;
   }
@@ -374,7 +428,30 @@ async function applyDerivedViewRebuild(
     repair: 'rebuild_from_canonical_sessions' as const,
     rules: ruleIds,
   }));
-  return { repairs, conflicts: [] };
+  return { repairs, conflicts: [], attempted: true };
+}
+
+/**
+ * The outcome of one `--fix` repair pass.
+ *
+ * @remarks
+ * `written`, `skipped` and `derivedViewsAttempted` are what the report
+ * re-validation needs (WS7-003): the first snapshot stays authoritative for every
+ * note the pass did not touch, so the report re-reads only what changed. They are
+ * separate from `repairs` because a repair entry is a report row, while these
+ * describe the filesystem state change the rows caused — a conflict writes a row
+ * nowhere yet still leaves the snapshot stale, which is exactly why `skipped`
+ * exists.
+ */
+interface RepairPassResult {
+  repairs: RepairEntry[];
+  conflicts: string[];
+  /** Absolute path → bytes for every note the pass wrote */
+  written: Map<string, string>;
+  /** Absolute paths the pass could not write: a concurrent writer changed them */
+  skipped: Set<string>;
+  /** Whether the pass ran `rebuildHotAndIndex` (see `applyDerivedViewRebuild`) */
+  derivedViewsAttempted: boolean;
 }
 
 /**
@@ -384,7 +461,8 @@ async function applyDerivedViewRebuild(
  * @param context - Collected vault state the findings came from
  * @param issues - Findings from `runRules(context, rules)`
  * @param rules - Rule catalog whose `fixable` metadata authorizes each repair
- * @returns Every repair entry and conflict message from the pass
+ * @returns Every repair entry and conflict message from the pass, plus what the
+ * pass wrote or could not write
  * @remarks
  * Steps run in a fixed order — rebuild, recompute, then field resets — and the
  * derived-view rebuild runs at most once per pass even though two rules
@@ -398,10 +476,13 @@ async function applyFixes(
   context: ValidationContext,
   issues: ValidationIssue[],
   rules: ValidationRule[]
-): Promise<{ repairs: RepairEntry[]; conflicts: string[] }> {
+): Promise<RepairPassResult> {
   const { steps, unservable } = planRepairs(rules, issues);
   const repairs: RepairEntry[] = [];
   const conflicts: string[] = [];
+  const written = new Map<string, string>();
+  const skipped = new Set<string>();
+  let derivedViewsAttempted = false;
 
   for (const ruleId of unservable) {
     conflicts.push(
@@ -416,16 +497,18 @@ async function applyFixes(
 
   const memoryRuleIds = steps.get('rebuild_derived_views') ?? [];
   if (memoryRuleIds.length > 0) {
-    merge(await applyDerivedViewRebuild(vaultPath, context, memoryRuleIds));
+    const derived = await applyDerivedViewRebuild(vaultPath, context, memoryRuleIds);
+    derivedViewsAttempted = derived.attempted;
+    merge(derived);
   }
   if ((steps.get('recompute_topic_mastery') ?? []).length > 0) {
-    merge(await applyMasteryRepairs(vaultPath, context.topics, issues));
+    merge(await applyMasteryRepairs(vaultPath, context.topics, issues, written, skipped));
   }
   if ((steps.get('reset_review_fields') ?? []).length > 0) {
-    merge(await applyReviewFieldRepairs(vaultPath, context.topics, issues));
+    merge(await applyReviewFieldRepairs(vaultPath, context.topics, issues, written, skipped));
   }
 
-  return { repairs, conflicts };
+  return { repairs, conflicts, written, skipped, derivedViewsAttempted };
 }
 
 /**
@@ -444,8 +527,9 @@ async function applyFixes(
  * `--fix` dispatches over the rule catalog by each rule's own `fixable`
  * metadata (#323) and reports what it did in `repairs[]` /
  * `repair_conflicts[]`; it never changes `valid`, `error_count`, or the
- * warning counts — the pass re-collects from fresh disk state, so the payload
- * and exit code describe what actually remains after the repairs.
+ * warning counts — the report describes what actually remains after the repairs.
+ * It is rebuilt from the first snapshot plus the notes the pass actually wrote
+ * (WS7-003), not by re-reading the whole vault.
  *
  * @example
  * ```typescript
@@ -474,10 +558,25 @@ async function validateCommand(options: ValidateOptions = {}): Promise<void> {
       const repairResult = await applyFixes(vaultPath, context, issues, VALIDATION_RULES);
       repairs = repairResult.repairs;
       conflicts = repairResult.conflicts;
-      if (repairs.length > 0) {
-        // Re-validate from fresh disk state so the report and exit code
-        // reflect what actually remains after the repair pass.
-        reportContext = collectVault(vaultPath);
+      // The gate is the filesystem, not the repair rows: a rebuild that wrote
+      // `hot.md` and then conflicted on `index.md` repairs nothing in the report
+      // sense while still changing the vault, and a conflict on a topic note
+      // means another writer already changed that note — either way the snapshot
+      // no longer describes the disk. A repair row always implies one of these
+      // (a row is pushed only after its write landed), so this is the wider net.
+      const vaultChanged =
+        repairResult.written.size > 0 ||
+        repairResult.skipped.size > 0 ||
+        repairResult.derivedViewsAttempted;
+      if (vaultChanged) {
+        // Re-validate the post-repair state without re-reading the whole vault
+        // (WS7-003): only the notes whose bytes can have changed are re-read, and
+        // the memory subsystem only when the pass touched it. A full second
+        // `collectVault` read every note twice to observe one repaired file.
+        reportContext = recollectAfterRepairs(context, {
+          rereadFiles: [...repairResult.written.keys(), ...repairResult.skipped],
+          derivedViewsAttempted: repairResult.derivedViewsAttempted,
+        });
         issues = runRules(reportContext, VALIDATION_RULES);
       }
     }

@@ -11,6 +11,7 @@ import { validateCommand } from '../src/cli/validate';
 import { sessionCommand } from '../src/cli/session';
 import { reviewCommand } from '../src/cli/review';
 import configCommand, { saveConfig, loadConfig } from '../src/cli/config';
+import adoptEntry from '../src/cli/adopt';
 
 describe('CLI Machine-Readable --json Output (Invariant INV-30)', () => {
   let tmpDir: string;
@@ -865,6 +866,21 @@ depends_on: []
       saveConfig({});
       process.env.PALEE_JSON = '1';
       await reviewCommand('T-any', '4', {});
+      assert.strictEqual(process.exitCode, 2);
+      assert.strictEqual(loggedOutputs.length, 0, 'no document rides on stdout');
+      const raw = loggedErrors[loggedErrors.length - 1];
+      assert.ok(raw, 'the refusal must be reported on stderr');
+      assert.match(raw, /^Error: Vault path not configured/);
+      assert.throws(() => JSON.parse(raw), 'a command with no JSON mode must not answer JSON');
+    });
+    test('adopt --undo keeps its vault refusal in plain text instead of splitting formats', async () => {
+      // `adopt --undo` dispatches to its own handler before the adoption path
+      // resolves the vault, so its own `validateVaultPath` call is the one that
+      // answers an unconfigured vault. Without the explicit `json: false`, that
+      // one refusal arrives as `{error}` on stderr under PALEE_JSON.
+      saveConfig({});
+      process.env.PALEE_JSON = '1';
+      await adoptEntry(undefined, { undo: true });
       assert.strictEqual(process.exitCode, 2);
       assert.strictEqual(loggedOutputs.length, 0, 'no document rides on stdout');
       const raw = loggedErrors[loggedErrors.length - 1];
