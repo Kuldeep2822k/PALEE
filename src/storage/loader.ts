@@ -802,9 +802,10 @@ const TRANSIENT_RESOLUTION_ERRNOS: ReadonlySet<string> = new Set(['EPERM']);
  * falls back to the lexical path when `fs.realpathSync` reports `ENOENT`/`ENOTDIR`
  * for a component that is really there, and this function has no way to tell that
  * degradation from a genuinely missing leaf; a link planted behind such a
- * degradation is followed. The gap is in the containment layer, predates this
- * read, and is filed as a separate follow-up — ADR-0040 records it as a residual
- * rather than as something this docstring can promise away.
+ * degradation is followed. The gap is in the containment layer and predates this
+ * read; the follow-up that would close it is identified and pending, not yet filed —
+ * opening it with a named owner is an owner action tracked as PAL-678 R10. ADR-0040
+ * records it as a residual rather than as something this docstring can promise away.
  *
  * The destination check compares the note's relative path below the vault root
  * with its relative path after resolution: a vault root reached through a link

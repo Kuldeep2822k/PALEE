@@ -79,7 +79,9 @@ function parseFrontmatter(content: string): FrontmatterResult {
   // No wider promise is intended. Other callers of `parseFrontmatter` wrap it in a
   // catch-all and do swallow a missing runtime today — `src/storage/drafts.ts` is
   // one — so "a broken install fails the command" is true of the read path this
-  // file serves and not of the layer, which is a separately filed gap.
+  // file serves and not of the layer. That difference is an identified gap, still
+  // pending: no follow-up has been opened for it yet, and filing it (with an owner)
+  // is an owner action tracked as PAL-678 R10.
   const yaml = yamlRuntime();
   try {
     const doc = yaml.parseDocument(raw);
