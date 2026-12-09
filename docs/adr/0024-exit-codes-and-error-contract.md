@@ -9,6 +9,8 @@ description: "The exit codes are documented as a contract — 0 success, 1 parti
 
 Accepted
 
+Amended by [ADR-0040](./0040-single-note-selected-read-and-identity-guard.md): the classifier gains a row for a note path that cannot be resolved at all, which this table left unlisted — the reason both readings of that case looked defensible.
+
 ## Context
 
 The exit codes are documented as a contract — 0 success, 1 partial, 2 usage, 3 validation, 4 conflict, 5 unexpected — and the code broke the contract at every layer. Seven handlers hard-coded `ExitCode.Unexpected` in their top-level catch while five routed through `exitCodeFor` (#395 names the seven: `next`, `plan`, `dashboard`, `progress`, `validate`, `migrate`, `config`), so the same error class could exit differently depending on which command caught it. The JSON error branch printed its payload and then called `process.exit()`, which does not flush pending async writes to a redirected stdout — "green interactively, broken piped." `--json` mode was sniffed with `process.argv.includes('--json')`, which also fires when `--json` is merely a *value*. And the usage-error branch dumped the whole error object, stack and all, at users while using only `err.message` for the JSON payload.
@@ -25,6 +27,8 @@ A script parsing `palee <cmd> --json` could receive truncated, unparseable JSON 
 |---|---|---|
 | OCC / lock conflict | 4 | retryable — re-read and re-run |
 | containment refusal (`ECONTAINMENT`) | 3 | a vault integrity condition, not a crash and not a collision — the same class a roadmap path that escapes the vault already reports, and no retry makes an escaping path safe |
+| a selected note whose path cannot be resolved (`ELOOP`, `EACCES`, `ENAMETOOLONG`, or an errno not listed as transient) | 3 | resolution-window only, and permanent: a symlink cycle, a denied ancestry and a name the path layer cannot express answer identically on a second attempt, so "re-read and re-run" would tell a script to retry forever. Reached only when a path resolved in one pass fails to resolve in the next — no stable vault state produces it, because the walker and the stat gate decline those notes earlier and the command exits 2. See ADR-0040. |
+| a selected note unresolvable for a *moment* (`EPERM`) | 4 | another writer's rename can leave the path unreadable for an instant, which is exactly what retrying fixes. On Windows a genuine traversal denial also arrives as `EPERM`, so this class cannot be narrowed further by errno there — a named residual of ADR-0040, not a closed case. |
 | provider `config` kind (bad endpoint, unsupported provider) | 2 | configuration |
 | provider `schema` kind (reply broke the output contract) | 3 | validation |
 | provider 401/403 | 2 | a user-fixable credential problem, not a crash — `status` is carried precisely so it can be told apart from a 5xx or an unreachable endpoint |

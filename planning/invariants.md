@@ -16,6 +16,7 @@ Every invariant is addressed by its stable `INV-` ID (for example `INV-11`), nev
 - **INV-09** — Five transient Windows lock failures are retried; a persistent lock returns exit code `4`.
 - **INV-10** — The walker skips excluded directories and symlinks by default.
 - **INV-11** — A malformed note produces a validation warning and does not abort a vault scan.
+- **INV-50** — A command that resolved a note in one pass reads exactly that note's body back, and refuses instead of following: a path that resolves outside the vault is declined before it is opened, a path whose relative position below the canonical vault root changed is refused, and a path that cannot be resolved at all is classified by whether a retry can change the answer — momentary `EPERM` exits `4`, a permanent resolution failure exits `3`, and neither opens the file. A note that will not read back at all is reported as un-re-readable, never as a cause the boundary cannot distinguish. The read is single-note and unguarded on the scan paths by design. Recorded in ADR-0040; pinned in `test/storage-loader.test.ts` and the `review`/`assess` removed-note fixtures.
 
 ## SM-2
 

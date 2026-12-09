@@ -75,10 +75,10 @@ The `FileCache` class in `src/storage/cache.ts` provides a deterministic in-memo
 
 A central feature of the cache is the `UNSETTLED_HORIZON`, set to 2,000 ms (2 seconds) [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts). This constant addresses the "rapid-edit cycle" and filesystem timestamp granularity issues where files might be modified multiple times in quick succession.
 
-- **Inside Horizon (`< 2,000 ms` since `mtime`)**: The cache treats recent `mtime` values as volatile. It bypasses timestamp trust and forces a file re-read and SHA-256 hash recomputation (`computeFingerprint(content)`). If the digest matches `entry.fingerprint`, `entry.mtime` and `entry.lastVerified` are updated and cached data is returned; otherwise, the entry is evicted and `null` is returned.
+- **Inside Horizon (`< 2,000 ms` since `mtime`)**: The cache treats recent `mtime` values as volatile. It bypasses timestamp trust and forces a verification re-read and SHA-256 hash recomputation (`computeFingerprint(content)`). That re-read is **bounded**: `readBoundedBySize` opens the file, compares the descriptor's own size against `entry.size`, and declines before allocating if they differ — so a document that grew after it was cached is declined rather than pulled into memory whole by the check that is supposed to be cheap. The stat is taken once more after the read, because a matching hash proves only which bytes were hashed, not that the `mtime`/`size` beside them still describe them. If the bytes and the post-read stat both agree, `entry.mtime` and `entry.lastVerified` are updated and cached data is returned; otherwise the entry is evicted and `null` is returned.
 - **Outside Horizon (`>= 2,000 ms` since `mtime`)**:
   - **`mtime` Match**: If `stat.mtimeMs === entry.mtime`, the file is settled and unchanged. PALEE executes a fast $O(1)$ cache hit, updating `entry.lastVerified` and returning `entry.data` without reading file contents.
-  - **`mtime` Mismatch (SHA-256 Fallback)**: If `mtime` has changed outside the horizon (for example, when a file's timestamp is updated by a `touch` command, backup tool, or cloud sync without modifying note contents), `FileCache` initiates a SHA-256 fallback check. It re-reads the file and hashes its content:
+  - **`mtime` Mismatch (SHA-256 Fallback)**: If `mtime` has changed outside the horizon (for example, when a file's timestamp is updated by a `touch` command, backup tool, or cloud sync without modifying note contents), `FileCache` initiates a SHA-256 fallback check. It re-reads the file — again bounded by `entry.size`, so a grown file declines instead of loading — and hashes its content:
     - If the SHA-256 hash matches `entry.fingerprint`, the content is confirmed identical. The cache updates `entry.mtime = stat.mtimeMs` and `entry.lastVerified = now`, preserving the cache entry and returning `entry.data`.
     - If the SHA-256 hash differs, the content has genuinely changed. The stale entry is deleted from the cache and `null` is returned.
 
@@ -130,7 +130,7 @@ Sources: [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/sr
 | Method | Description | Source |
 | --- | --- | --- |
 | `get(filePath)` | Retrieves data if valid; performs size, horizon, mtime, and SHA-256 fallback checks | [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts) |
-| `set(filePath, data, fingerprint)` | Stores parsed data alongside filesystem stats (`mtime`, `size`, `lastVerified`) | [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts) |
+| `set(filePath, data, fingerprint?, measured?, verifyMeasured?)` | Stores parsed data alongside the filesystem stats it will be validated against (`mtime`, `size`, `lastVerified`), plus the fingerprint. `measured` lets a caller hand over the stat it already took, so one note costs one stat rather than two; an entry written from a caller's snapshot is verified once before it can serve a verdict, and `verifyMeasured` (default `true`) suppresses that verification for a caller that has just taken the stat itself. Re-inserts the key, so Map insertion order stays the recency order eviction reads. | [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts) |
 | `invalidate(filePath)` | Manually evicts a specific file entry from the cache | [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts) |
 | `clear()` | Flushes all entries from the in-memory cache | [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts) |
 
@@ -145,14 +145,21 @@ are recorded here so a user hitting one does not have to read the source to find
 are pinned by tests so an edit that changes either behaviour fails loudly. The full reasoning is in
 [ADR-0018](./adr/0018-read-path-caching-and-locking.md).
 
-### A note over the read cap is dropped from the study graph, and `loadTopics` does not say so
+### A note the stat gate declines is dropped from the study graph, and `loadTopics` does not say so
 
-`loadTopics` declines any file larger than `MAX_NOTE_SOURCE_BYTES` (512 KiB) with a `stat` alone — the file is
-never opened. That is what keeps a generated index or an exported log from being read and YAML-parsed on every
-scan, but it applies regardless of content: an oversized file that does carry a `palee_id` is not loaded, so it
-is absent from `next`, `plan`, `dashboard` and `progress`, and the commands that call `loadTopics` print no
-warning about it. By the time the size is known the file has not been read, so the loader cannot tell an
-oversized *note* from an oversized non-note.
+`loadTopics` declines a file on either of two conditions, both read from one `stat` (`isReadableNoteSource`) —
+the file is never opened. A document larger than `MAX_NOTE_SOURCE_BYTES` (512 KiB) is not a note worth reading,
+which is what keeps a generated index or an exported log from being read and YAML-parsed on every scan. A path
+that is not a regular file cannot be read as a note at all: a pipe or device left at a note's pathname can
+block when it is opened instead of failing, which is the worse version of the same problem. Both apply
+regardless of content, so an oversized file that does carry a `palee_id` is not loaded, is absent from `next`,
+`plan`, `dashboard` and `progress`, and the commands that call `loadTopics` print no warning about it. By the
+time either condition is known the file has not been read, so the loader cannot tell an oversized *note* from
+an oversized non-note.
+
+The same gate is applied to the metadata-only pass and to the single-note read `palee review` and `palee
+assess` use, so all three decline the two shapes identically
+([ADR-0040](./adr/0040-single-note-selected-read-and-identity-guard.md)).
 
 The decline is reported where a diagnostic is actionable:
 
@@ -174,12 +181,12 @@ Two follow-on points are worth stating, because both look like bugs and neither 
 ```mermaid
 flowchart TD
     L["loadTopics(vault)"] --> S["statSync(path)"]
-    S --> SIZE{"size > 512 KiB?"}
-    SIZE -- "No" --> READ["Read + parse frontmatter"]
+    S --> GATE{"not a regular file?<br/>size > 512 KiB?"}
+    GATE -- "No" --> READ["Read + parse frontmatter"]
     READ --> ID{"has palee_id?"}
     ID -- "Yes" --> Topic["Topic loaded — appears in next / plan / dashboard"]
     ID -- "No" --> NonTopic["Negatively cached as a non-topic note"]
-    SIZE -- "Yes" --> Decline["Declined stat-first — never opened<br/>absent from the study graph<br/>no warning from loadTopics"]
+    GATE -- "Yes" --> Decline["Declined stat-first — never opened<br/>absent from the study graph<br/>no warning from loadTopics"]
     Decline -.-> Scan["scanNotes sets readError<br/>( oversizedNoteDiagnostic )"]
     Scan -.-> Validate["palee validate reports<br/>a read-failure warning"]
 ```
