@@ -339,6 +339,35 @@ describe('File Cache', () => {
   }
 
   /**
+   * Records how many bytes each descriptor read asks for while `body` runs.
+   *
+   * @param body - Code under observation
+   * @returns The callback result and the requested length of every `readSync`
+   *
+   * @remarks
+   * The property a verification read must hold is a *bound*, not an API choice:
+   * it may never follow the file past the size the entry vouched for. Counting
+   * calls to a particular function cannot express that — an unbounded read that
+   * still goes through `readSync` asks for the whole document and trips no
+   * counter (ADR-0026 review, TF-F1). Each requested length is the allocation
+   * the read is prepared to fill, so this measures the bound itself.
+   */
+  function measureReadBytes<T>(body: () => T): { result: T; requests: number[] } {
+    const holder = fs as unknown as Record<string, unknown>;
+    const original = fs.readSync;
+    const requests: number[] = [];
+    holder.readSync = ((fd: number, buffer: Uint8Array, offset: number, length: number, ...rest: unknown[]): unknown => {
+      requests.push(length);
+      return (original as unknown as (...a: unknown[]) => unknown).apply(fs, [fd, buffer, offset, length, ...rest]);
+    }) as typeof fs.readSync;
+    try {
+      return { result: body(), requests };
+    } finally {
+      holder.readSync = original;
+    }
+  }
+
+  /**
    * A stat snapshot as the loader hands it over: taken for the read-cap guard,
    * before the bytes are read (WS6-002).
    *
@@ -472,16 +501,61 @@ describe('File Cache', () => {
     }) as typeof fs.readFileSync;
 
     let cached: unknown;
-    try {
-      cached = raceCache.get(file);
-    } finally {
-      fs.statSync = originalStatSync;
-      fs.readFileSync = originalReadFileSync;
-    }
+    const observed = (() => {
+      try {
+        return measureReadBytes(() => {
+          cached = raceCache.get(file);
+        });
+      } finally {
+        fs.statSync = originalStatSync;
+        fs.readFileSync = originalReadFileSync;
+      }
+    })();
+    const requests = observed.requests;
 
+    const pulled = requests.reduce((total, n) => total + n, 0);
     assert.ok(grew, 'precondition: the writer grew the file after the lookup stat');
     assert.strictEqual(cached, null, 'a document past the entry size must not be served');
-    assert.strictEqual(wholeReads, 0, 'the verification read must stay bounded by the entry size');
+    assert.strictEqual(wholeReads, 0, 'the verification read must not fall back to a whole-file read');
+    // The bound itself. `wholeReads` only sees an API change of shape; a mutant
+    // that keeps the descriptor read and drops the bound leaves it at zero and
+    // the suite green (TF-F1 / GATE-F4, mutants B2 and E10c). These two
+    // assertions are what make "not read whole" a claim that can fail: the
+    // largest single request, and everything the lookup pulled in total.
+    assert.ok(
+      requests.every((n) => n <= measured.size),
+      `the verification read requested ${Math.max(...requests, 0)} bytes against an entry `
+        + `vouching for ${measured.size} — the bound is gone`
+    );
+    assert.ok(
+      pulled <= measured.size,
+      `the get pulled ${pulled} bytes; the entry vouches for ${measured.size}`
+    );
+  });
+
+  test('the byte instrument sees the read it is meant to bound', () => {
+    // Control for the assertion above, and the reason it is not vacuous: a bound
+    // checked with `every` over an empty list would pass for the wrong reason if
+    // the instrument never observed a read at all. A healthy entry owes exactly
+    // one verification read, asking for exactly the size the entry recorded — so
+    // a zero-length observation below cannot be a blind counter, and the decline
+    // the growth case reports is a real decline.
+    const file = path.join(testDir, 'bounded-instrument.md');
+    const content = '# Instrumented\nbody\n';
+    fs.writeFileSync(file, content, 'utf8');
+    const measured = measuredSnapshot(file);
+
+    const bounded = new FileCache();
+    bounded.set(file, { topic: 'I' }, computeFingerprint(content), measured);
+
+    const { result, requests } = measureReadBytes(() => bounded.get(file));
+    assert.deepStrictEqual(result, { topic: 'I' }, 'the entry serves, so a read happened');
+    assert.strictEqual(
+      requests.length,
+      1,
+      `one verification read is due for a measured entry; observed [${requests.join(',')}]`
+    );
+    assert.strictEqual(requests[0], measured.size, 'and it asks for exactly the vouched size');
   });
 
   test('a swap between the lookup stat and the verification read cannot leave a verified entry', () => {
