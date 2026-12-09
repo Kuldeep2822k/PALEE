@@ -770,7 +770,14 @@ describe('CLI assess — the guards behind the selected-note read', () => {
         }
 
         assert.strictEqual(process.exitCode, 4, output);
-        assert.match(output, /changed from T-prerequisites to T-other-topic/);
+        // A refusal names only what the metadata pass SELECTED. The replacement's
+        // own id is untrusted content and may live outside the vault, so printing
+        // it would turn the error path into the sink the guard closes.
+        assert.match(
+          output,
+          /changed its palee_id after resolution \(resolved as T-prerequisites\)/
+        );
+        assert.doesNotMatch(output, /T-other-topic/, 'the replacement id must not reach the terminal');
         assert.doesNotMatch(output, /Assessment preview/, 'a refused preview must not report anything');
         assert.strictEqual(fs.readFileSync(notePath, 'utf8'), replacement, 'the replacement is not rewritten');
       }
@@ -803,7 +810,11 @@ describe('CLI assess — the guards behind the selected-note read', () => {
         }
 
         assert.strictEqual(process.exitCode, 4, output);
-        assert.match(output, /changed its title from "Prerequisites" to "Renamed Topic"/);
+        assert.match(
+          output,
+          /changed its title after resolution \(resolved as "Prerequisites"\)/
+        );
+        assert.doesNotMatch(output, /Renamed Topic/, 'the replacement title must not reach the terminal');
         assert.doesNotMatch(output, /Assessment preview/);
         assert.strictEqual(fs.readFileSync(notePath, 'utf8'), replacement, 'the replacement is not rewritten');
       }

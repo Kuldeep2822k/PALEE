@@ -373,7 +373,10 @@ describe('single-topic commands read only the resolved note (WS6-006)', () => {
     }
 
     assert.strictEqual(process.exitCode, 4, output);
-    assert.match(output, /changed from T-b to T-other/);
+    // The refusal states what was selected, never what the replacement contains:
+    // the observed note is untrusted and may sit outside the vault.
+    assert.match(output, /changed its palee_id after resolution \(resolved as T-b\)/);
+    assert.doesNotMatch(output, /T-other/, 'the replacement id must not reach the terminal');
     assert.strictEqual(fs.readFileSync(target, 'utf8'), replacement, 'the replacement is not rewritten');
   });
 
@@ -391,7 +394,8 @@ describe('single-topic commands read only the resolved note (WS6-006)', () => {
     }
 
     assert.strictEqual(process.exitCode, 4, output);
-    assert.match(output, /changed its title from "Topic b" to "Renamed Topic"/);
+    assert.match(output, /changed its title after resolution \(resolved as "Topic b"\)/);
+    assert.doesNotMatch(output, /Renamed Topic/, 'the replacement title must not reach the terminal');
     assert.strictEqual(fs.readFileSync(target, 'utf8'), replacement, 'the replacement is not rewritten');
   });
 
