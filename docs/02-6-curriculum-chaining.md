@@ -80,10 +80,11 @@ in code (`assertBackwardEdges`, `assertAcyclicPlan`).
 
 ## Topic IDs
 
-A batch may discover a note whose `palee_id` is missing, invalid, or
-non-string. In batch adoption, a present `palee_id` that fails
-`isValidPaleeId` (for example `palee_id: 12345`, `0`, or `""`) is recorded as an
-invalid-ID skip: the plan never sees the note, so it is neither adopted nor
+A batch may discover a note whose `palee_id` is absent, `null`, invalid, or
+non-string. `null` is treated as never adopted, so a batch may adopt the note and
+`--auto-chain` may assign it an ID and chain it. Any other present value that
+fails `isValidPaleeId` (for example `palee_id: 12345`, `0`, or `""`) is recorded
+as an invalid-ID skip: the plan never sees the note, so it is neither adopted nor
 chained — not even as a leaf — until its ID is repaired. Topic-id
 lifecycle, aliases, and the migration surface are covered in
 [Topic Management Commands](./02-1-topic-management-commands.md) and

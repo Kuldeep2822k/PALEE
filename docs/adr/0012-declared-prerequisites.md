@@ -41,7 +41,7 @@ The cost is a real-but-hedged prerequisite — one edge lost, the numbered tree'
 
 A reference resolves through a caller-owned lookup, and a miss costs its own edge and nothing else: a name naming no note is `missing`, a name naming several is `ambiguous`, and both are counted so the report can say so. The lookup index the adopt batch builds contains only the notes the batch may point at — the ones being adopted and the in-scope already-adopted ones — deliberately *not* every topic in the vault, so a note the learner excluded with `--exclude` cannot become a declared prerequisite because another note linked to it. That is the same guarantee the chain itself already honours.
 
-A markdown link folds against the directory of the note holding it (` [setup](01-a.md)` inside `m/03-c.md` names `m/01-a.md`), which is why a reference carries its form: a wikilink names a vault path or a note name, a markdown link is relative to its holder, and a name alone cannot say which rule applies.
+A markdown link folds against the directory of the note holding it (`[setup](01-a.md)` inside `m/03-c.md` names `m/01-a.md`), which is why a reference carries its form: a wikilink names a vault path or a note name, a markdown link is relative to its holder, and a name alone cannot say which rule applies.
 
 ### The declared list replaces the inferred edge
 

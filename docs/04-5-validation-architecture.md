@@ -39,8 +39,10 @@ flowchart LR
   records per-note read/parse failures instead of throwing, and loads the
   session index and hot memory the rules need. A note that cannot be parsed is a
   warning (`parse-frontmatter` reports it in `warnings[]`), not a schema error.
-  `--fix` reuses the first snapshot and re-reads only the notes it wrote or
-  skipped, plus the derived views when the pass touched them.
+  `--fix` reuses the first snapshot and re-reads the notes it wrote or skipped,
+  any note whose read failed, and the session/`index.md`/`hot.md` set when the
+  pass rebuilt them or a memory read failed — a recovered read can change the
+  final report.
 - **Managed-note classifier** (`src/validation/managed-note.ts`) separates notes
   PALEE owns from notes it merely observes. A plain Markdown file without the
   managed frontmatter is not a schema violation.
@@ -77,9 +79,11 @@ Read and parse failures are data. A note that cannot be read appears in
 `warnings[]` under the `read-failure` rule with its path, and the run continues;
 one unreadable note does not hide the other 99. A malformed managed note is a
 `parse-frontmatter` warning as well, so it gates the exit code only under
-`--strict`. The session index and hot memory are derived views: a missing one is
-accepted as a legal state with no finding, a corrupt one is a warning, and a
-read-only run never rebuilds either.
+`--strict`. The session index and hot memory are derived views, and absence is a
+legal state for both. A corrupt `index.md` is a warning; an unparseable
+`hot.md` produces no finding at all — it is rebuilt on the next session end
+(INV-45) — while an unsupported `palee_schema` in it is a warning. A read-only
+run never rebuilds either.
 
 ## Related material
 
