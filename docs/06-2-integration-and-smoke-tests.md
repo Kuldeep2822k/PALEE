@@ -21,6 +21,7 @@ description: "Integration and smoke tests in PALEE ensure that the CLI commands,
 - [test/cli-commands.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/cli-commands.test.ts)
 - [test/cli-exit-codes.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/cli-exit-codes.test.ts)
 - [test/cli-json-output.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/cli-json-output.test.ts)
+- [test/cli-lock-conflicts.slowtest.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/cli-lock-conflicts.slowtest.ts)
 - [test/session-cli.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/session-cli.test.ts)
 - [test/smoke.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/smoke.test.ts)
 
@@ -42,7 +43,13 @@ Tests in `test/cli-commands.test.ts` exercise complete multi-command workflows:
 - **Topic Adoption & State Preservation**: Confirms `palee adopt` initializes note frontmatter (`palee_id`, `topic_mastery`, `due_at`, `repetition`), and subsequent `palee roadmap` imports never overwrite existing progress.
 - **Review Progression**: Validates that `palee review <id> <score>` calculates new SM-2 intervals, advances due dates, updates mastery scores, and logs session history.
 - **Vault Boundary Security**: Enforces sandbox isolation by verifying that attempting to access notes outside the vault via `../` path traversal exits with code 2.
-- **Concurrency & OCC Conflicts**: Simulates concurrent modification collisions and asserts that mismatched fingerprints abort with exit code 4.
+- **Concurrency & OCC Conflicts**: Simulates concurrent modification collisions and asserts that mismatched fingerprints abort with exit code 4. The cases that hold a real lock and spawn the real CLI live in the isolated suite below.
+
+### Isolated Lock-Conflict Suite (`test/cli-lock-conflicts.slowtest.ts`)
+
+The three `… exits with code 4 on concurrent lock conflict` cases were the family C3-H1 (issue #522) recorded as intermittently failing under full-suite load and never in isolation. Each holds a real lock directory and spawns the real CLI, so it competes with every file the runner schedules beside it.
+
+They therefore live outside the parallel glob (`test/**/*.test.ts` does not match `.slowtest.ts`) and run from `npm run test:lock-conflicts`, alone in their own CI job (`lock-conflicts`), bounded by a 180 s per-test timeout — above the 120 s CLI spawn budget — and **no retries**. A retry there would turn an intermittent lock defect into a green build, which is the one thing a concurrency test must never do.
 
 ### Batch Adoption Suite (`test/cli-adopt-batch.test.ts`)
 
