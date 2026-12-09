@@ -96,16 +96,23 @@ async function reviewCommand(topicQuery: string, qualityStr: string, options: Re
     // path was replaced by topic B in between, both fingerprints below describe B
     // and the write would silently move B's schedule. The old full-snapshot path
     // caught this because resolution and the fingerprint came from one read.
+    //
+    // A refusal may name only what this boundary SELECTED, never what the
+    // replacement CONTAINS. The observed file is untrusted and may sit outside the
+    // vault — the identity checks are precisely what catch that case — so printing
+    // `topic.palee_id` or `topic.title` would turn the error path into the
+    // exfiltration sink the guard exists to close: an outsider's frontmatter
+    // reaching the terminal, on a run that wrote nothing.
     if (topic.palee_id !== resolution.topic.palee_id) {
       const identityErr = new Error(
-        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} changed from ${sanitizeForDisplay(resolution.topic.palee_id)} to ${sanitizeForDisplay(topic.palee_id)} after resolution`
+        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} changed its palee_id after resolution (resolved as ${sanitizeForDisplay(resolution.topic.palee_id)})`
       ) as NodeError;
       identityErr.code = 'ECONFLICT';
       throw identityErr;
     }
     if (topic.title !== resolution.topic.title) {
       const titleErr = new Error(
-        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} changed its title from "${sanitizeForDisplay(resolution.topic.title)}" to "${sanitizeForDisplay(topic.title)}" after resolution`
+        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} changed its title after resolution (resolved as "${sanitizeForDisplay(resolution.topic.title)}")`
       ) as NodeError;
       titleErr.code = 'ECONFLICT';
       throw titleErr;
