@@ -778,8 +778,9 @@ const TRANSIENT_RESOLUTION_ERRNOS: ReadonlySet<string> = new Set(['EPERM']);
  * @returns The loaded topic, or `undefined` when the note is absent, unreadable,
  *   or not a topic note
  * @throws {NodeError} With code `ECONTAINMENT` when the path resolves outside the
- *   vault or cannot be resolved at all, or `ECONFLICT` when a momentary filesystem
- *   collision prevented the resolution
+ *   vault or cannot be resolved at all; with `ECONFLICT` when a momentary filesystem
+ *   collision prevented the resolution, or when the certified path no longer names
+ *   the file that was selected (a redirect or replacement after selection)
  *
  * @remarks
  * `loadTopics(vaultPath, { files: [...] })` opens exactly the paths it is handed
@@ -791,12 +792,26 @@ const TRANSIENT_RESOLUTION_ERRNOS: ReadonlySet<string> = new Set(['EPERM']);
  * per note is the cost the metadata path exists to remove — so the guard is
  * bound here, to the one read a command actually performs.
  *
- * Assert-then-read is not atomic: a path replaced between the assertion and the
- * open is still followed, exactly as `atomicWrite` documents for the write
- * side, and Node exposes no relative, no-follow open that could close the gap.
- * What this covers is the window between the two passes — resolution to read,
- * which spans the caller's own work — and every link that already resolves out
- * of the vault is refused rather than followed.
+ * The read is bound to the certified *file*, not to its name. After the
+ * containment assertion the canonical path is `lstat`ed, opened, and the opened
+ * descriptor's `dev`/`ino` compared against that stat, and the bytes are taken
+ * from the descriptor rather than re-resolved from the path. A substitution of the
+ * certified path between the assertion and the read is therefore refused as
+ * `ECONFLICT` instead of followed. `O_NOFOLLOW` is not used and could not be:
+ * win32 has no such flag (`fs.constants.O_NOFOLLOW` is undefined), and it is the
+ * `realpathSync` canonicalisation above that closes the link case.
+ *
+ * Two windows remain, and this function claims no more than it closes.
+ * (1) A path replaced between the containment assertion and the `lstat` is still
+ * followed — that gap predates this function and is the one `atomicWrite`
+ * documents for the write side. (2) A *content* replacement at the certified path
+ * that keeps the victim's `palee_id` and title is indistinguishable from a
+ * legitimate concurrent edit; it is the accepted newer-revision case, and the
+ * under-lock OCC check in `atomicWrite` remains the control that protects the
+ * note. Where a volume reports `ino` as `0` (FAT, some network shares) the
+ * identity comparison discriminates nothing, so the binding is skipped there and
+ * only the certified path is guaranteed — a named limitation of ADR-0040, not a
+ * claim that the binding held.
  *
  * That refusal holds while canonicalisation succeeds. `assertContainedInVault`
  * falls back to the lexical path when `fs.realpathSync` reports `ENOENT`/`ENOTDIR`
@@ -864,6 +879,15 @@ export function loadSelectedTopic(
     error.code = 'ECONFLICT';
     return error;
   };
+  // A replacement at the certified path is a redirect after selection, which is the
+  // `ECONFLICT` class — retryable, and never a security accusation. No cause is
+  // asserted beyond the OS errno text, because the observable fact is only that the
+  // file behind this name is not the one that was selected.
+  const replaced = (): NodeError => {
+    const error = new Error(`${filePath} could not be read from the certified path after selection`) as NodeError;
+    error.code = 'ECONFLICT';
+    return error;
+  };
   // The relative path the caller named must survive resolution unchanged. A
   // vault root reached through a link (`/vault-link` → `/real-vault`) keeps the
   // same relative path, so an aliased vault still loads. A directory *beneath*
@@ -879,6 +903,64 @@ export function loadSelectedTopic(
   if (namedRelative === null || resolvedRelative === null || namedRelative !== resolvedRelative) {
     throw moved();
   }
-  const [topic] = loadTopics(vaultPath, { files: [filePath] });
+  // Bind the read to the inode the containment assertion certified, so no path
+  // resolution happens at read time. Every failure in this block is the same fact —
+  // the name no longer holds the selected file — so all of them classify as
+  // `ECONFLICT` through `replaced()`. A synthetic `ECONFLICT` can only originate
+  // from `replaced()` itself: no Node errno spells that code, so a real filesystem
+  // failure is never mistaken for a refusal this function already made.
+  // Absence is the documented sentinel, not a refusal. A certified path that no
+  // longer exists yields no bytes to bind to, so it keeps returning `undefined` —
+  // the contract this function's `@returns` states and the route the callers'
+  // "could not be re-read after selection" refusal is built on. Only a path that
+  // still exists but is no longer the selected file is a replacement.
+  const isAbsence = (error: unknown): boolean => {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR';
+  };
+  let snapshot: string;
+  try {
+    // `lstatSync`, not `statSync`: an entry swapped for a symlink must not be
+    // resolved into the check that is supposed to reject it.
+    const certified = fs.lstatSync(contained);
+    // The reading gate the snapshot route below bypasses. `loadTopics` normally
+    // declines a non-regular file and an over-cap document from its own stat, but
+    // bytes handed in as `contents` never reach that gate, so it has to be applied
+    // here: a symlink, socket, device, directory or oversized entry at the
+    // certified path is a replacement, and is refused rather than opened.
+    if (!isReadableNoteSource(certified)) {
+      throw replaced();
+    }
+    const fd = fs.openSync(contained, 'r');
+    try {
+      const opened = fs.fstatSync(fd);
+      // The binding itself: the descriptor's identity against the one just lstat'ed.
+      //
+      // DOCUMENTED VACUOUS CASE — not a silent assumption. FAT and some network
+      // volumes report `ino === 0` as a placeholder rather than an identity, and
+      // every file on them reports the same 0, so the comparison would either refuse
+      // everything or nothing. Such a volume skips the identity check and still
+      // reads from the descriptor at the certified path; the lstat-to-open window is
+      // simply unbound there. ADR-0040 names this limitation.
+      const vacuousInode = certified.ino === 0 || opened.ino === 0;
+      if (!vacuousInode && (opened.dev !== certified.dev || opened.ino !== certified.ino)) {
+        throw replaced();
+      }
+      snapshot = fs.readFileSync(fd, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (error: unknown) {
+    if ((error as NodeError).code === 'ECONFLICT') throw error;
+    if (isAbsence(error)) return undefined;
+    throw replaced();
+  }
+  // The key and the `files` entry stay the caller's spelling, so
+  // `TopicMetadata.filePath` — and with it `replaceAssessedNode` and `atomicWrite` —
+  // observe exactly what they did before this binding existed.
+  const [topic] = loadTopics(vaultPath, {
+    files: [filePath],
+    contents: new Map([[filePath, snapshot]]),
+  });
   return topic;
 }
