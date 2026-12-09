@@ -1027,6 +1027,17 @@ describe('CLI assess — the guards behind the selected-note read', () => {
           /could not be re-read after selection/,
           `unrecognised refusal wording: ${output.split('\n').filter((l) => /Error/.test(l)).join(' / ')}`
         );
+        // The class prefix is pinned separately from the cause clause, because
+        // `isConflictError` (`src/storage/atomic-write.ts`) accepts
+        // `message.startsWith('OCC conflict:')` as an ALTERNATIVE to
+        // `code === 'ECONFLICT'`. Dropping the prefix while keeping the code leaves
+        // the exit code untouched and silently changes the answer for any consumer
+        // keying on the sentence, so the sentence needs its own guard.
+        assert.match(
+          output,
+          /OCC conflict: Topic note /,
+          'the refusal must keep the prefix a message-keying conflict consumer matches on'
+        );
         assert.doesNotMatch(output, /Security error/, 'this is not the containment branch');
         assert.doesNotMatch(output, /since the metadata pass/, 'this is not the destination-moved branch');
         assert.doesNotMatch(output, /Assessment preview/, 'a refused command reports nothing');
