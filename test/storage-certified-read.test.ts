@@ -288,30 +288,41 @@ describe('the certified read is bound to the file, not the name (S1)', () => {
     // `loadTopics` normally declines these from its own stat, but bytes handed in
     // through `contents` never reach that gate — so the certified read has to
     // re-apply it, or a 512 KiB+ document or a directory becomes a parsed topic.
+    // Both cases are asserted as "no topic and no crash", because either half of
+    // the failure mode is a defect: returning the entry means the gate was bypassed,
+    // throwing a non-conflict code means the refusal is mislabelled.
+    const classify = (target: string): { id?: string; code?: string; message?: string } => {
+      try {
+        const r = loadSelectedTopic(vault, target);
+        return { id: r === undefined ? 'undefined' : String(r.palee_id) };
+      } catch (e: unknown) {
+        return { code: String((e as NodeJS.ErrnoException).code), message: String((e as Error).message) };
+      }
+    };
+
     const oversized = path.join(vault, 'big.md');
-    fs.writeFileSync(oversized, `---\npalee_id: T-big\ntitle: Big\n---\n${'x'.repeat(MAX_NOTE_SOURCE_BYTES + 1)}`, 'utf8');
-    let sizeErr: NodeJS.ErrnoException | null = null;
-    try {
-      const r = loadSelectedTopic(vault, oversized);
-      assert.ok(r === undefined, `an over-cap note must not be returned, got ${String(r?.palee_id)}`);
-    } catch (e: unknown) {
-      sizeErr = e as NodeJS.ErrnoException;
-      assert.strictEqual(sizeErr.code, 'ECONFLICT', 'a replacement by size is the conflict class');
-      assert.doesNotMatch(sizeErr.message, /Security error/);
-    }
+    fs.writeFileSync(
+      oversized,
+      `---\npalee_schema: 1\npalee_id: T-big\ntitle: Big\n---\n${'x'.repeat(MAX_NOTE_SOURCE_BYTES + 1)}`,
+      'utf8'
+    );
+    const sizeCase = classify(oversized);
+    assert.strictEqual(
+      sizeCase.code,
+      'ECONFLICT',
+      `an over-cap note must be refused as a replacement, not returned or mislabelled: ${JSON.stringify(sizeCase)}`
+    );
+    assert.doesNotMatch(String(sizeCase.message), /Security error/, 'size is not a security finding');
 
     const dirAtNotePath = path.join(vault, 'adir');
     fs.mkdirSync(dirAtNotePath);
-    let dirErr: NodeJS.ErrnoException | null = null;
-    try {
-      const r = loadSelectedTopic(vault, dirAtNotePath);
-      assert.ok(r === undefined, `a directory must not be returned as a topic, got ${String(r?.palee_id)}`);
-    } catch (e: unknown) {
-      dirErr = e as NodeJS.ErrnoException;
-      assert.strictEqual(dirErr.code, 'ECONFLICT');
-      assert.doesNotMatch(dirErr.message, /Security error/);
-    }
-    assert.ok(sizeErr !== null || dirErr !== null, 'at least one gate refusal must be a throw, not a silent miss');
+    const dirCase = classify(dirAtNotePath);
+    assert.strictEqual(
+      dirCase.code,
+      'ECONFLICT',
+      `a directory at a note path must be refused, not returned or listed: ${JSON.stringify(dirCase)}`
+    );
+    assert.doesNotMatch(String(dirCase.message), /Security error/);
   });
 
   test('a volume reporting ino 0 skips the identity binding and still reads (documented limitation)', () => {
