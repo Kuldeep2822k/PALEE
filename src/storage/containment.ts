@@ -133,6 +133,63 @@ function resolveVaultRoot(vaultPath: string): string {
 }
 
 /**
+ * Builds the containment refusal every guard throws.
+ *
+ * @param detail - What was refused and why
+ * @returns A `NodeError` carrying `ECONTAINMENT`
+ *
+ * @remarks
+ * One constructor keeps the code, message prefix and exit classification in
+ * lockstep; a hand-rolled `new Error(...)` would classify as exit 5 and turn a
+ * vault-integrity refusal into an "unexpected" crash.
+ */
+function containmentError(detail: string): NodeError {
+  const refusal = new Error(`${CONTAINMENT_MESSAGE_PREFIX} ${detail}`) as NodeError;
+  refusal.code = CONTAINMENT_ERROR_CODE;
+  return refusal;
+}
+
+/**
+ * Canonicalises a target and refuses it when it leaves `rootPath`.
+ *
+ * @param rootPath - Directory the target must stay inside (vault root or a
+ *   narrower tree such as `.palee/sessions`)
+ * @param targetPath - File or directory about to be written/deleted
+ * @param detail - Human-readable refusal detail
+ * @param canonicalRoot - Already-resolved root, when the caller memoised it
+ *   with {@link resolveVaultRoot}; omitted means resolve `rootPath` now
+ * @returns The canonical target path
+ * @throws {NodeError} With code `ECONTAINMENT` when the canonical target is
+ *   outside the canonical root
+ *
+ * @remarks
+ * The single implementation behind `assertContainedInVault` and the session
+ * unlink guard. `isWithinVault` is the repo's authoritative comparison; this
+ * function only supplies the canonicalisation a not-yet-existing destination
+ * needs. Keeping the refusal construction here is what makes every containment
+ * path exit 3 instead of the 5 a plain `Error` produced.
+ */
+function assertWithinDirectory(
+  rootPath: string,
+  targetPath: string,
+  detail: string,
+  canonicalRoot?: string
+): string {
+  const resolvedRoot = canonicalRoot ?? canonicalExistingPrefix(path.resolve(rootPath));
+  const absolute = path.isAbsolute(targetPath)
+    ? path.resolve(targetPath)
+    : path.resolve(resolvedRoot, targetPath);
+  const canonical = canonicalExistingPrefix(absolute);
+
+  if (!isWithinVault(resolvedRoot, canonical)) {
+    throw containmentError(`${detail}: ${targetPath} resolves to ${canonical}`);
+  }
+
+  return canonical;
+}
+
+
+/**
  * Resolves a write destination against the vault and refuses it if it lands outside.
  *
  * @param vaultPath - Vault root as the caller has it (absolute or relative, and
@@ -199,20 +256,18 @@ function assertContainedInVault(
   resolvedVault?: string
 ): string {
   const canonicalVault = resolvedVault ?? resolveVaultRoot(vaultPath);
-  const absolute = path.isAbsolute(destinationPath)
-    ? path.resolve(destinationPath)
-    : path.resolve(canonicalVault, destinationPath);
-  const canonical = canonicalExistingPrefix(absolute);
-
-  if (!isWithinVault(canonicalVault, canonical)) {
-    const refusal = new Error(
-      `${CONTAINMENT_MESSAGE_PREFIX} ${destinationPath} resolves to ${canonical}`
-    ) as NodeError;
-    refusal.code = CONTAINMENT_ERROR_CODE;
-    throw refusal;
-  }
-
-  return canonical;
+  return assertWithinDirectory(
+    vaultPath,
+    destinationPath,
+    'destination escapes the vault',
+    canonicalVault
+  );
 }
 
-export { assertContainedInVault, isContainmentError, resolveVaultRoot };
+export {
+  assertContainedInVault,
+  assertWithinDirectory,
+  containmentError,
+  isContainmentError,
+  resolveVaultRoot,
+};
