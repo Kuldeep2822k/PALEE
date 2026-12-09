@@ -948,12 +948,13 @@ describe('CLI assess — the guards behind the selected-note read', () => {
         fs.writeFileSync(path.join(archive, 'prereq.md'), archived, 'utf8');
 
         const restore = editAfterMetadataRead(notePath, () => {
+          // The link is created beside the directory first, so a platform that
+          // forbids directory symlinks fails before anything is renamed and the
+          // skip check below still sees the vault as it was.
+          const linkPath = `${noteDir}-link`;
+          fs.symlinkSync(archive, linkPath, 'dir');
           fs.renameSync(noteDir, `${noteDir}-real`);
-          try {
-            fs.symlinkSync(archive, noteDir, 'dir');
-          } catch {
-            // Restored below; the assertion then reports the unchanged note.
-          }
+          fs.renameSync(linkPath, noteDir);
         });
         let output: string;
         try {
