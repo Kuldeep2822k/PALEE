@@ -20,7 +20,40 @@ function markdownFiles(dir: string): string[] {
 }
 
 /**
- * A line's prose with fenced blocks dropped and inline code spans collapsed to
+ * Text with fenced blocks dropped, tracking each block's own delimiter.
+ *
+ * @remarks
+ * A closing fence must use the opener's character, be at least as long, and
+ * carry nothing but whitespace after it — otherwise a shorter fence inside a
+ * longer block would close the match early and the real closer would open a new
+ * block, hiding the prose between them from the checks below.
+ *
+ * @param text - Markdown source
+ * @returns The same text without fenced blocks
+ */
+function stripFencedBlocks(text: string): string {
+  const out: string[] = [];
+  let fence: { char: string; length: number } | null = null;
+  for (const line of text.split('\n')) {
+    if (fence === null) {
+      const token = /^\s{0,3}(`{3,}|~{3,})[^\n]*$/.exec(line)?.[1];
+      if (token !== undefined) {
+        fence = { char: token.charAt(0), length: token.length };
+        continue;
+      }
+      out.push(line);
+      continue;
+    }
+    const closer = /^\s{0,3}(`{3,}|~{3,})\s*$/.exec(line)?.[1];
+    if (closer !== undefined && closer.charAt(0) === fence.char && closer.length >= fence.length) {
+      fence = null;
+    }
+  }
+  return out.join('\n');
+}
+
+/**
+ * A page's prose with fenced blocks dropped and inline code spans collapsed to
  * `code`.
  *
  * @remarks
@@ -34,8 +67,7 @@ function markdownFiles(dir: string): string[] {
  * @returns The text a glued-citation check should inspect
  */
 function proseOnly(text: string): string {
-  const withoutFences = text.replace(/^```[^\n]*\n[\s\S]*?^```[^\n]*$/gm, '');
-  return withoutFences.replace(/(`+)[^`]*?\1/g, 'code');
+  return stripFencedBlocks(text).replace(/(`+)[^`]*?\1/g, 'code');
 }
 
 /** A token character flush against a link: the fragment includes both. */
@@ -83,6 +115,20 @@ describe('documentation source formatting', () => {
       gluedCitations('```md\n[setup](01-a.md)\n```\n'),
       [],
       'a link inside a fenced block is an example, not a citation'
+    );
+    const nested = [
+      '````text',
+      '```',
+      '````',
+      'Token[ref](x)',
+      '```text',
+      'example',
+      '```',
+    ].join('\n');
+    assert.strictEqual(
+      gluedCitations(nested).length,
+      1,
+      'a shorter fence cannot close a longer block, so the prose between them is still checked'
     );
   });
 });

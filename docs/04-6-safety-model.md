@@ -62,12 +62,14 @@ by a grace window rather than an unsafe immediate reclaim. See
 
 ### Bounded input and derived state
 
-- A note source is capped at **512 KiB** (`MAX_NOTE_SOURCE_BYTES`). The scan and
-  loader apply it: the scan and validation paths report an oversized note, while
-  `loadTopics` skips it silently, so a command that resolves a topic by id can
-  answer "No topic found" instead of naming the cap. `palee migrate --fix`
-  re-reads a schema-less note to rewrite it, so a file that grew past the cap
-  after the scan is still migrated; it is never read whole on the scan path.
+- A note source is capped at **512 KiB** (`MAX_NOTE_SOURCE_BYTES`). The scanner
+  checks the size before reading (`statSync`, then `readFileSync`), so a file
+  that grows past the cap between those two calls can still be read whole: the
+  cap is a pre-read check, not a bounded read. The scan and validation paths
+  report an oversized note; `loadTopics` skips it silently, so a command that
+  resolves a topic by id can answer "No topic found" instead of naming the cap.
+  `palee migrate --fix` re-reads a schema-less note to rewrite it, so a file that
+  grew past the cap after the scan is still migrated.
 - `hot.md` is bounded to **250 words** (`MAX_HOT_WORDS`); it is a derived view,
   rebuilt from canonical sessions, never a second source of truth.
 - `index.md` is derived and rebuildable; deleting it is a legal state.
