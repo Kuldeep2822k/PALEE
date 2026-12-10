@@ -309,7 +309,7 @@ export async function updateHotMemory(
 
 /** Reads the canonical in-progress session marker, or null when no session is active. */
 export function readActiveSession(vaultPath: string): ActiveSessionData | null {
-  const statePath = path.join(vaultPath, '.palee', 'active-session.md');
+  const statePath = path.resolve(vaultPath, '.palee', 'active-session.md');
   try {
     // Guard the read itself: a linked marker would otherwise be opened and its
     // topic/start time could steer a checkpoint written inside the vault.
@@ -604,7 +604,7 @@ function scanSessions(vaultPath: string): SessionScan {
   const files = fs.readdirSync(sessionsDir).sort();
   for (const file of files) {
     if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
-    const filePath = path.join(sessionsDir, file);
+    const filePath = path.resolve(sessionsDir, file);
     try {
       // Guard the read: a linked entry would otherwise be parsed and its body
       // copied into hot.md by the rebuild.

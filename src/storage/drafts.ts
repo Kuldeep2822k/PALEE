@@ -18,6 +18,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { parseFrontmatter, updateFrontmatter, computeFingerprint } from './frontmatter';
 import { atomicWrite, isConflictError } from './atomic-write';
+import { assertContainedInVault } from './containment';
 import { getSessionsDir } from './palee-dirs';
 import { generateSessionId, writeSessionNote, deleteSessionNote } from './sessions';
 import { isConfirmedSession, rebuildHotAndIndex } from './hot-index';
@@ -546,7 +547,10 @@ export function getRecordedDraftCheckpoints(
 ): Array<{ path: string; fingerprint: string }> {
   if (!/^S-[\w-]+$/.test(sessionId)) return [];
   const sessionsDir = getSessionsDir(vaultPath);
-  const notePath = path.join(sessionsDir, `${sessionId}.md`);
+  const notePath = path.resolve(sessionsDir, `${sessionId}.md`);
+  // Guard the read: a direct caller must not parse a linked note outside the
+  // vault and receive checkpoint metadata from it.
+  assertContainedInVault(vaultPath, notePath);
   const { frontmatter, body } = parseFrontmatter(fs.readFileSync(notePath, 'utf8'));
   if (!isConfirmedSession(frontmatter) || frontmatter.status !== 'completed') return [];
   const recorded: Array<{ path: string; fingerprint: string }> = [];

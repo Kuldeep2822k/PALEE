@@ -10,6 +10,7 @@ import {
   formatCheckpointMarker,
   Lock,
   parseFrontmatter,
+  readActiveSession,
   rebuildHotAndIndex,
   updateHotMemory,
   clearActiveSession,
@@ -748,6 +749,29 @@ describe('Session canonical-marker semantics', () => {
       assert.strictEqual(marker.frontmatter?.topic_id, 'T-B');
     } finally {
       seedTopic('T-A');
+    }
+  });
+
+  test('the marker reader checks and opens the same path for a relative root', (t) => {
+    let sibling: string;
+    try {
+      sibling = fs.mkdtempSync(path.join(process.cwd(), '..', 'palee-rel-root-'));
+    } catch {
+      t.skip('cannot create a sibling directory for the relative-root case');
+      return;
+    }
+    const relVault = path.join('..', path.basename(sibling), 'vault');
+    fs.mkdirSync(path.join(sibling, 'vault', '.palee'), { recursive: true });
+    fs.writeFileSync(
+      path.join(sibling, 'vault', '.palee', 'active-session.md'),
+      '---\npalee_schema: 1\nsession_id: S-rel-root\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\n---\n# Active\n',
+      'utf8'
+    );
+    try {
+      const session = readActiveSession(relVault);
+      assert.strictEqual(session?.session_id, 'S-rel-root', 'the checked path is the opened path');
+    } finally {
+      fs.rmSync(sibling, { recursive: true, force: true });
     }
   });
 
