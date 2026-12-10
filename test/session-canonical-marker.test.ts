@@ -403,4 +403,152 @@ describe('Session canonical-marker semantics', () => {
     assert.strictEqual(fs.existsSync(draftPath), false, 'the retry finishes the retirement');
     assert.strictEqual(fs.existsSync(markerPath), false, 'and only then clears the marker');
   });
+
+  test('an ending rebuild clears the projection when the marker vanished after the scan', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedMarker('S-scan-owner', 'T-A', started);
+    await updateHotMemory(vaultDir, null, 'T-A', 'Notes', started);
+    const markerPath = path.join(vaultDir, '.palee', 'active-session.md');
+    const markerContent = fs.readFileSync(markerPath, 'utf8');
+    const originalRead = fs.readFileSync;
+    let markerReads = 0;
+    fs.readFileSync = ((filePath: any, options?: any) => {
+      if (String(filePath).endsWith('active-session.md')) {
+        markerReads += 1;
+        if (markerReads > 1) {
+          const err = new Error('ENOENT: no such file or directory') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          throw err;
+        }
+        return markerContent;
+      }
+      return originalRead(filePath, options);
+    }) as typeof fs.readFileSync;
+    try {
+      await rebuildHotAndIndex(vaultDir, { endingTopicId: 'T-A', endingSessionId: 'S-scan-owner' });
+    } finally {
+      fs.readFileSync = originalRead;
+    }
+
+    assert.ok(markerReads > 1, 'fixture setup: the rebuild re-read the marker');
+    const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(
+      hot.frontmatter?.active_topic,
+      null,
+      'a marker that is gone at write time is not a newer owner — the projection must clear'
+    );
+  });
+
+  test('updateHotMemory refuses a write whose captured expectation no longer matches', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await updateHotMemory(vaultDir, null, 'T-A', 'Notes', started);
+
+    await assert.rejects(
+      () => updateHotMemory(vaultDir, null, 'T-B', 'Notes', started, {
+        fingerprint: '0'.repeat(64),
+        expectExists: true,
+      }),
+      (error: unknown) => {
+        assert.strictEqual((error as { code?: string }).code, 'ECONFLICT');
+        return true;
+      }
+    );
+    const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(hot.frontmatter?.active_topic, 'T-A', 'the rejected write changed nothing');
+  });
+
+  test('a start mints a fresh ID when an overlapping end completes the marker session', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedMarker('S-reuse-race', 'T-A', started);
+    await updateHotMemory(vaultDir, null, 'T-A', 'Notes', started);
+    const originalRename = fs.renameSync;
+    let injected = false;
+    fs.renameSync = ((from: any, to: any) => {
+      originalRename(from, to);
+      // Commit the marker's note the moment start's hot.md write lands — the
+      // window between the initial reuse decision and the final marker write.
+      if (!injected && String(to).endsWith('hot.md')) {
+        injected = true;
+        fs.writeFileSync(
+          path.join(vaultDir, '.palee', 'sessions', 'S-reuse-race.md'),
+          `---\npalee_schema: 1\nsession_id: S-reuse-race\ntopic_id: T-A\nstatus: completed\nstarted_at: "${started}"\nended_at: "${started}"\nduration_minutes: 0\n---\n# Completed\n`,
+          'utf8'
+        );
+      }
+    }) as typeof fs.renameSync;
+    try {
+      await sessionCommand('start', { topic: 'T-A' });
+    } finally {
+      fs.renameSync = originalRename;
+    }
+
+    assert.strictEqual(injected, true, 'fixture setup: the end committed inside the start write');
+    assert.strictEqual(process.exitCode, undefined);
+    const marker = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'active-session.md'), 'utf8'));
+    assert.notStrictEqual(
+      marker.frontmatter?.session_id,
+      'S-reuse-race',
+      'a start must not publish an ID an overlapping end already completed'
+    );
+  });
+
+  test('a draft cannot use a recorded session to authorize a checkpoint for a deleted topic', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedCompleted('S-recorded-draft', 'T-A', started, 'Completed learning session for T-A.');
+    await seedMarker('S-draft-successor', 'T-B', started);
+    await updateHotMemory(vaultDir, 'S-recorded-draft', 'T-B', 'Notes', started);
+    const topicNote = path.join(vaultDir, 'T-A.md');
+    fs.unlinkSync(topicNote);
+
+    try {
+      await sessionCommand('draft', { topic: 'T-A' });
+      assert.strictEqual(process.exitCode, 2, 'an old completion never authorizes a new draft');
+      const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+      const drafts = fs.existsSync(sessionsDir)
+        ? fs.readdirSync(sessionsDir).filter((name) => name.startsWith('DRAFT-S-'))
+        : [];
+      assert.deepStrictEqual(drafts, [], 'no checkpoint is written for the deleted topic');
+    } finally {
+      seedTopic('T-A');
+    }
+  });
+
+  test('an acknowledgement with a cleanup error signals partial import and keeps the marker', async () => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const draftPath = path.join(sessionsDir, 'DRAFT-S-err00001.md');
+    fs.writeFileSync(
+      draftPath,
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-err00001\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nUnreadable at retirement\n',
+      'utf8'
+    );
+    const fingerprint = computeFingerprint(fs.readFileSync(draftPath, 'utf8'));
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedCompleted(
+      'S-err00001',
+      'T-A',
+      started,
+      `Completed learning session for T-A.\nDuration: 1 min.\n${formatCheckpointMarker('DRAFT-S-err00001.md', fingerprint)}`
+    );
+    await seedMarker('S-err00001', 'T-A', started);
+    const markerPath = path.join(vaultDir, '.palee', 'active-session.md');
+    const originalUnlink = fs.unlinkSync;
+    fs.unlinkSync = ((target: any) => {
+      if (String(target).endsWith('DRAFT-S-err00001.md')) {
+        const err = new Error('EACCES: permission denied') as NodeJS.ErrnoException;
+        err.code = 'EACCES';
+        throw err;
+      }
+      return originalUnlink(target);
+    }) as typeof fs.unlinkSync;
+    try {
+      await sessionCommand('end', {});
+    } finally {
+      fs.unlinkSync = originalUnlink;
+    }
+
+    assert.strictEqual(process.exitCode, 1, 'a failed unlink is a partial import, not success');
+    assert.strictEqual(fs.existsSync(markerPath), true, 'the marker stays for the retry');
+    assert.match(capturedWarnings.join('\n'), /could not be cleaned up/);
+  });
 });

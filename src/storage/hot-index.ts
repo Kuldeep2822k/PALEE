@@ -192,6 +192,42 @@ export function formatDateOnly(date: Date): string {
 }
 
 /**
+ * A `hot.md` snapshot captured before a write decision, so the ownership check
+ * and the write it authorizes share one version of the file.
+ *
+ * @remarks
+ * `updateHotMemory` normally reads the target itself to form the OCC expectation.
+ * A caller that must decide *what* to write from another fact (the marker's
+ * owner) has to capture this first: otherwise a concurrent writer can land
+ * between the decision and the fingerprint read, and the OCC check then validates
+ * the write against the writer's version instead of the version the decision saw.
+ */
+export interface HotMemoryWriteExpectation {
+  /** Fingerprint of the `hot.md` the decision was made against, or `null` when absent */
+  fingerprint: string | null;
+  /** Whether that snapshot found `hot.md` on disk */
+  expectExists: boolean;
+}
+
+/**
+ * Captures the `hot.md` OCC expectation before a write decision.
+ *
+ * @param vaultPath - Vault root path
+ * @returns The fingerprint and existence state a paired `updateHotMemory` must use
+ */
+export function captureHotMemoryExpectation(vaultPath: string): HotMemoryWriteExpectation {
+  const hotPath = path.join(getPaleeDir(vaultPath), 'hot.md');
+  try {
+    return { fingerprint: computeFingerprint(fs.readFileSync(hotPath, 'utf8')), expectExists: true };
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { fingerprint: null, expectExists: false };
+    }
+    throw err;
+  }
+}
+
+/**
  * Writes or updates the active working memory file (`.palee/hot.md`).
  *
  * @remarks
@@ -202,6 +238,8 @@ export function formatDateOnly(date: Date): string {
  * @param activeTopicId - ID of currently active topic or null
  * @param summaryBody - Notes text to distill into hot memory
  * @param startedAt - ISO timestamp when the active topic session started or null
+ * @param expectation - A snapshot captured before the write decision; omitted reads
+ *   the target now, which is correct only when no prior decision depends on it
  * @returns Absolute path to `hot.md`
  * @example
  * ```typescript
@@ -213,7 +251,8 @@ export async function updateHotMemory(
   lastSessionId: string | null,
   activeTopicId: string | null,
   summaryBody: string,
-  startedAt: string | null = null
+  startedAt: string | null = null,
+  expectation?: HotMemoryWriteExpectation
 ): Promise<string> {
   const paleeDir = getPaleeDir(vaultPath);
   const hotPath = path.join(paleeDir, 'hot.md');
@@ -245,13 +284,21 @@ export async function updateHotMemory(
   // `session start` invocations each expecting no `hot.md` let the loser silently
   // overwrite the winner's just-created file (#327).
   let expectExists = true;
-  try {
-    expectedFingerprint = computeFingerprint(fs.readFileSync(hotPath, 'utf8'));
-  } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      expectExists = false;
-    } else {
-      throw err;
+  if (expectation !== undefined) {
+    // A caller that decided what to write from an earlier read owns that
+    // snapshot: any write between the decision and here must make this OCC check
+    // fail, not validate the write against the newer bytes.
+    expectedFingerprint = expectation.fingerprint;
+    expectExists = expectation.expectExists;
+  } else {
+    try {
+      expectedFingerprint = computeFingerprint(fs.readFileSync(hotPath, 'utf8'));
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        expectExists = false;
+      } else {
+        throw err;
+      }
     }
   }
 
@@ -800,15 +847,30 @@ export async function rebuildHotAndIndex(
   // The caller's event is the authority on these two fields; everything else
   // (body, `started_at`) still comes from the one snapshot above, so hot.md and
   // index.md keep describing the same set of sessions.
-  if (options.endingTopicId !== undefined && derived.activeTopicId === options.endingTopicId) {
-    // Clearing is per session instance, not per topic: a newer same-topic start
-    // may already own the marker, and blanking the projection then would hide a
-    // session that is still active from every hot.md reader while the marker
-    // still authorizes it.
-    const ownsMarker =
-      options.endingSessionId === undefined ||
-      readActiveSession(vaultPath)?.session_id === options.endingSessionId;
-    if (ownsMarker) derived.activeTopicId = null;
+  let hotExpectation: HotMemoryWriteExpectation | undefined;
+  if (options.endingTopicId !== undefined) {
+    // Capture the projection before deciding what to write. The write below
+    // carries this exact fingerprint, so a concurrent writer that lands between
+    // the decision and the write makes the OCC check fail instead of having its
+    // version validated as our own.
+    hotExpectation = captureHotMemoryExpectation(vaultPath);
+    const markerNow = readActiveSession(vaultPath);
+    if (options.endingSessionId === undefined || markerNow === null) {
+      // The ending session's marker is gone (a concurrent end won) or the caller
+      // has no instance to own it: the projection must clear.
+      derived.activeTopicId = null;
+    } else if (markerNow.session_id === options.endingSessionId) {
+      derived.activeTopicId = null;
+    } else {
+      // A newer session owns the marker. Preserve *its* projection, not the one
+      // the earlier scan derived: blanking it would hide a live session from
+      // every hot.md reader, and writing the stale topic would be just as wrong.
+      derived.activeTopicId = markerNow.topic_id || null;
+      const markerStartMs = Date.parse(markerNow.started_at.trim());
+      if (!Number.isNaN(markerStartMs)) {
+        derived.startedAt = new Date(markerStartMs).toISOString();
+      }
+    }
   }
   if (options.lastSessionId !== undefined) {
     derived.lastSessionId = options.lastSessionId;
@@ -819,7 +881,8 @@ export async function rebuildHotAndIndex(
     derived.lastSessionId,
     derived.activeTopicId,
     derived.body,
-    derived.startedAt
+    derived.startedAt,
+    hotExpectation
   );
 
   await regenerateIndex(vaultPath, scanned);
