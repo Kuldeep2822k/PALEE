@@ -427,7 +427,7 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       // would claim a deletion that never happened.
       assert.deepStrictEqual(
         endWarnings,
-        [`⚠ Draft ${draftName} is locked by another process and was left in place.`],
+        [`⚠ Draft ${draftName} is locked by another process and was left in place. Run "palee session start -i" to Save or Discard it.`],
         'the retained draft is named, with its real reason'
       );
       assert.deepStrictEqual(endConsumed, [], 'a retained draft was not consumed');
@@ -660,7 +660,7 @@ describe('Tier 2: Boundary & Corner Cases', () => {
 
       const afterEndSessions = env.listSessions();
       assert.deepStrictEqual(afterEndSessions.confirmed, afterStartSessions.confirmed, 'session end must not create a second completed note');
-      assert.deepStrictEqual(afterEndSessions.drafts, [], 'the recorded checkpoint is retired');
+      assert.deepStrictEqual(afterEndSessions.drafts, afterStartSessions.drafts, 'the checkpoint is left for Save recovery');
       assert.strictEqual(fs.existsSync(activeMarkerPath), false);
       const index = env.readSessionIndex();
       assert.ok(index !== null);

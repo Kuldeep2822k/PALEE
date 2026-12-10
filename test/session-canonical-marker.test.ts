@@ -178,7 +178,7 @@ describe('Session canonical-marker semantics', () => {
     assert.strictEqual(fs.existsSync(markerPath), false);
   });
 
-  test('a retried end acknowledges the recorded note and retires the revisions that note recorded', async () => {
+  test('a retried end acknowledges the recorded note and leaves its checkpoint for recovery', async () => {
     const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
     fs.mkdirSync(sessionsDir, { recursive: true });
     const draftPath = path.join(sessionsDir, 'DRAFT-S-retire01.md');
@@ -200,7 +200,7 @@ describe('Session canonical-marker semantics', () => {
     await sessionCommand('end', {});
     assert.strictEqual(process.exitCode, undefined);
     assert.match(capturedLogs.join('\n'), /Session already recorded: S-retire01/);
-    assert.strictEqual(fs.existsSync(draftPath), false, 'the recorded revision is retired on acknowledgement');
+    assert.strictEqual(fs.existsSync(draftPath), true, 'the checkpoint is left in place: the note holds markers, not its notes');
     assert.strictEqual(fs.existsSync(path.join(vaultDir, '.palee', 'active-session.md')), false, 'and the marker is cleared');
   });
 
@@ -364,10 +364,10 @@ describe('Session canonical-marker semantics', () => {
 
     assert.strictEqual(process.exitCode, undefined, 'a consumed draft must not hide the recorded completion');
     assert.match(capturedLogs.join('\n'), /Session already recorded: S-left0001/);
-    assert.strictEqual(fs.existsSync(draftPath), false, 'the acknowledgement retires the recorded revision');
+    assert.strictEqual(fs.existsSync(draftPath), true, 'the acknowledgement keeps the checkpoint for Save recovery');
   });
 
-  test('a locked checkpoint keeps the marker retryable until retirement succeeds', async () => {
+  test('an acknowledgement leaves a locked checkpoint in place and clears the marker', async () => {
     const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
     fs.mkdirSync(sessionsDir, { recursive: true });
     const draftPath = path.join(sessionsDir, 'DRAFT-S-lock0001.md');
@@ -392,20 +392,12 @@ describe('Session canonical-marker semantics', () => {
     try {
       await sessionCommand('end', {});
       assert.strictEqual(process.exitCode, undefined);
-      assert.strictEqual(fs.existsSync(markerPath), true, 'the marker is the retry token while retirement is pending');
-      assert.match(
-        capturedWarnings.join('\n'),
-        /left in place/,
-        'the blocked retirement is reported with its real cause'
-      );
+      assert.strictEqual(fs.existsSync(markerPath), false, 'the marker clears: no cleanup is attempted');
+      assert.strictEqual(fs.existsSync(draftPath), true, 'the checkpoint stays for Save recovery');
+      assert.match(capturedWarnings.join('\n'), /left in place/, 'the retained checkpoint is reported');
     } finally {
       lock.release();
     }
-
-    await sessionCommand('end', {});
-    assert.strictEqual(process.exitCode, undefined);
-    assert.strictEqual(fs.existsSync(draftPath), false, 'the retry finishes the retirement');
-    assert.strictEqual(fs.existsSync(markerPath), false, 'and only then clears the marker');
   });
 
   test('an ending rebuild clears the projection when the marker vanished after the scan', async () => {
@@ -520,15 +512,11 @@ describe('Session canonical-marker semantics', () => {
     }
   });
 
-  test('an acknowledgement with a cleanup error signals partial import and keeps the marker', async () => {
+  test('an acknowledgement never unlinks the checkpoint its note names', async () => {
     const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
     fs.mkdirSync(sessionsDir, { recursive: true });
     const draftPath = path.join(sessionsDir, 'DRAFT-S-err00001.md');
-    fs.writeFileSync(
-      draftPath,
-      '---\npalee_schema: 1\nsession_id: DRAFT-S-err00001\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nUnreadable at retirement\n',
-      'utf8'
-    );
+    fs.writeFileSync(draftPath, '---\npalee_schema: 1\nsession_id: DRAFT-S-err00001\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nUnreadable at retirement\n', 'utf8');
     const fingerprint = computeFingerprint(fs.readFileSync(draftPath, 'utf8'));
     const started = new Date(Date.now() - 60_000).toISOString();
     await seedCompleted(
@@ -539,24 +527,13 @@ describe('Session canonical-marker semantics', () => {
     );
     await seedMarker('S-err00001', 'T-A', started);
     const markerPath = path.join(vaultDir, '.palee', 'active-session.md');
-    const originalUnlink = fs.unlinkSync;
-    fs.unlinkSync = ((target: any) => {
-      if (String(target).endsWith('DRAFT-S-err00001.md')) {
-        const err = new Error('EACCES: permission denied') as NodeJS.ErrnoException;
-        err.code = 'EACCES';
-        throw err;
-      }
-      return originalUnlink(target);
-    }) as typeof fs.unlinkSync;
-    try {
-      await sessionCommand('end', {});
-    } finally {
-      fs.unlinkSync = originalUnlink;
-    }
 
-    assert.strictEqual(process.exitCode, 1, 'a failed unlink is a partial import, not success');
-    assert.strictEqual(fs.existsSync(markerPath), true, 'the marker stays for the retry');
-    assert.match(capturedWarnings.join('\n'), /could not be cleaned up/);
+    await sessionCommand('end', {});
+
+    assert.strictEqual(process.exitCode, undefined);
+    assert.strictEqual(fs.existsSync(markerPath), false, 'the marker is cleared');
+    assert.strictEqual(fs.existsSync(draftPath), true, 'the checkpoint is the only copy of its notes and stays');
+    assert.match(capturedWarnings.join("\\n"), /left in place/);
   });
 
   test('a deleted topic ID does not bind the retry to a live successor it substrings', async () => {
@@ -610,7 +587,7 @@ describe('Session canonical-marker semantics', () => {
 
     assert.strictEqual(process.exitCode, undefined);
     assert.match(capturedLogs.join('\n'), /Session already recorded: S-moved001/);
-    assert.strictEqual(fs.existsSync(draftPath), false, 'the pending revision is retired by the acknowledgement');
+    assert.strictEqual(fs.existsSync(draftPath), true, 'the pending checkpoint stays for Save recovery');
   });
 
   test('the marker publication refuses an ID that completes after the final check', async () => {
@@ -619,7 +596,21 @@ describe('Session canonical-marker semantics', () => {
     await updateHotMemory(vaultDir, null, 'T-A', 'Notes', started);
     const completedNote = `---\npalee_schema: 1\nsession_id: S-guard-race\ntopic_id: T-A\nstatus: completed\nstarted_at: "${started}"\nended_at: "${started}"\nduration_minutes: 0\n---\n# Completed\n`;
     const originalRead = fs.readFileSync;
+    const originalRename = fs.renameSync;
+    const publishedIds: string[] = [];
     let noteReads = 0;
+    fs.renameSync = ((from: any, to: any) => {
+      if (String(to).endsWith('active-session.md')) {
+        try {
+          const fm = parseFrontmatter(originalRead(from, 'utf8')).frontmatter;
+          const id = fm && typeof fm.session_id === 'string' ? fm.session_id : '';
+          if (id) publishedIds.push(id);
+        } catch {
+          // Temp unreadable: the final marker assertion still covers the result.
+        }
+      }
+      return originalRename(from, to);
+    }) as typeof fs.renameSync;
     fs.readFileSync = ((filePath: any, options?: any) => {
       if (String(filePath).endsWith('S-guard-race.md')) {
         noteReads += 1;
@@ -638,10 +629,12 @@ describe('Session canonical-marker semantics', () => {
       await sessionCommand('start', { topic: 'T-A' });
     } finally {
       fs.readFileSync = originalRead;
+      fs.renameSync = originalRename;
     }
 
     assert.ok(noteReads >= 2, 'fixture setup: the re-check saw the note before publication');
     assert.strictEqual(process.exitCode, undefined);
+    assert.ok(!publishedIds.includes('S-guard-race'), 'no marker rename publishes the completed ID');
     const marker = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'active-session.md'), 'utf8'));
     assert.notStrictEqual(
       marker.frontmatter?.session_id,
@@ -684,7 +677,7 @@ describe('Session canonical-marker semantics', () => {
       await sessionCommand('end', { topic: 'T-A' });
       assert.strictEqual(process.exitCode, undefined);
       assert.match(capturedLogs.join('\n'), /Session already recorded: S-retained1/);
-      assert.strictEqual(fs.existsSync(draftPath), false, 'the recorded checkpoint is retired');
+      assert.strictEqual(fs.existsSync(draftPath), true, 'the recorded checkpoint stays for Save recovery');
       assert.strictEqual(
         fs.existsSync(path.join(sessionsDir, 'S-live-owner.md')),
         false,
@@ -752,7 +745,7 @@ describe('Session canonical-marker semantics', () => {
       await sessionCommand('end', { topic: 'T-A' });
       assert.strictEqual(process.exitCode, undefined);
       assert.match(capturedLogs.join('\n'), /Session already recorded: S-ack-old/);
-      assert.strictEqual(fs.existsSync(draftPath), false, 'the checkpoint is retired');
+      assert.strictEqual(fs.existsSync(draftPath), true, 'the checkpoint stays for Save recovery');
       const marker = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'active-session.md'), 'utf8'));
       assert.strictEqual(marker.frontmatter?.session_id, 'S-marker-b');
       assert.strictEqual(marker.frontmatter?.topic_id, 'T-B');
@@ -787,7 +780,7 @@ describe('Session canonical-marker semantics', () => {
 
     assert.strictEqual(process.exitCode, undefined);
     assert.match(capturedLogs.join('\n'), /Session already recorded: S-pending-old/);
-    assert.strictEqual(fs.existsSync(draftPath), false, 'the pending checkpoint is retired');
+    assert.strictEqual(fs.existsSync(draftPath), true, 'the pending checkpoint stays for Save recovery');
   });
 
   test('a continuation that completes after publication gets its own marker', async () => {
@@ -869,7 +862,7 @@ describe('Session canonical-marker semantics', () => {
       fs.renameSync = originalRename;
     }
 
-    assert.strictEqual(process.exitCode, undefined);
+    assert.strictEqual(process.exitCode, 4, 'the losing start reports the conflict instead of success');
     const marker = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'active-session.md'), 'utf8'));
     assert.strictEqual(marker.frontmatter?.session_id, 'S-concurrent-start', 'the concurrent marker wins');
     assert.strictEqual(marker.frontmatter?.topic_id, 'T-B');

@@ -253,7 +253,8 @@ export async function updateHotMemory(
   activeTopicId: string | null,
   summaryBody: string,
   startedAt: string | null = null,
-  expectation?: HotMemoryWriteExpectation
+  expectation?: HotMemoryWriteExpectation,
+  onCommitted?: (expectation: HotMemoryWriteExpectation) => void
 ): Promise<string> {
   const paleeDir = getPaleeDir(vaultPath);
   const hotPath = path.join(paleeDir, 'hot.md');
@@ -304,6 +305,10 @@ export async function updateHotMemory(
   }
 
   await atomicWrite(vaultPath, hotPath, content, expectedFingerprint, { expectExists });
+  // The exact bytes this write committed, regardless of any later writer: a
+  // caller repairing this projection must bind its next write to this version,
+  // not to whatever a re-read happens to see.
+  onCommitted?.({ fingerprint: computeFingerprint(content), expectExists: true });
   return hotPath;
 }
 
@@ -887,6 +892,7 @@ export async function rebuildHotAndIndex(
   // no longer names the topic captured by the caller, another process has
   // already moved it on and the preservation is dropped.
   let preserveActiveTopicId = options.preserveActiveTopicId;
+  let preserveStartedAt = options.preserveStartedAt ?? null;
   if (preserveActiveTopicId !== undefined) {
     try {
       const content = fs.readFileSync(path.join(getPaleeDir(vaultPath), 'hot.md'), 'utf8');
@@ -894,10 +900,17 @@ export async function rebuildHotAndIndex(
       const active = frontmatter && typeof frontmatter.active_topic === 'string'
         ? frontmatter.active_topic.trim()
         : '';
-      if (active !== preserveActiveTopicId) {
-        preserveActiveTopicId = undefined;
-      } else {
+      const started = frontmatter && typeof frontmatter.started_at === 'string'
+        ? frontmatter.started_at.trim()
+        : null;
+      if (active.length > 0) {
+        // Keep whatever the same snapshot now names — the captured topic or a
+        // newer markerless start that landed first — instead of clearing it.
+        preserveActiveTopicId = active;
+        preserveStartedAt = started;
         hotExpectation = { fingerprint: computeFingerprint(content), expectExists: true };
+      } else {
+        preserveActiveTopicId = undefined;
       }
     } catch {
       preserveActiveTopicId = undefined;
@@ -946,7 +959,7 @@ export async function rebuildHotAndIndex(
     // fingerprint, so an end that removed this legacy topic meanwhile conflicts
     // instead of being undone by the restoration.
     derived.activeTopicId = preserveActiveTopicId;
-    derived.startedAt = options.preserveStartedAt ?? null;
+    derived.startedAt = preserveStartedAt;
   }
 
   await updateHotMemory(

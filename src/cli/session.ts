@@ -318,7 +318,7 @@ function reportDraftCleanup(
   for (const entry of retained) {
     const name = sanitizeForDisplay(path.basename(entry.path));
     if (entry.reason === 'locked') {
-      warn(`⚠ Draft ${name} is locked by another process and was left in place.`);
+      warn(`⚠ Draft ${name} is locked by another process and was left in place. Run "palee session start -i" to Save or Discard it.`);
     } else if (entry.reason === 'fingerprint_mismatch') {
       warn(`⚠ Draft ${name} changed after this session recorded it and was left in place.`);
     } else if (entry.reason === 'unverified') {
@@ -394,50 +394,30 @@ async function acknowledgeRecordedSession(
       : {}),
   });
 
-  // Retire exactly the revisions this note records as consumed. A legacy
-  // path-only marker carries no revision and is ignored; a checkpoint whose
-  // bytes no longer match the recorded fingerprint is retained by
-  // `deleteTopicDrafts`, which is what keeps a later draft alive. A retirement
-  // blocked by a live lock is retryable only while the marker survives, so it is
-  // decided before the marker is cleared.
-  let consumedDraftNames: string[] = [];
-  let retirementPending = false;
+  // Acknowledging a recorded end must not retire the checkpoints its note
+  // names. The note records each checkpoint's marker, not its notes, so an
+  // unchanged checkpoint may be the only copy of the learner's text; the old
+  // acknowledgment left it in place for Save recovery. Report them and clear
+  // only the marker; a read failure is the same partial-import signal the
+  // normal end raises.
+  const consumedDraftNames: string[] = [];
   try {
     const recorded = getRecordedDraftCheckpoints(vaultPath, sessionId);
-    if (recorded.length > 0) {
-      const cleanup = deleteTopicDrafts(
-        vaultPath,
-        topicId,
-        recorded.map((entry) => entry.path),
-        new Map(recorded.map((entry) => [entry.path, entry.fingerprint]))
+    for (const entry of recorded) {
+      const name = sanitizeForDisplay(path.basename(entry.path));
+      warn(
+        `⚠ Draft ${name} was left in place: the completion note records only its checkpoint marker, not its notes.`
       );
-      consumedDraftNames = cleanup.deleted.map((draftPath) => path.basename(draftPath));
-      reportDraftCleanup(cleanup.errors, cleanup.retained, warn);
-      if (cleanup.errors.length > 0) {
-        // The note is recorded, but a checkpoint unlink/read failed: the same
-        // partial-import signal the normal end raises. Deliberate retention
-        // (`locked`, `fingerprint_mismatch`, `not_a_draft`) stays exit 0 and is
-        // reported with its own warning.
-        process.exitCode = ExitCode.PartialImport;
-      }
-      retirementPending =
-        cleanup.errors.length > 0 || cleanup.retained.some((entry) => entry.reason === 'locked');
     }
   } catch (err: unknown) {
-    retirementPending = true;
+    process.exitCode = ExitCode.PartialImport;
     warn(
-      `⚠ Warning: the completed session's note could not be read to retire its checkpoints ` +
-        `(${(err as Error).message}). The drafts were left in place.`
+      `⚠ Warning: the completed session's note could not be read to list its checkpoints ` +
+        `(${(err as Error).message}).`
     );
   }
 
-  if (retirementPending) {
-    // Keeping the marker is the retry token: the next end resolves this session
-    // from it and runs the same acknowledgement again.
-    warn(
-      '⚠ Warning: a recorded draft could not be retired; the active-session marker was left in place so a later "session end" can finish the cleanup.'
-    );
-  } else {
+  {
     const clearResult = await clearActiveSession(vaultPath, sessionId);
     if (clearResult === 'locked') {
       warn(
@@ -464,7 +444,7 @@ async function acknowledgeRecordedSession(
   console.log(`✓ Session already recorded: ${sessionId}`);
   console.log(`  Path: ${path.relative(vaultPath, sessionPath)}`);
   for (const name of consumedDraftNames) {
-    console.log(`✓ Consumed draft ${name}`);
+    console.log(`✓ Consumed draft ${sanitizeForDisplay(name)}`);
   }
   console.log('✓ Working memory (hot.md) and index (index.md) updated.');
 }
@@ -1025,12 +1005,15 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           lastSessionToPersist = activeSession.session_id;
         }
 
+        let publishedHotExpectation: ReturnType<typeof captureHotMemoryExpectation> | undefined;
         await updateHotMemory(
           vaultPath,
           lastSessionToPersist,
           resolvedTopic,
           body || '',
-          startedAtToPersist
+          startedAtToPersist,
+          undefined,
+          (committed) => { publishedHotExpectation = committed; }
         );
         let refreshed = readHotMemory(vaultPath);
         if (refreshed.state === 'missing') {
@@ -1039,6 +1022,8 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           // unguarded readFileSync (exit 5) — preserve that outcome.
           throw new Error('.palee/hot.md disappeared after session start write');
         }
+        // `publishedHotExpectation` is the exact projection this start's write
+        // committed; repair writes are bound to it, never to a later re-read.
         // Re-check reuse after publishing hot.md: an overlapping end can commit
         // the marker's note while this start waits on the hot.md lock. Reuse was
         // decided before that write, so publishing a now-completed ID would make
@@ -1121,6 +1106,17 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
             }
           }
           if (!completed) throw err;
+          // A marker conflict can also mean another start replaced the marker;
+          // only a marker that still names this attempt's ID is a spent-ID
+          // retry. A lost marker fails the start instead of overwriting it.
+          const markerNow = readActiveSession(vaultPath);
+          if (markerNow?.session_id !== sessionIdToPersist) {
+            const conflict = new Error(
+              'OCC conflict: marker replaced by another start'
+            ) as NodeJS.ErrnoException & { code: string };
+            conflict.code = 'ECONFLICT';
+            throw conflict;
+          }
           // The ID completed between the final note check and the marker lock:
           // publishing it would recreate a completed session's marker, so mint a
           // fresh one and publish that instead. Re-point last_session at the note
@@ -1132,12 +1128,10 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
             sessionIdToPersist,
             resolvedTopic,
             refreshed.body || '',
-            startedAtToPersist
+            startedAtToPersist,
+            publishedHotExpectation
           );
           refreshed = readHotMemory(vaultPath);
-          // A marker conflict can also mean another start replaced the marker;
-          // publish the fresh ID only while the marker this attempt wrote is
-          // still current. A lost marker is not a spent ID.
           const spentAttemptId = sessionIdToPersist;
           sessionIdToPersist = generateSessionId();
           await writeActiveSession(
@@ -1160,47 +1154,36 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           if (spentAfterPublish) {
             const spentId = sessionIdToPersist;
             const markerNow = readActiveSession(vaultPath);
-            if (markerNow?.session_id === spentId) {
-              startedAtToPersist = new Date().toISOString();
-              // Bind the handoff write to the projection this repair observed:
-              // if the spent session's end has already cleared hot.md, the write
-              // conflicts instead of resurrecting an ended active topic.
-              const hotExpectation = captureHotMemoryExpectation(vaultPath);
-              let linked = true;
-              try {
-                await updateHotMemory(
-                  vaultPath,
-                  spentId,
-                  resolvedTopic,
-                  refreshed.body || '',
-                  startedAtToPersist,
-                  hotExpectation
-                );
-              } catch (err: unknown) {
-                if ((err as { code?: string }).code === 'ECONFLICT') {
-                  linked = false;
-                } else {
-                  throw err;
-                }
-              }
-              if (linked) {
-                const freshId = generateSessionId();
-                try {
-                  // Only repair the marker this start published. A concurrent
-                  // start that already replaced it has reported success; its
-                  // marker stays.
-                  await writeActiveSession(
-                    vaultPath,
-                    { session_id: freshId, ...markerPayload() },
-                    { beforeCommit: assertMarkerStill(spentId) }
-                  );
-                  sessionIdToPersist = freshId;
-                } catch (err: unknown) {
-                  if ((err as { code?: string }).code !== 'ECONFLICT') throw err;
-                }
-              }
+            if (markerNow?.session_id !== spentId) {
+              // A concurrent start already owns the marker; this start did not
+              // take effect. Fail instead of reporting a live continuation.
+              const conflict = new Error(
+                'OCC conflict: session start marker was replaced'
+              ) as NodeJS.ErrnoException & { code: string };
+              conflict.code = 'ECONFLICT';
+              throw conflict;
             }
+            startedAtToPersist = new Date().toISOString();
+            // Bound to the projection this start wrote before the end could
+            // clear it. A conflict means the session is over: do not repair.
+            await updateHotMemory(
+              vaultPath,
+              spentId,
+              resolvedTopic,
+              refreshed.body || '',
+              startedAtToPersist,
+              publishedHotExpectation
+            );
             refreshed = readHotMemory(vaultPath);
+            const freshId = generateSessionId();
+            // Fails (rather than overwriting) if another start took the marker
+            // after this write; the start must not claim success then.
+            await writeActiveSession(
+              vaultPath,
+              { session_id: freshId, ...markerPayload() },
+              { beforeCommit: assertMarkerStill(spentId) }
+            );
+            sessionIdToPersist = freshId;
           }
         }
         frontmatter = refreshed.frontmatter;

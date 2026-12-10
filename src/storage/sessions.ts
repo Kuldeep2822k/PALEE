@@ -162,7 +162,7 @@ function loadSessions(
     // filenames are session notes; the stem is the ID signal.
     if (!isDraft && !isConfirmed) continue;
 
-    const filePath = path.join(sessionsDir, file);
+    const filePath = path.resolve(sessionsDir, file);
     const sessionId = file.slice(0, -'.md'.length);
     const relPath = relativeVaultPath(vaultPath, filePath);
 

@@ -697,8 +697,8 @@ describe('Session CLI Coverage', () => {
     assert.strictEqual(confirmed.length, 1);
     assert.strictEqual(
       fs.existsSync(path.join(vaultDir, '.palee', 'sessions', 'DRAFT-S-retry.md')),
-      false,
-      'the recorded checkpoint is retired by the acknowledgement'
+      true,
+      'the acknowledgement leaves the checkpoint for Save recovery'
     );
   });
 
