@@ -357,22 +357,14 @@ export async function writeSessionNote(
     frontmatterObj.duration_minutes = fullData.duration_minutes;
   }
   const content = updateFrontmatter(`# Session: ${fullData.session_id}\n\n${bodyContent.trim()}`, frontmatterObj);
-  let expectedFingerprint: string | null = null;
-  // Absence is an expectation the write carries, not a null fingerprint: a null
-  // fingerprint skipped `atomicWrite`'s whole OCC block, so a concurrent creator's
-  // fresh file was overwritten with no conflict (#327).
-  let expectExists = true;
-  try {
-    expectedFingerprint = computeFingerprint(fs.readFileSync(filePath, 'utf8'));
-  } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      expectExists = false;
-    } else {
-      throw err;
-    }
-  }
-
-  await atomicWrite(vaultPath, filePath, content, expectedFingerprint, { expectExists });
+  // A session ID is a write-once completion record. The note is only ever
+  // created, never replaced: taking the target's own fingerprint (as this writer
+  // used to) let a second `session end` that passed the early completion check
+  // snapshot the already-written note and overwrite it, so the OCC check
+  // protected the second writer's snapshot but not the completion itself. A
+  // create-only claim makes that writer fail with ECONFLICT instead, which the
+  // caller can acknowledge as an already-recorded end.
+  await atomicWrite(vaultPath, filePath, content, null, { expectExists: false });
   return filePath;
 }
 

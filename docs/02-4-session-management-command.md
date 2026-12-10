@@ -32,7 +32,7 @@ When running commands that require an active study target (`start`, `draft`, `en
 
 1. **CLI Flag Resolution**: An explicit `--topic <query>` is resolved against the vault through the shared `resolveTopicQuery` resolver that `review` and `assess` use — an exact `palee_id` wins outright, otherwise a partial ID or case-insensitive title substring must match exactly one topic, and only if nothing matched at all is the query compared to the note's exact vault path (the identifier `next` and `plan` print, #313). The session is then recorded against that topic's canonical `palee_id`, never the raw argument (#302).
 2. **Sentinel**: A `--topic` of `(none)` (whitespace tolerated) means "no topic" and is not looked up.
-3. **Working Memory Inspection**: With no flag, the target is the `active_topic` frontmatter property of `.palee/hot.md`. That value is not re-resolved: `hot.md` is canonical, and refusing to end a session because its note was renamed or deleted since the session started would discard recorded work.
+3. **Canonical Marker**: With no flag, `.palee/active-session.md` — the in-progress marker — names the session's topic. It is not re-resolved: refusing to end a session because its note was renamed or deleted since the session started would discard recorded work. `hot.md`'s `active_topic` is the fallback only for a vault that predates the marker; as a derived view it never overrides a marker that names a session.
 4. **Refusal**: A `--topic` that matches no topic, or matches several, terminates with exit code `2` and lists the candidates (the same refusal `review` gives for the identical string). A `start`/`draft`/`end` with neither a flag nor an active topic terminates with exit code `2`; a refused `start` creates no new active session and prints no success banner (#546).
 
 ---
@@ -122,7 +122,7 @@ palee session draft --topic "T-20260814T120000-abcd"
 
 ### 3. `palee session end`
 Concludes the study period, calculates actual elapsed time, and formalizes the session:
-- Resolves the target topic ID against the vault (via `--topic` or `hot.md`) and exits `2` when the flag names no single topic, before any session note is written.
+- Resolves the target topic ID against the vault (via `--topic`, the active-session marker, or `hot.md` as a pre-marker fallback) and exits `2` when the flag names no single topic, before any session note is written.
 - **3-Tier Start Timestamp Recovery Algorithm**:
   - **Tier 1 (Topic Draft Checkpoints)**: Queries `getTopicDrafts(vaultPath, topicId)` for drafts matching the topic, excluding checkpoints already recorded as consumed by completed sessions (`Draft checkpoint: <filename> [fingerprint: <hash>]` — so a checkpoint refreshed at the same path with new content is treated as unconsumed, while legacy path-only markers without a fingerprint remain conservatively consumed), then sorts chronologically to recover the earliest `started_at`.
   - **Tier 2 (Active Working Memory)**: Reads `started_at` from `.palee/hot.md` if `active_topic` matches the session topic.
@@ -136,6 +136,8 @@ Concludes the study period, calculates actual elapsed time, and formalizes the s
 - Generates a confirmed session ID (`S-YYYYMMDDTHHMMSS-<hex>.md`) and writes the permanent session note via `writeSessionNote()` containing `started_at`, `ended_at`, `duration_minutes`, and `status: 'completed'`.
 - Deletes the draft checkpoints this session consumed via storage helper `deleteTopicDrafts(vaultPath, topicId, draftPaths, expectedFingerprints)` — the exact checkpoints the session note records above. Each fingerprint comes from the session's scan and is rechecked under the target lock before deletion. A draft created or refreshed after that scan survives for the session that holds it, and a draft whose target lock a live writer holds is left in place and reported with `⚠` rather than counted as deleted.
 - Executes `rebuildHotAndIndex()` to refresh `hot.md` and `index.md`.
+- A retried `session end` whose completion note already exists acknowledges it instead of minting a second note: the ended topic is cleared from `hot.md`, the marker is removed only if it still names that session (the clear is a compare-and-delete under the marker lock), and the checkpoints the note recorded are retired against their recorded revisions — a draft created or changed since that end survives. The completion note itself is write-once: a second writer at the same session ID conflicts and takes the acknowledgement path instead of replacing the committed note.
+- A marker whose clear was skipped because a live writer held its lock is left in place with a `⚠` warning; the retry above finishes the clear. A later `session start` on another topic carries a completed-but-unacknowledged marker's session ID into `hot.md` as `last_session`, so the old end's retry can still find and acknowledge its note after the marker is replaced.
 
 ```bash
 # Finalize the current study session
@@ -166,7 +168,7 @@ The following table lists all supported arguments and options for `palee session
 | :--- | :--- | :--- | :--- | :--- |
 | `<action>` | `string` | **Required** | Session action to perform: `start`, `draft`, `end`, or `list`. | `palee session start` |
 | `-i, --interactive` | `boolean` | `false` | Enable interactive prompt mode for draft recovery during `palee session start`. | `palee session start -i` |
-| `--topic <query>` | `string` | `undefined` | Target topic, resolved against the vault like `review`'s argument: an exact `palee_id`, or a unique ID/title substring. Overrides the `active_topic` defined in `.palee/hot.md`; `(none)` selects no topic. | `palee session end --topic "T-01"` |
+| `--topic <query>` | `string` | `undefined` | Target topic, resolved against the vault like `review`'s argument: an exact `palee_id`, or a unique ID/title substring. Overrides the active-session marker (`hot.md` is the pre-marker fallback); `(none)` selects no topic. | `palee session end --topic "T-01"` |
 | `--json` | `boolean` | `false` | Output results as structured JSON. Every action answers exactly one document on stdout — `start` → `status: "started"`, `draft` → `"drafted"`, `end` → `"recorded"` or `"already_recorded"`, `list` → `{confirmed, drafts, total_confirmed, total_drafts}`, and unconfirmed checkpoints on `start` → `"drafts_pending"` — while refusals put `{error}` on `stderr` at exit `2`. Per-line notices and warnings are fields inside the document (`consumed_drafts`, `warnings`), never prose above it, so `2>&1` stays parseable. | `palee session start --json` |
 
 ---

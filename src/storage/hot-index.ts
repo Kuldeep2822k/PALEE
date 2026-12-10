@@ -312,13 +312,29 @@ export async function writeActiveSession(
 /**
  * Removes the canonical in-progress marker after the session is recorded.
  *
+ * @param vaultPath - Vault root path
+ * @param expectedSessionId - Session ID the caller read and intends to clear
+ * @returns `cleared` when this call removed the marker; `absent` when it was
+ *   already gone; `locked` when a live writer holds the marker's target lock;
+ *   `different` when the marker now names another session or cannot be read
  * @remarks
  * The unlink runs under the marker's target lock — the same one
  * `writeActiveSession`'s `atomicWrite` takes. A lock held by a live writer is
  * not an error here: the clear is skipped and a later `session end` re-clears
  * through the already-recorded path.
+ *
+ * Ownership is verified *after* the lock is taken. Reading the marker before
+ * the lock is not enough: a concurrent `session start` can install a new
+ * marker between that read and this unlink, and the lock only serializes the
+ * file operations — it does not prove the session the caller read is still the
+ * one on disk. Passing the expected ID therefore turns the clear into a
+ * compare-and-delete. A marker owned by another session is left untouched and
+ * reported as `different`, never deleted.
  */
-export async function clearActiveSession(vaultPath: string): Promise<void> {
+export async function clearActiveSession(
+  vaultPath: string,
+  expectedSessionId?: string
+): Promise<'cleared' | 'absent' | 'locked' | 'different'> {
   // `getPaleeDir`, not a bare `path.join` (#544): with `.palee` planted as a
   // junction the unguarded `unlinkSync` deleted the marker outside the vault.
   // The containment assertion runs before the `mkdirSync` and before the `Lock`
@@ -339,14 +355,30 @@ export async function clearActiveSession(vaultPath: string): Promise<void> {
       await lock.acquire();
       lockAcquired = true;
     } catch (err: unknown) {
-      if (isConflictError(err)) return;
+      if (isConflictError(err)) return 'locked';
       throw err;
+    }
+    // Re-read under the lock. When the caller names the session it read, the
+    // marker must still be that session: `readActiveSession` returning null is
+    // ambiguous (gone, or present with frontmatter this build does not accept),
+    // so an existing-but-unreadable marker is never unlinked on behalf of an
+    // owner it cannot prove. A caller with no expected ID (the historical
+    // contract) clears whatever the target path holds, including a corrupt
+    // marker that recovery needs gone.
+    const current = expectedSessionId === undefined ? null : readActiveSession(vaultPath);
+    if (current === null && expectedSessionId !== undefined) {
+      return fs.existsSync(statePath) ? 'different' : 'absent';
+    }
+    if (current !== null && expectedSessionId !== undefined && current.session_id !== expectedSessionId) {
+      return 'different';
     }
     try {
       fs.unlinkSync(statePath);
     } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 'absent';
+      throw err;
     }
+    return 'cleared';
   } finally {
     if (lockAcquired) {
       lock.release();

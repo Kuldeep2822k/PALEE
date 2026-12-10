@@ -64,6 +64,7 @@ export {
   deleteTopicDrafts,
   recoverDraft,
   formatCheckpointMarker,
+  getRecordedDraftCheckpoints,
   checkpointMarkerPrefix,
   checkpointMarkerLine,
   isVersionedCheckpointMarker,

@@ -1,0 +1,280 @@
+import { test, describe, before, after, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { sessionCommand } from '../src/cli/session';
+import { saveConfig } from '../src/cli/config';
+import {
+  computeFingerprint,
+  formatCheckpointMarker,
+  parseFrontmatter,
+  updateHotMemory,
+  clearActiveSession,
+  writeActiveSession,
+  writeSessionNote,
+} from '../src/storage';
+
+/**
+ * Session state is two files: `.palee/active-session.md` is canonical, and
+ * `.palee/hot.md` is its derived view. These tests pin the cases where they
+ * disagree: an interrupted `session start` (hot written, marker not), an
+ * interrupted `session end` (note written, marker not cleared), and a later
+ * start that replaces a completed marker. Every assertion is against the
+ * file/CLI state a learner would see, not an internal helper.
+ */
+describe('Session canonical-marker semantics', () => {
+  let tempDir: string;
+  let vaultDir: string;
+  let prevConfigDir: string | undefined;
+  let capturedLogs: string[];
+  let capturedWarnings: string[];
+  let originalLog: typeof console.log;
+  let originalWarn: typeof console.warn;
+
+  before(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-session-marker-'));
+    vaultDir = path.join(tempDir, 'vault');
+    fs.mkdirSync(vaultDir, { recursive: true });
+    prevConfigDir = process.env.PALEE_CONFIG_DIR;
+    process.env.PALEE_CONFIG_DIR = tempDir;
+    saveConfig({ vaultPath: vaultDir });
+    for (const id of ['T-A', 'T-B']) seedTopic(id);
+  });
+
+  after(() => {
+    process.exitCode = 0;
+    if (prevConfigDir !== undefined) {
+      process.env.PALEE_CONFIG_DIR = prevConfigDir;
+    } else {
+      delete process.env.PALEE_CONFIG_DIR;
+    }
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    process.exitCode = undefined;
+    const paleeDir = path.join(vaultDir, '.palee');
+    if (fs.existsSync(paleeDir)) fs.rmSync(paleeDir, { recursive: true, force: true });
+    fs.mkdirSync(paleeDir, { recursive: true });
+    // The handlers print their banners and vault echo; capture them so a passing
+    // run is quiet and a test can assert on the one line it cares about.
+    capturedLogs = [];
+    capturedWarnings = [];
+    originalLog = console.log;
+    originalWarn = console.warn;
+    console.log = (message?: unknown) => {
+      capturedLogs.push(String(message ?? ''));
+    };
+    console.warn = (message?: unknown) => {
+      capturedWarnings.push(String(message ?? ''));
+    };
+  });
+
+  afterEach(() => {
+    console.log = originalLog;
+    console.warn = originalWarn;
+    process.exitCode = undefined;
+    const paleeDir = path.join(vaultDir, '.palee');
+    if (fs.existsSync(paleeDir)) fs.rmSync(paleeDir, { recursive: true, force: true });
+  });
+
+  /** Writes one minimal adopted topic note into the fixture vault. */
+  function seedTopic(id: string): void {
+    fs.writeFileSync(
+      path.join(vaultDir, `${id}.md`),
+      ['---', 'palee_schema: 1', `palee_id: ${id}`, `title: ${id}`, 'depends_on: []', 'topic_mastery: 0', '---', '', `# ${id}`, ''].join('\n'),
+      'utf8'
+    );
+  }
+
+  /** Seeds the canonical in-progress marker. */
+  async function seedMarker(sessionId: string, topicId: string, startedAt: string): Promise<void> {
+    await writeActiveSession(vaultDir, { session_id: sessionId, topic_id: topicId, started_at: startedAt });
+  }
+
+  /** Seeds a completed session note with the supplied body. */
+  async function seedCompleted(sessionId: string, topicId: string, startedAt: string, body: string): Promise<string> {
+    return writeSessionNote(
+      vaultDir,
+      { session_id: sessionId, topic_id: topicId, started_at: startedAt, ended_at: startedAt, duration_minutes: 0 },
+      body
+    );
+  }
+
+  /** Reads the only confirmed session note in the fixture vault. */
+  function onlySessionNote(): { name: string; content: string } {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    const names = fs.existsSync(sessionsDir)
+      ? fs.readdirSync(sessionsDir).filter((name) => name.startsWith('S-') && name.endsWith('.md'))
+      : [];
+    assert.strictEqual(names.length, 1, `expected exactly one session note, found ${names.join(', ')}`);
+    const [name] = names;
+    assert.ok(name !== undefined);
+    return { name, content: fs.readFileSync(path.join(sessionsDir, name), 'utf8') };
+  }
+
+  test('a partial start warns about the marker it will replace, not the hot topic it just wrote', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedMarker('S-marker-old', 'T-A', started);
+    // The state an interrupted `start --topic T-B` leaves: hot.md already names
+    // T-B, the marker still owns the in-progress T-A session.
+    await updateHotMemory(vaultDir, null, 'T-B', 'Partial start notes', started);
+
+    await sessionCommand('start', { topic: 'T-B' });
+
+    const warning = capturedWarnings.join('\n');
+    assert.match(warning, /T-A/, 'the warning must name the session the marker holds');
+    assert.match(warning, /will replace/, 'a retry of the other topic replaces that session');
+    assert.doesNotMatch(warning, /continues it/, 'hot.md naming T-B does not make the retry a continuation');
+  });
+
+  test('topic-less draft attaches to the canonical session, not to the partially written hot topic', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedMarker('S-draft-owner', 'T-A', started);
+    await updateHotMemory(vaultDir, null, 'T-B', 'Partial start notes', started);
+
+    await sessionCommand('draft', {});
+    assert.strictEqual(process.exitCode, undefined);
+
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    const drafts = fs.readdirSync(sessionsDir).filter((name) => name.startsWith('DRAFT-S-') && name.endsWith('.md'));
+    assert.strictEqual(drafts.length, 1, 'one checkpoint is written');
+    const [draft] = drafts;
+    assert.ok(draft !== undefined);
+    const { frontmatter } = parseFrontmatter(fs.readFileSync(path.join(sessionsDir, draft), 'utf8'));
+    assert.strictEqual(frontmatter?.topic_id, 'T-A', 'the checkpoint belongs to the marker session');
+    assert.strictEqual(frontmatter?.started_at, started, 'and inherits that session start');
+  });
+
+  test('topic-less end records the canonical session, not the partially written hot topic', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedMarker('S-end-owner', 'T-A', started);
+    await updateHotMemory(vaultDir, null, 'T-B', 'Partial start notes', started);
+
+    await sessionCommand('end', {});
+    assert.strictEqual(process.exitCode, undefined);
+
+    const { content } = onlySessionNote();
+    const { frontmatter } = parseFrontmatter(content);
+    assert.strictEqual(frontmatter?.session_id, 'S-end-owner');
+    assert.strictEqual(frontmatter?.topic_id, 'T-A');
+  });
+
+  test('clearActiveSession compares the session ID under the lock and never deletes a replacement marker', async () => {
+    await seedMarker('S-owner', 'T-A', new Date().toISOString());
+    const markerPath = path.join(vaultDir, '.palee', 'active-session.md');
+
+    assert.strictEqual(await clearActiveSession(vaultDir, 'S-newer'), 'different');
+    assert.strictEqual(fs.existsSync(markerPath), true, 'a marker owned by another session survives');
+
+    assert.strictEqual(await clearActiveSession(vaultDir, 'S-owner'), 'cleared');
+    assert.strictEqual(fs.existsSync(markerPath), false);
+  });
+
+  test('a retried end acknowledges the recorded note and retires the revisions that note recorded', async () => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const draftPath = path.join(sessionsDir, 'DRAFT-S-retire01.md');
+    fs.writeFileSync(
+      draftPath,
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-retire01\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nStudy notes\n',
+      'utf8'
+    );
+    const fingerprint = computeFingerprint(fs.readFileSync(draftPath, 'utf8'));
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedCompleted(
+      'S-retire01',
+      'T-A',
+      started,
+      `Completed learning session for T-A.\nDuration: 1 min.\n${formatCheckpointMarker('DRAFT-S-retire01.md', fingerprint)}`
+    );
+    await seedMarker('S-retire01', 'T-A', started);
+
+    await sessionCommand('end', {});
+    assert.strictEqual(process.exitCode, undefined);
+    assert.match(capturedLogs.join('\n'), /Session already recorded: S-retire01/);
+    assert.strictEqual(fs.existsSync(draftPath), false, 'the recorded revision is retired on acknowledgement');
+    assert.strictEqual(fs.existsSync(path.join(vaultDir, '.palee', 'active-session.md')), false, 'and the marker is cleared');
+  });
+
+  test('an acknowledgement keeps a draft whose bytes no longer match the recorded revision', async () => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const draftPath = path.join(sessionsDir, 'DRAFT-S-changed1.md');
+    fs.writeFileSync(
+      draftPath,
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-changed1\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nOriginal notes\n',
+      'utf8'
+    );
+    const fingerprint = computeFingerprint(fs.readFileSync(draftPath, 'utf8'));
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedCompleted(
+      'S-changed1',
+      'T-A',
+      started,
+      `Completed learning session for T-A.\nDuration: 1 min.\n${formatCheckpointMarker('DRAFT-S-changed1.md', fingerprint)}`
+    );
+    await seedMarker('S-changed1', 'T-A', started);
+    fs.writeFileSync(draftPath, fs.readFileSync(draftPath, 'utf8').replace('Original notes', 'Edited after the end'), 'utf8');
+
+    await sessionCommand('end', {});
+
+    assert.strictEqual(process.exitCode, undefined);
+    assert.strictEqual(fs.existsSync(draftPath), true, 'a changed checkpoint is not the revision the note consumed');
+  });
+
+  test('a start that replaces a completed marker preserves the note link, so the old end can still acknowledge', async () => {
+    const started = new Date(Date.now() - 3_600_000).toISOString();
+    await seedCompleted('S-completed-link', 'T-A', started, 'Completed learning session for T-A.');
+    await seedMarker('S-completed-link', 'T-A', started);
+    await updateHotMemory(vaultDir, null, 'T-A', 'Working memory', started);
+
+    await sessionCommand('start', { topic: 'T-B' });
+    assert.strictEqual(process.exitCode, undefined);
+    const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(hot.frontmatter?.last_session, 'S-completed-link', 'the completed note stays linked');
+
+    await sessionCommand('end', { topic: 'T-A' });
+
+    assert.strictEqual(process.exitCode, undefined, 'the retry names a topic that is already recorded');
+    assert.match(capturedLogs.join('\n'), /Session already recorded: S-completed-link/);
+    const { content } = onlySessionNote();
+    assert.match(content, /S-completed-link/, 'no second note is minted for the same end');
+  });
+
+  test('writeSessionNote is create-only: a second writer at the same session ID conflicts', async () => {
+    const sessionData = {
+      session_id: 'S-20260101T000000-aaaa1111',
+      topic_id: 'T-A',
+      started_at: '2026-01-01T00:00:00.000Z',
+      ended_at: '2026-01-01T00:01:00.000Z',
+      duration_minutes: 1,
+    };
+    const notePath = await writeSessionNote(vaultDir, sessionData, 'First completion');
+    const original = fs.readFileSync(notePath, 'utf8');
+
+    await assert.rejects(
+      () => writeSessionNote(vaultDir, sessionData, 'Second completion'),
+      (error: unknown) => {
+        assert.strictEqual((error as { code?: string }).code, 'ECONFLICT');
+        return true;
+      }
+    );
+    assert.strictEqual(fs.readFileSync(notePath, 'utf8'), original, 'the completion note is never replaced');
+  });
+
+  test('the start warning sanitises the vault-controlled started_at', async () => {
+    const hostileStart = '2026-01-01T00:00:00.000Z\u202Eevil';
+    await seedMarker('S-hostile-start', 'T-A', hostileStart);
+    await updateHotMemory(vaultDir, null, 'T-B', 'Notes', new Date().toISOString());
+
+    await sessionCommand('start', { topic: 'T-B' });
+
+    assert.ok(capturedWarnings.length > 0, 'fixture setup: the active session warning is emitted');
+    assert.ok(
+      !capturedWarnings.join('\n').includes('\u202E'),
+      'a bidi override from the marker must not reach the terminal raw'
+    );
+  });
+});

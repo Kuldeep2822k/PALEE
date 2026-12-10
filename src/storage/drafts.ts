@@ -525,6 +525,45 @@ export function checkpointMarkerPrefix(draftFileName: string): string {
   return `${CHECKPOINT_MARKER_PREFIX}${draftFileName} [fingerprint: `;
 }
 
+/**
+ * Reads the draft checkpoints a completed session note records as consumed.
+ *
+ * @param vaultPath - Vault root path
+ * @param sessionId - Canonical session ID whose note should be read
+ * @returns The checkpoint paths and the exact revisions the note recorded
+ * @remarks
+ * The inverse of what `session end` / `save` write: every versioned
+ * `Draft checkpoint: <filename> [fingerprint: <sha256>]` line in the note body,
+ * as a path inside `.palee/sessions/` plus that recorded fingerprint. A legacy
+ * path-only marker is not returned — it carries no revision, so a caller cannot
+ * verify that the file on disk is still the one the note consumed. Names with a
+ * path separator are skipped: a marker names a basename, and a hand-edited note
+ * must not be able to point an unlink outside the sessions directory.
+ */
+export function getRecordedDraftCheckpoints(
+  vaultPath: string,
+  sessionId: string
+): Array<{ path: string; fingerprint: string }> {
+  if (!/^S-[\w-]+$/.test(sessionId)) return [];
+  const sessionsDir = getSessionsDir(vaultPath);
+  const notePath = path.join(sessionsDir, `${sessionId}.md`);
+  const { frontmatter, body } = parseFrontmatter(fs.readFileSync(notePath, 'utf8'));
+  if (!isConfirmedSession(frontmatter) || frontmatter.status !== 'completed') return [];
+  const recorded: Array<{ path: string; fingerprint: string }> = [];
+  for (const rawLine of body.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith(CHECKPOINT_MARKER_PREFIX) || !line.endsWith(']')) continue;
+    const rest = line.slice(CHECKPOINT_MARKER_PREFIX.length);
+    const match = /^(.+?) \[fingerprint: ([a-f0-9]{64})\]$/.exec(rest);
+    const name = match?.[1];
+    const fingerprint = match?.[2];
+    if (!name || !fingerprint) continue;
+    if (name.includes('/') || name.includes('\\') || name === '.' || name === '..') continue;
+    recorded.push({ path: path.join(sessionsDir, name), fingerprint });
+  }
+  return recorded;
+}
+
 /** A legacy path-only marker line for one draft file, with no revision attached. */
 export function checkpointMarkerLine(draftFileName: string): string {
   return `${CHECKPOINT_MARKER_PREFIX}${draftFileName}`;

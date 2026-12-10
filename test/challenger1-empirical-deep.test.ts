@@ -113,13 +113,17 @@ describe('Empirical Challenger 1: Deep Verification & Stress Test Suite', () => 
   // Challenge Area 2: Non-ENOENT Pre-Read Error Handling in memory.ts
   // =========================================================================
   describe('Area 2: Non-ENOENT Error Handling in memory.ts', () => {
-    test('writeSessionNote rethrows non-ENOENT errors (e.g. EACCES / EBUSY) instead of stating an expectExists: false creation claim', async () => {
+    test('writeSessionNote never reads the target, so a permission error cannot mask an existing note', async () => {
       const targetPath = path.join(env.vaultDir, '.palee', 'sessions', 'S-test-eacces.md');
       const originalReadFileSync = fs.readFileSync;
       const originalExistsSync = fs.existsSync;
 
       try {
-        // Simulate EACCES error during readFileSync on session note
+        // The target is visible but unreadable. The old writer pre-read it to
+        // fingerprint the destination; that read could fail with EACCES and a
+        // downgrade to "absent" would mint a note over a file it could not read.
+        // The writer is now create-only and never reads the target, so the
+        // create claim meets the existing note and conflicts instead.
         (fs as any).existsSync = (filePath: string) => {
           if (filePath === targetPath) return true;
           return originalExistsSync(filePath);
@@ -134,7 +138,7 @@ describe('Empirical Challenger 1: Deep Verification & Stress Test Suite', () => 
           return originalReadFileSync(filePath, options);
         };
 
-        let threwEACCES = false;
+        let conflictCode: string | undefined;
         try {
           await writeSessionNote(
             env.vaultDir,
@@ -148,18 +152,18 @@ describe('Empirical Challenger 1: Deep Verification & Stress Test Suite', () => 
             'Session notes body'
           );
         } catch (err: any) {
-          threwEACCES = true;
-          assert.strictEqual(err.code, 'EACCES', `Expected rethrown EACCES, got: ${err.code || err.message}`);
+          conflictCode = err.code;
         }
 
-        assert.strictEqual(threwEACCES, true, 'writeSessionNote must rethrow non-ENOENT EACCES error');
-        // #327 re-pin: only `ENOENT` may state the absence expectation. A permission
-        // error must not be downgraded into `{ expectExists: false }`, which would let
-        // the write go ahead and mint a session note over a file it could not read.
+        assert.strictEqual(
+          conflictCode,
+          'ECONFLICT',
+          `the write must conflict with the existing note, never fail the pre-read: got ${conflictCode}`
+        );
         assert.strictEqual(
           originalExistsSync(targetPath),
           false,
-          'the rethrown EACCES must not have produced a first-creation write'
+          'the refused write moves no bytes'
         );
       } finally {
         (fs as any).readFileSync = originalReadFileSync;
