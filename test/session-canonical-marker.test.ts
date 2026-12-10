@@ -494,6 +494,9 @@ describe('Session canonical-marker semantics', () => {
       'S-reuse-race',
       'a start must not publish an ID an overlapping end already completed'
     );
+    assert.notStrictEqual(marker.frontmatter?.started_at, started, 'the replacement starts now');
+    const reuseHot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.notStrictEqual(reuseHot.frontmatter?.started_at, started, 'hot.md tracks the replacement start');
   });
 
   test('a draft cannot use a recorded session to authorize a checkpoint for a deleted topic', async () => {
@@ -645,6 +648,9 @@ describe('Session canonical-marker semantics', () => {
       'S-guard-race',
       'a completed ID is never republished as the active marker'
     );
+    assert.notStrictEqual(marker.frontmatter?.started_at, started, 'the fresh marker starts now');
+    const guardHot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.notStrictEqual(guardHot.frontmatter?.started_at, started, 'hot.md tracks the fresh start');
   });
 
   test('a retained checkpoint identifies the deleted topic before a fuzzy successor', async () => {

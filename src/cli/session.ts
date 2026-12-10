@@ -22,6 +22,7 @@ import {
   rebuildHotAndIndex,
   updateHotMemory,
   readHotMemory,
+  captureHotMemoryExpectation,
   deriveHotState,
   resolveActiveTopic,
   computeFingerprint,
@@ -1134,8 +1135,16 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
             startedAtToPersist
           );
           refreshed = readHotMemory(vaultPath);
+          // A marker conflict can also mean another start replaced the marker;
+          // publish the fresh ID only while the marker this attempt wrote is
+          // still current. A lost marker is not a spent ID.
+          const spentAttemptId = sessionIdToPersist;
           sessionIdToPersist = generateSessionId();
-          await writeActiveSession(vaultPath, { session_id: sessionIdToPersist, ...markerPayload() });
+          await writeActiveSession(
+            vaultPath,
+            { session_id: sessionIdToPersist, ...markerPayload() },
+            { beforeCommit: assertMarkerStill(spentAttemptId) }
+          );
         }
         // The in-lock guard and this rename are not atomic with `end`'s note
         // write (a separate lock): the note can commit in between. Publishing a
@@ -1150,33 +1159,46 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           }
           if (spentAfterPublish) {
             const spentId = sessionIdToPersist;
-            startedAtToPersist = new Date().toISOString();
-            const freshId = generateSessionId();
-            let published = true;
-            try {
-              // Only repair the marker this start published. A concurrent start
-              // that already replaced it has reported success; its marker stays.
-              await writeActiveSession(
-                vaultPath,
-                { session_id: freshId, ...markerPayload() },
-                { beforeCommit: assertMarkerStill(spentId) }
-              );
-            } catch (err: unknown) {
-              if ((err as { code?: string }).code === 'ECONFLICT') {
-                published = false;
-              } else {
-                throw err;
+            const markerNow = readActiveSession(vaultPath);
+            if (markerNow?.session_id === spentId) {
+              startedAtToPersist = new Date().toISOString();
+              // Bind the handoff write to the projection this repair observed:
+              // if the spent session's end has already cleared hot.md, the write
+              // conflicts instead of resurrecting an ended active topic.
+              const hotExpectation = captureHotMemoryExpectation(vaultPath);
+              let linked = true;
+              try {
+                await updateHotMemory(
+                  vaultPath,
+                  spentId,
+                  resolvedTopic,
+                  refreshed.body || '',
+                  startedAtToPersist,
+                  hotExpectation
+                );
+              } catch (err: unknown) {
+                if ((err as { code?: string }).code === 'ECONFLICT') {
+                  linked = false;
+                } else {
+                  throw err;
+                }
               }
-            }
-            if (published) {
-              sessionIdToPersist = freshId;
-              await updateHotMemory(
-                vaultPath,
-                spentId,
-                resolvedTopic,
-                refreshed.body || '',
-                startedAtToPersist
-              );
+              if (linked) {
+                const freshId = generateSessionId();
+                try {
+                  // Only repair the marker this start published. A concurrent
+                  // start that already replaced it has reported success; its
+                  // marker stays.
+                  await writeActiveSession(
+                    vaultPath,
+                    { session_id: freshId, ...markerPayload() },
+                    { beforeCommit: assertMarkerStill(spentId) }
+                  );
+                  sessionIdToPersist = freshId;
+                } catch (err: unknown) {
+                  if ((err as { code?: string }).code !== 'ECONFLICT') throw err;
+                }
+              }
             }
             refreshed = readHotMemory(vaultPath);
           }
