@@ -731,6 +731,9 @@ export function deleteTopicDrafts(
     }
     let content: string;
     try {
+      // The completion note certifies only itself; a checkpoint it names can
+      // have become an external link since. Refuse the read before opening it.
+      assertContainedInVault(vaultPath, draftPath);
       content = fs.readFileSync(draftPath, 'utf8');
     } catch (err: unknown) {
       // A listed draft that is already gone is the goal state, not a failure: a

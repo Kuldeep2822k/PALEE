@@ -11,6 +11,7 @@ import {
   Lock,
   parseFrontmatter,
   readActiveSession,
+  getRecordedDraftCheckpoints,
   rebuildHotAndIndex,
   updateHotMemory,
   clearActiveSession,
@@ -749,6 +750,63 @@ describe('Session canonical-marker semantics', () => {
       assert.strictEqual(marker.frontmatter?.topic_id, 'T-B');
     } finally {
       seedTopic('T-A');
+    }
+  });
+
+  test('a contained completion note returns its recorded checkpoint and fingerprint', () => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const draftPath = path.join(sessionsDir, 'DRAFT-S-recorded.md');
+    fs.writeFileSync(
+      draftPath,
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-recorded\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n',
+      'utf8'
+    );
+    const fingerprint = computeFingerprint(fs.readFileSync(draftPath, 'utf8'));
+    fs.writeFileSync(
+      path.join(sessionsDir, 'S-recorded-note.md'),
+      `---\npalee_schema: 1\nsession_id: S-recorded-note\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nended_at: "2026-01-01T01:00:00.000Z"\nstatus: completed\n---\n# Session\n\n${formatCheckpointMarker('DRAFT-S-recorded.md', fingerprint)}\n`,
+      'utf8'
+    );
+
+    const recorded = getRecordedDraftCheckpoints(vaultDir, 'S-recorded-note');
+    assert.strictEqual(recorded.length, 1);
+    const entry = recorded[0];
+    assert.ok(entry);
+    assert.strictEqual(path.basename(entry.path), 'DRAFT-S-recorded.md');
+    assert.strictEqual(entry.fingerprint, fingerprint);
+  });
+
+  test('an outside-linked completion note is refused before it is opened', (t) => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-outside-completion-'));
+    const outsidePath = path.join(outsideDir, 'S-linked-note.md');
+    fs.writeFileSync(
+      outsidePath,
+      '---\npalee_schema: 1\nsession_id: S-linked-note\ntopic_id: T-outside\nstarted_at: "2026-01-01T00:00:00.000Z"\nended_at: "2026-01-01T01:00:00.000Z"\nstatus: completed\n---\n# Session\n\nOUTSIDE-NOTE\n',
+      'utf8'
+    );
+    const linkPath = path.join(sessionsDir, 'S-linked-note.md');
+    try {
+      fs.symlinkSync(outsidePath, linkPath, 'file');
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+      if (code === 'EPERM' || code === 'EACCES' || code === 'ENOTSUP') {
+        t.skip('file symlinks are not available on this platform');
+        return;
+      }
+      throw err;
+    }
+    try {
+      assert.throws(
+        () => getRecordedDraftCheckpoints(vaultDir, 'S-linked-note'),
+        (err: unknown) => (err as NodeJS.ErrnoException).code === 'ECONTAINMENT'
+      );
+    } finally {
+      fs.rmSync(linkPath, { force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
     }
   });
 
