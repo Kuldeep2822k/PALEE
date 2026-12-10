@@ -1063,7 +1063,9 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           // The end committed while this start waited on the hot.md lock. Even a
           // displaced marker (hot.md was already on another topic) must hand its
           // completed note over as last_session: the old end's retry has no other
-          // link when it retained no checkpoints.
+          // link when it retained no checkpoints. The continuation ID is fresh,
+          // so it starts now rather than inheriting the spent session's clock.
+          startedAtToPersist = new Date().toISOString();
           await updateHotMemory(
             vaultPath,
             activeSession.session_id,
@@ -1073,10 +1075,10 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           );
           refreshed = readHotMemory(vaultPath);
         }
-        const markerPayload = {
+        const markerPayload = () => ({
           topic_id: resolvedTopic,
           started_at: startedAtToPersist,
-        };
+        });
         const assertUnspent = (id: string): (() => void) => () => {
           let completed = true;
           try {
@@ -1092,10 +1094,20 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
             throw err;
           }
         };
+        const assertMarkerStill = (expected: string): (() => void) => () => {
+          const markerNow = readActiveSession(vaultPath);
+          if (markerNow?.session_id !== expected) {
+            const err = new Error(
+              'OCC conflict: marker replaced by another start'
+            ) as NodeJS.ErrnoException & { code: string };
+            err.code = 'ECONFLICT';
+            throw err;
+          }
+        };
         try {
           await writeActiveSession(
             vaultPath,
-            { session_id: sessionIdToPersist, ...markerPayload },
+            { session_id: sessionIdToPersist, ...markerPayload() },
             { beforeCommit: assertUnspent(sessionIdToPersist) }
           );
         } catch (err: unknown) {
@@ -1112,7 +1124,8 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           // publishing it would recreate a completed session's marker, so mint a
           // fresh one and publish that instead. Re-point last_session at the note
           // first: this path bypassed the lateCompleted repair, and a retry with
-          // no retained checkpoints needs the link.
+          // no retained checkpoints needs the link. The fresh ID starts now.
+          startedAtToPersist = new Date().toISOString();
           await updateHotMemory(
             vaultPath,
             sessionIdToPersist,
@@ -1122,7 +1135,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           );
           refreshed = readHotMemory(vaultPath);
           sessionIdToPersist = generateSessionId();
-          await writeActiveSession(vaultPath, { session_id: sessionIdToPersist, ...markerPayload });
+          await writeActiveSession(vaultPath, { session_id: sessionIdToPersist, ...markerPayload() });
         }
         // The in-lock guard and this rename are not atomic with `end`'s note
         // write (a separate lock): the note can commit in between. Publishing a
@@ -1136,16 +1149,36 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
             spentAfterPublish = true;
           }
           if (spentAfterPublish) {
-            await updateHotMemory(
-              vaultPath,
-              sessionIdToPersist,
-              resolvedTopic,
-              refreshed.body || '',
-              startedAtToPersist
-            );
+            const spentId = sessionIdToPersist;
+            startedAtToPersist = new Date().toISOString();
+            const freshId = generateSessionId();
+            let published = true;
+            try {
+              // Only repair the marker this start published. A concurrent start
+              // that already replaced it has reported success; its marker stays.
+              await writeActiveSession(
+                vaultPath,
+                { session_id: freshId, ...markerPayload() },
+                { beforeCommit: assertMarkerStill(spentId) }
+              );
+            } catch (err: unknown) {
+              if ((err as { code?: string }).code === 'ECONFLICT') {
+                published = false;
+              } else {
+                throw err;
+              }
+            }
+            if (published) {
+              sessionIdToPersist = freshId;
+              await updateHotMemory(
+                vaultPath,
+                spentId,
+                resolvedTopic,
+                refreshed.body || '',
+                startedAtToPersist
+              );
+            }
             refreshed = readHotMemory(vaultPath);
-            sessionIdToPersist = generateSessionId();
-            await writeActiveSession(vaultPath, { session_id: sessionIdToPersist, ...markerPayload });
           }
         }
         frontmatter = refreshed.frontmatter;

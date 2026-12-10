@@ -819,8 +819,54 @@ describe('Session canonical-marker semantics', () => {
     assert.strictEqual(process.exitCode, undefined);
     const marker = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'active-session.md'), 'utf8'));
     assert.notStrictEqual(marker.frontmatter?.session_id, 'S-post-publish', 'the spent ID is not left published');
+    assert.notStrictEqual(marker.frontmatter?.started_at, started, 'the fresh continuation starts now');
     const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
     assert.strictEqual(hot.frontmatter?.last_session, 'S-post-publish', 'the completed note stays linked');
+    assert.notStrictEqual(hot.frontmatter?.started_at, started, 'hot.md tracks the fresh start');
+  });
+
+  test('the post-publication repair leaves a concurrent start marker alone', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedMarker('S-repair-race', 'T-A', started);
+    await updateHotMemory(vaultDir, null, 'T-A', 'Notes', started);
+    const completedNote = `---\npalee_schema: 1\nsession_id: S-repair-race\ntopic_id: T-A\nstatus: completed\nstarted_at: "${started}"\nended_at: "${started}"\nduration_minutes: 0\n---\n# Completed\n`;
+    const concurrentMarker = `---\npalee_schema: 1\nsession_id: S-concurrent-start\ntopic_id: T-B\nstarted_at: "${new Date().toISOString()}"\n---\n# Active\n`;
+    const originalRead = fs.readFileSync;
+    const originalRename = fs.renameSync;
+    let noteCompleted = false;
+    let concurrentWritten = false;
+    fs.readFileSync = ((filePath: any, options?: any) => {
+      if (String(filePath).endsWith('S-repair-race.md')) {
+        if (!noteCompleted) {
+          const err = new Error('ENOENT: no such file or directory') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          throw err;
+        }
+        return completedNote;
+      }
+      return originalRead(filePath, options);
+    }) as typeof fs.readFileSync;
+    fs.renameSync = ((from: any, to: any) => {
+      const result = originalRename(from, to);
+      if (!concurrentWritten && String(to).endsWith('active-session.md')) {
+        // Another start publishes its marker after this start's own rename.
+        noteCompleted = true;
+        fs.writeFileSync(path.join(vaultDir, '.palee', 'active-session.md'), concurrentMarker, 'utf8');
+        concurrentWritten = true;
+      }
+      return result;
+    }) as typeof fs.renameSync;
+    try {
+      await sessionCommand('start', { topic: 'T-A' });
+    } finally {
+      fs.readFileSync = originalRead;
+      fs.renameSync = originalRename;
+    }
+
+    assert.strictEqual(process.exitCode, undefined);
+    const marker = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'active-session.md'), 'utf8'));
+    assert.strictEqual(marker.frontmatter?.session_id, 'S-concurrent-start', 'the concurrent marker wins');
+    assert.strictEqual(marker.frontmatter?.topic_id, 'T-B');
   });
 
   test('a displaced marker completion is handed to last_session before replacement', async () => {
