@@ -63,3 +63,4 @@ Page titles and content headings use Title Case. ADR titles follow the same conv
 | [ADR-0036: Bounded Lock Acquisition — A Non-Empty Lockdir Is Not a Retry Signal](./0036-bounded-lock-acquisition.md) | Bounded Lock Acquisition — A Non-Empty Lockdir Is Not a Retry Signal | Accepted |
 | [ADR-0037: Manifest Values Reach the Shell as Data, Never as Interpolation](./0037-manifest-values-are-data.md) | Manifest Values Reach the Shell as Data, Never as Interpolation | Accepted |
 | [ADR-0038: Draft Checkpoint Retirement — Session-Scoped, Lock-Guarded, Fingerprint-Versioned](./0038-draft-checkpoint-retirement.md) | Draft Checkpoint Retirement — Session-Scoped, Lock-Guarded, Fingerprint-Versioned | Accepted (2026-11-29) |
+| [ADR-0039: A Machine Surface for the Five Vault Commands](./0039-machine-surface-for-vault-commands.md) | A Machine Surface for the Five Vault Commands | Accepted (2026-12-09) |
