@@ -136,6 +136,10 @@ const config = defineConfig({
           ]
         },
         {
+          text: 'Library API',
+          link: '/10-library-api'
+        },
+        {
           text: 'Testing',
           link: '/06-0-testing',
           items: [

@@ -607,7 +607,7 @@ describe('provider reply handling (#24)', () => {
   });
 });
 
-describe('structured output contract: INV-38/39/40 (#24)', () => {
+describe('structured output contract: INV-39/40 (#24)', () => {
   test('valid JSON parses and costs exactly one request', async () => {
     const { p, calls } = providerFor(() => completion('{"verdict":"stale","confidence":0.8}'));
     const reply = await p.complete({ messages: [{ role: 'user', content: 'answer in json' }], expectJson: true });

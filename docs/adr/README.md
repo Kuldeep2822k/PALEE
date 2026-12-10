@@ -64,3 +64,4 @@ Page titles and content headings use Title Case. ADR titles follow the same conv
 | [ADR-0037: Manifest Values Reach the Shell as Data, Never as Interpolation](./0037-manifest-values-are-data.md) | Manifest Values Reach the Shell as Data, Never as Interpolation | Accepted |
 | [ADR-0038: Draft Checkpoint Retirement — Session-Scoped, Lock-Guarded, Fingerprint-Versioned](./0038-draft-checkpoint-retirement.md) | Draft Checkpoint Retirement — Session-Scoped, Lock-Guarded, Fingerprint-Versioned | Accepted (2026-11-29) |
 | [ADR-0039: A Persistent Lock Handle Is a Conflict, Not an Unexpected Error](./0039-lock-conflict-exit-code.md) | A Persistent Lock Handle Is a Conflict, Not an Unexpected Error | Accepted |
+| [ADR-0040: A Machine Surface for the Five Vault Commands](./0040-machine-surface-for-vault-commands.md) | A Machine Surface for the Five Vault Commands | Accepted (2026-12-09) |
