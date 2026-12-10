@@ -1124,6 +1124,30 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           sessionIdToPersist = generateSessionId();
           await writeActiveSession(vaultPath, { session_id: sessionIdToPersist, ...markerPayload });
         }
+        // The in-lock guard and this rename are not atomic with `end`'s note
+        // write (a separate lock): the note can commit in between. Publishing a
+        // freshness check after the rename gives the continuation its own ID
+        // instead of leaving the marker on a spent session.
+        if (sessionIdToPersist === activeSession?.session_id) {
+          let spentAfterPublish = false;
+          try {
+            spentAfterPublish = hasCompletedSession(vaultPath, sessionIdToPersist);
+          } catch {
+            spentAfterPublish = true;
+          }
+          if (spentAfterPublish) {
+            await updateHotMemory(
+              vaultPath,
+              sessionIdToPersist,
+              resolvedTopic,
+              refreshed.body || '',
+              startedAtToPersist
+            );
+            refreshed = readHotMemory(vaultPath);
+            sessionIdToPersist = generateSessionId();
+            await writeActiveSession(vaultPath, { session_id: sessionIdToPersist, ...markerPayload });
+          }
+        }
         frontmatter = refreshed.frontmatter;
         body = refreshed.body;
       }

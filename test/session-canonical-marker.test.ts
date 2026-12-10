@@ -784,6 +784,45 @@ describe('Session canonical-marker semantics', () => {
     assert.strictEqual(fs.existsSync(draftPath), false, 'the pending checkpoint is retired');
   });
 
+  test('a continuation that completes after publication gets its own marker', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedMarker('S-post-publish', 'T-A', started);
+    await updateHotMemory(vaultDir, null, 'T-A', 'Notes', started);
+    const completedNote = `---\npalee_schema: 1\nsession_id: S-post-publish\ntopic_id: T-A\nstatus: completed\nstarted_at: "${started}"\nended_at: "${started}"\nduration_minutes: 0\n---\n# Completed\n`;
+    const originalRead = fs.readFileSync;
+    const originalRename = fs.renameSync;
+    let noteCompleted = false;
+    fs.readFileSync = ((filePath: any, options?: any) => {
+      if (String(filePath).endsWith('S-post-publish.md')) {
+        if (!noteCompleted) {
+          const err = new Error('ENOENT: no such file or directory') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          throw err;
+        }
+        return completedNote;
+      }
+      return originalRead(filePath, options);
+    }) as typeof fs.readFileSync;
+    // The end commits its note at the rename instant: after both in-lock guards,
+    // before the post-publication freshness check.
+    fs.renameSync = ((from: any, to: any) => {
+      if (String(to).endsWith('active-session.md')) noteCompleted = true;
+      return originalRename(from, to);
+    }) as typeof fs.renameSync;
+    try {
+      await sessionCommand('start', { topic: 'T-A' });
+    } finally {
+      fs.readFileSync = originalRead;
+      fs.renameSync = originalRename;
+    }
+
+    assert.strictEqual(process.exitCode, undefined);
+    const marker = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'active-session.md'), 'utf8'));
+    assert.notStrictEqual(marker.frontmatter?.session_id, 'S-post-publish', 'the spent ID is not left published');
+    const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(hot.frontmatter?.last_session, 'S-post-publish', 'the completed note stays linked');
+  });
+
   test('a displaced marker completion is handed to last_session before replacement', async () => {
     const started = new Date(Date.now() - 60_000).toISOString();
     await seedMarker('S-displaced-done', 'T-A', started);
