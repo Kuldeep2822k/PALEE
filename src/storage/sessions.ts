@@ -168,6 +168,9 @@ function loadSessions(
 
     let content: string;
     try {
+      // The loader also reads drafts; a linked entry must surface as a read
+      // error, not be opened outside the vault.
+      assertContainedInVault(vaultPath, filePath);
       content = fs.readFileSync(filePath, 'utf8');
     } catch (err: unknown) {
       // Unreadable (locked mid-scan, deleted concurrently): the note

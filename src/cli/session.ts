@@ -506,6 +506,13 @@ function findRecordedSessionBehindHot(vaultPath: string, topicId: string): strin
   }
 }
 
+/** Returns `.palee/sessions`, refusing a linked directory before enumeration. */
+function containedSessionsDir(vaultPath: string): string {
+  const sessionsDir = path.join(vaultPath, '.palee', 'sessions');
+  assertContainedInVault(vaultPath, sessionsDir);
+  return sessionsDir;
+}
+
 /** Returns hot.md's active topic, trimmed, or `''` when it names none. */
 function hotActiveTopic(vaultPath: string): string {
   try {
@@ -586,7 +593,7 @@ function recordedRetryTopic(vaultPath: string, query: string): string | null {
     // revision it recorded that remains on disk — the same fallback the retry
     // itself uses, consulted here so a fuzzy live successor cannot take the
     // query first.
-    const sessionsDir = path.join(vaultPath, '.palee', 'sessions');
+    const sessionsDir = containedSessionsDir(vaultPath);
     for (const file of fs.readdirSync(sessionsDir)) {
       if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
       const sessionId = file.slice(0, -3);
@@ -625,7 +632,7 @@ function recordedRetryTopic(vaultPath: string, query: string): string | null {
  * by the files its own note records.
  */
 function findPendingCompletion(vaultPath: string, topicId: string): string | null {
-  const sessionsDir = path.join(vaultPath, '.palee', 'sessions');
+  const sessionsDir = containedSessionsDir(vaultPath);
   if (!fs.existsSync(sessionsDir)) return null;
   let best: { id: string; started: number } | null = null;
   for (const file of fs.readdirSync(sessionsDir)) {
@@ -1038,25 +1045,25 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         // this start just announced.
         let sessionIdToPersist = generateSessionId();
         let lateCompleted = false;
-        if (markerContinuation && activeSession) {
+        if (activeSession) {
           try {
             const markerNow = readActiveSession(vaultPath);
             if (markerNow?.session_id === activeSession.session_id) {
               const stateNow = markerSessionState(vaultPath, activeSession.session_id);
-              if (stateNow === 'in-progress') sessionIdToPersist = activeSession.session_id;
+              if (markerContinuation && stateNow === 'in-progress') sessionIdToPersist = activeSession.session_id;
               else if (stateNow === 'completed') lateCompleted = true;
             }
           } catch {
             // Unreadable marker/note at the final check: mint a fresh ID rather
             // than publish one this start cannot prove is unspent.
-            sessionIdToPersist = generateSessionId();
+            if (markerContinuation) sessionIdToPersist = generateSessionId();
           }
         }
         if (lateCompleted && activeSession) {
-          // The end committed while this start waited on the hot.md lock, so the
-          // earlier hot.md write carried the wrong last_session. Re-point it at
-          // the completed note: the old end's retry has no other link when it
-          // retained no checkpoints.
+          // The end committed while this start waited on the hot.md lock. Even a
+          // displaced marker (hot.md was already on another topic) must hand its
+          // completed note over as last_session: the old end's retry has no other
+          // link when it retained no checkpoints.
           await updateHotMemory(
             vaultPath,
             activeSession.session_id,
@@ -1520,7 +1527,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
     }
 
     if (action === 'list') {
-      const sessionsDir = path.join(vaultPath, '.palee', 'sessions');
+      const sessionsDir = containedSessionsDir(vaultPath);
       if (!fs.existsSync(sessionsDir)) {
         if (jsonMode) {
           console.log(stringifyMachineOutput({

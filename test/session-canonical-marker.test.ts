@@ -12,6 +12,7 @@ import {
   parseFrontmatter,
   readActiveSession,
   getRecordedDraftCheckpoints,
+  loadSessions,
   rebuildHotAndIndex,
   updateHotMemory,
   clearActiveSession,
@@ -781,6 +782,75 @@ describe('Session canonical-marker semantics', () => {
     assert.strictEqual(process.exitCode, undefined);
     assert.match(capturedLogs.join('\n'), /Session already recorded: S-pending-old/);
     assert.strictEqual(fs.existsSync(draftPath), false, 'the pending checkpoint is retired');
+  });
+
+  test('a displaced marker completion is handed to last_session before replacement', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedMarker('S-displaced-done', 'T-A', started);
+    await updateHotMemory(vaultDir, null, 'T-B', 'Other active notes', started);
+    const completedNote = `---\npalee_schema: 1\nsession_id: S-displaced-done\ntopic_id: T-A\nstatus: completed\nstarted_at: "${started}"\nended_at: "${started}"\nduration_minutes: 0\n---\n# Completed\n`;
+    const originalRead = fs.readFileSync;
+    let noteReads = 0;
+    fs.readFileSync = ((filePath: any, options?: any) => {
+      if (String(filePath).endsWith('S-displaced-done.md')) {
+        noteReads += 1;
+        if (noteReads === 1) {
+          const err = new Error('ENOENT: no such file or directory') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          throw err;
+        }
+        return completedNote;
+      }
+      return originalRead(filePath, options);
+    }) as typeof fs.readFileSync;
+    try {
+      await sessionCommand('start', { topic: 'T-B' });
+    } finally {
+      fs.readFileSync = originalRead;
+    }
+
+    assert.strictEqual(process.exitCode, undefined);
+    const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(
+      hot.frontmatter?.last_session,
+      'S-displaced-done',
+      'the displaced completion stays reachable after the marker handoff'
+    );
+  });
+
+  test('the session loader refuses a linked draft before opening it', (t) => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-outside-loader-'));
+    const outsidePath = path.join(outsideDir, 'DRAFT-S-loader.md');
+    fs.writeFileSync(
+      outsidePath,
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-loader\ntopic_id: T-outside\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nOUTSIDE-DRAFT-BODY\n',
+      'utf8'
+    );
+    const linkPath = path.join(sessionsDir, 'DRAFT-S-loader.md');
+    try {
+      fs.symlinkSync(outsidePath, linkPath, 'file');
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+      if (code === 'EPERM' || code === 'EACCES' || code === 'ENOTSUP') {
+        t.skip('file symlinks are not available on this platform');
+        return;
+      }
+      throw err;
+    }
+
+    try {
+      const sessions = loadSessions(vaultDir);
+      const linked = sessions.find((session) => session.sessionId === 'DRAFT-S-loader');
+      assert.ok(linked, 'the entry is still listed');
+      assert.ok(linked.readError, 'the linked draft surfaces as a read error');
+      assert.strictEqual(linked.frontmatter, null);
+    } finally {
+      fs.rmSync(linkPath, { force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
   });
 
   test('a contained completion note returns its recorded checkpoint and fingerprint', () => {
