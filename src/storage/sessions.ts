@@ -30,7 +30,7 @@ import { parseFrontmatter, updateFrontmatter, computeFingerprint } from './front
 import { atomicWrite, isConflictError } from './atomic-write';
 import { Lock } from './lock';
 import { relativeVaultPath } from './vault-walker';
-import { assertWithinDirectory, containmentError } from './containment';
+import { assertWithinDirectory, assertContainedInVault, containmentError } from './containment';
 import { getSessionsDir } from './palee-dirs';
 import { readHotMemory } from './hot-index';
 import { CompletedSessionRecord } from '../types';
@@ -372,6 +372,9 @@ export async function writeSessionNote(
 export function hasCompletedSession(vaultPath: string, sessionId: string): boolean {
   if (!/^S-[\w-]+$/.test(sessionId)) return false;
   const sessionPath = path.join(getSessionsDir(vaultPath), `${sessionId}.md`);
+  // Guard the read itself: a linked note would otherwise be opened and parsed
+  // out of the vault before any later identity check runs.
+  assertContainedInVault(vaultPath, sessionPath);
   try {
     const { frontmatter } = parseFrontmatter(fs.readFileSync(sessionPath, 'utf8'));
     return frontmatter?.session_id === sessionId && frontmatter.status === 'completed';

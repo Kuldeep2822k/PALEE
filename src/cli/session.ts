@@ -1307,7 +1307,9 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           // A markerless vault whose hot.md names this topic is a live legacy
           // session, not a pending acknowledgement: an older completed note's
           // leftover checkpoint must not erase that active record.
-          (hotActiveTopic(vaultPath) === topicId ? null : findPendingCompletion(vaultPath, topicId));
+          (activeSession === null && hotActiveTopic(vaultPath) === topicId
+            ? null
+            : findPendingCompletion(vaultPath, topicId));
         if (recordedId) {
           await acknowledgeRecordedSession(vaultPath, topicId, recordedId, jsonMode, warn, warnings, target);
           return;
