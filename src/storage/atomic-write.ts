@@ -212,6 +212,13 @@ export interface AtomicWriteOptions {
    * pre-#327 behaviour: a fingerprint is verified when given, nothing otherwise.
    */
   expectExists?: boolean;
+  /**
+   * Runs inside the target lock after the OCC check and before any bytes are
+   * written. A caller whose write decision depends on state the fingerprint
+   * cannot express — a session note completing while its marker is republished —
+   * throws here to abort without touching the destination.
+   */
+  beforeCommit?: () => void;
 }
 
 /**
@@ -478,6 +485,11 @@ async function atomicWrite(
         modified: 'was modified by another process',
       });
     }
+
+    // A decision the fingerprint cannot express (e.g. "only publish this marker
+    // while its session note is still in progress") is re-tested here, inside the
+    // lock and after OCC, so a throw leaves the destination untouched.
+    options.beforeCommit?.();
 
     const tempPath = `${resolvedTarget}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
 

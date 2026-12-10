@@ -330,10 +330,20 @@ export function readActiveSession(vaultPath: string): ActiveSessionData | null {
   }
 }
 
+/** Options for {@link writeActiveSession}. */
+export interface WriteActiveSessionOptions {
+  /**
+   * Re-tested inside the marker lock before the rename. `session start` uses it to
+   * refuse republishing an ID whose note completed while the marker write waited.
+   */
+  beforeCommit?: () => void;
+}
+
 /** Writes the canonical in-progress session marker used for active-session recovery. */
 export async function writeActiveSession(
   vaultPath: string,
-  session: Pick<ActiveSessionData, 'session_id' | 'topic_id' | 'started_at'>
+  session: Pick<ActiveSessionData, 'session_id' | 'topic_id' | 'started_at'>,
+  options: WriteActiveSessionOptions = {}
 ): Promise<string> {
   const paleeDir = getPaleeDir(vaultPath);
   const statePath = path.join(paleeDir, 'active-session.md');
@@ -352,7 +362,13 @@ export async function writeActiveSession(
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') expectExists = false;
     else throw err;
   }
-  await atomicWrite(vaultPath, statePath, content, expectedFingerprint, { expectExists });
+  await atomicWrite(
+    vaultPath,
+    statePath,
+    content,
+    expectedFingerprint,
+    options.beforeCommit === undefined ? { expectExists } : { expectExists, beforeCommit: options.beforeCommit }
+  );
   return statePath;
 }
 
@@ -855,9 +871,18 @@ export async function rebuildHotAndIndex(
     // version validated as our own.
     hotExpectation = captureHotMemoryExpectation(vaultPath);
     const markerNow = readActiveSession(vaultPath);
-    if (options.endingSessionId === undefined || markerNow === null) {
-      // The ending session's marker is gone (a concurrent end won) or the caller
-      // has no instance to own it: the projection must clear.
+    if (options.endingSessionId === undefined) {
+      // Legacy topic-only call: clear only when the live marker names the topic
+      // being ended. A marker naming another topic is a newer owner and keeps its
+      // projection, the same rule the instance-scoped call applies.
+      if (markerNow === null || markerNow.topic_id === options.endingTopicId) {
+        derived.activeTopicId = null;
+      } else {
+        derived.activeTopicId = markerNow.topic_id || null;
+      }
+    } else if (markerNow === null) {
+      // The ending session's marker is gone (a concurrent end won): the
+      // projection must clear.
       derived.activeTopicId = null;
     } else if (markerNow.session_id === options.endingSessionId) {
       derived.activeTopicId = null;

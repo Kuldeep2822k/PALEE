@@ -551,4 +551,106 @@ describe('Session canonical-marker semantics', () => {
     assert.strictEqual(fs.existsSync(markerPath), true, 'the marker stays for the retry');
     assert.match(capturedWarnings.join('\n'), /could not be cleaned up/);
   });
+
+  test('a deleted topic ID does not bind the retry to a live successor it substrings', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedCompleted('S-old-deleted', 'T-A', started, 'Completed learning session for T-A.');
+    // A live successor whose ID contains the deleted topic's exact ID: the fuzzy
+    // rung would select it, and an end bound to it would record the successor.
+    fs.writeFileSync(
+      path.join(vaultDir, 'T-A-basics.md'),
+      ['---', 'palee_schema: 1', 'palee_id: T-A-basics', 'title: T-A basics', 'depends_on: []', 'topic_mastery: 0', '---', '', '# T-A basics', ''].join('\n'),
+      'utf8'
+    );
+    await seedMarker('S-live-successor', 'T-A-basics', started);
+    await updateHotMemory(vaultDir, 'S-old-deleted', 'T-A-basics', 'Notes', started);
+    fs.unlinkSync(path.join(vaultDir, 'T-A.md'));
+
+    try {
+      await sessionCommand('end', { topic: 'T-A' });
+      assert.strictEqual(process.exitCode, undefined);
+      assert.match(capturedLogs.join('\n'), /Session already recorded: S-old-deleted/);
+      assert.strictEqual(onlySessionNote().name, 'S-old-deleted.md', 'the successor session is untouched');
+    } finally {
+      fs.rmSync(path.join(vaultDir, 'T-A-basics.md'), { force: true });
+      seedTopic('T-A');
+    }
+  });
+
+  test('a pending completion is found through its retained checkpoints after last_session moved on', async () => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const draftPath = path.join(sessionsDir, 'DRAFT-S-moved001.md');
+    fs.writeFileSync(
+      draftPath,
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-moved001\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nRetained revision\n',
+      'utf8'
+    );
+    const fingerprint = computeFingerprint(fs.readFileSync(draftPath, 'utf8'));
+    const oldStart = new Date(Date.now() - 120_000).toISOString();
+    await seedCompleted(
+      'S-moved001',
+      'T-A',
+      oldStart,
+      `Completed learning session for T-A.\nDuration: 1 min.\n${formatCheckpointMarker('DRAFT-S-moved001.md', fingerprint)}`
+    );
+    // A newer save for another topic moves last_session off the pending note.
+    await seedCompleted('S-newer-note', 'T-B', new Date(Date.now() - 30_000).toISOString(), 'Completed learning session for T-B.');
+    await seedMarker('S-successor-after-save', 'T-B', new Date(Date.now() - 30_000).toISOString());
+    await updateHotMemory(vaultDir, 'S-newer-note', 'T-B', 'Notes', new Date(Date.now() - 30_000).toISOString());
+
+    await sessionCommand('end', { topic: 'T-A' });
+
+    assert.strictEqual(process.exitCode, undefined);
+    assert.match(capturedLogs.join('\n'), /Session already recorded: S-moved001/);
+    assert.strictEqual(fs.existsSync(draftPath), false, 'the pending revision is retired by the acknowledgement');
+  });
+
+  test('the marker publication refuses an ID that completes after the final check', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedMarker('S-guard-race', 'T-A', started);
+    await updateHotMemory(vaultDir, null, 'T-A', 'Notes', started);
+    const completedNote = `---\npalee_schema: 1\nsession_id: S-guard-race\ntopic_id: T-A\nstatus: completed\nstarted_at: "${started}"\nended_at: "${started}"\nduration_minutes: 0\n---\n# Completed\n`;
+    const originalRead = fs.readFileSync;
+    let noteReads = 0;
+    fs.readFileSync = ((filePath: any, options?: any) => {
+      if (String(filePath).endsWith('S-guard-race.md')) {
+        noteReads += 1;
+        // Reads 1-2 are the initial and post-hot reuse checks: still in progress.
+        // Read 3 is the guard inside the marker lock: completed now.
+        if (noteReads <= 2) {
+          const err = new Error('ENOENT: no such file or directory') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          throw err;
+        }
+        return completedNote;
+      }
+      return originalRead(filePath, options);
+    }) as typeof fs.readFileSync;
+    try {
+      await sessionCommand('start', { topic: 'T-A' });
+    } finally {
+      fs.readFileSync = originalRead;
+    }
+
+    assert.ok(noteReads >= 2, 'fixture setup: the re-check saw the note before publication');
+    assert.strictEqual(process.exitCode, undefined);
+    const marker = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'active-session.md'), 'utf8'));
+    assert.notStrictEqual(
+      marker.frontmatter?.session_id,
+      'S-guard-race',
+      'a completed ID is never republished as the active marker'
+    );
+  });
+
+  test('a topic-only ending rebuild leaves a marker that names another topic alone', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedMarker('S-other-owner', 'T-B', started);
+    await updateHotMemory(vaultDir, null, 'T-B', 'Notes', started);
+
+    await rebuildHotAndIndex(vaultDir, { endingTopicId: 'T-A' });
+
+    const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(hot.frontmatter?.active_topic, 'T-B', 'a legacy topic-only clear must not blank another topic');
+  });
 });

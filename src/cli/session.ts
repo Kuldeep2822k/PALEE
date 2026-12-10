@@ -104,6 +104,15 @@ function resolveSessionTopicResolution(
   if (trimmed.length > 0) {
     if (trimmed.toLowerCase() === '(none)') return { kind: 'none' };
     const resolution = resolveTopicQuery(loadTopics(vaultPath), trimmed);
+    // A recorded completion outranks a *fuzzy* live match. A deleted topic's ID
+    // can be the unique substring of a live successor, and binding the retry to
+    // that successor would end it and delete its draft instead of acknowledging
+    // the old note. An exact live topic ID still wins: that topic exists.
+    const exactLiveId = resolution.kind === 'single' && resolution.topic.palee_id === trimmed;
+    if (options.allowRecordedSessionRetry && !exactLiveId) {
+      const recorded = recordedRetryTopic(vaultPath, trimmed);
+      if (recorded) return { kind: 'topic', topicId: recorded };
+    }
     if (resolution.kind === 'none') {
       // #313: an explicit `--topic` that names the in-flight session's stored
       // `active_topic` is tolerated for end/draft even when the note was
@@ -126,28 +135,6 @@ function resolveSessionTopicResolution(
           if (active && active === trimmed) return { kind: 'topic', topicId: active };
         } catch {
           // fall through to not-found
-        }
-        // A completed end whose marker a later start replaced, and whose topic
-        // note was since deleted or renamed, still has a durable note linked as
-        // `last_session`. An `end` retry names that recorded session even though
-        // no live lookup can find the topic any more. Only `end` opts into this:
-        // an old completion must never authorize a new draft checkpoint.
-        if (options.allowRecordedSessionRetry) {
-          try {
-            const hotRead = readHotMemory(vaultPath);
-            const lastSessionId = hotRead.frontmatter && typeof hotRead.frontmatter.last_session === 'string'
-              ? hotRead.frontmatter.last_session.trim()
-              : '';
-            if (/^S-[\w-]+$/.test(lastSessionId)) {
-              const notePath = path.join(vaultPath, '.palee', 'sessions', `${lastSessionId}.md`);
-              const { frontmatter } = parseFrontmatter(fs.readFileSync(notePath, 'utf8'));
-              if (frontmatter?.status === 'completed' && frontmatter.topic_id === trimmed) {
-                return { kind: 'topic', topicId: trimmed };
-              }
-            }
-          } catch {
-            // fall through to not-found
-          }
         }
       }
       return { kind: 'not-found', query: trimmed };
@@ -476,6 +463,83 @@ function findRecordedSessionBehindHot(vaultPath: string, topicId: string): strin
     // An unreadable hot.md or note is not proof of a completed session.
     return null;
   }
+}
+
+/**
+ * Returns the topic of a completed session note, or `null` when the ID is not one.
+ *
+ * @param vaultPath - Absolute path to the Obsidian vault root
+ * @param sessionId - Canonical session ID to read
+ * @returns The note's `topic_id` when it is a completed session
+ */
+function completedSessionTopic(vaultPath: string, sessionId: string): string | null {
+  if (!/^S-[\w-]+$/.test(sessionId)) return null;
+  try {
+    const notePath = path.join(vaultPath, '.palee', 'sessions', `${sessionId}.md`);
+    const { frontmatter } = parseFrontmatter(fs.readFileSync(notePath, 'utf8'));
+    return frontmatter?.status === 'completed' && typeof frontmatter.topic_id === 'string'
+      ? frontmatter.topic_id
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves an `end` retry against the recorded completion its query names.
+ *
+ * @param vaultPath - Absolute path to the Obsidian vault root
+ * @param query - The explicit `--topic` argument, trimmed
+ * @returns The topic ID when hot.md's `last_session` is a completed note for it
+ * @remarks
+ * The recorded identity is an exact topic-ID match, not a fuzzy live lookup: a
+ * deleted topic's ID can otherwise be a unique substring of a live successor and
+ * bind the retry to the wrong session.
+ */
+function recordedRetryTopic(vaultPath: string, query: string): string | null {
+  try {
+    const hot = readHotMemory(vaultPath);
+    const lastSessionId = hot.frontmatter && typeof hot.frontmatter.last_session === 'string'
+      ? hot.frontmatter.last_session.trim()
+      : '';
+    return completedSessionTopic(vaultPath, lastSessionId) === query ? query : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Finds a completed note for `topicId` whose recorded checkpoints are still on disk.
+ *
+ * @param vaultPath - Absolute path to the Obsidian vault root
+ * @param topicId - Topic whose pending completion should be found
+ * @returns The newest such session ID, or `null`
+ * @remarks
+ * This is the retry link that survives `last_session` moving on: saving a newer
+ * draft note re-derives `hot.md` and points `last_session` at the newer session,
+ * so an older completion whose checkpoints were retained can only be recognized
+ * by the files its own note records.
+ */
+function findPendingCompletion(vaultPath: string, topicId: string): string | null {
+  const sessionsDir = path.join(vaultPath, '.palee', 'sessions');
+  if (!fs.existsSync(sessionsDir)) return null;
+  let best: { id: string; started: number } | null = null;
+  for (const file of fs.readdirSync(sessionsDir)) {
+    if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
+    const sessionId = file.slice(0, -'.md'.length);
+    try {
+      const { frontmatter } = parseFrontmatter(fs.readFileSync(path.join(sessionsDir, file), 'utf8'));
+      if (frontmatter?.status !== 'completed' || frontmatter.topic_id !== topicId) continue;
+      const recorded = getRecordedDraftCheckpoints(vaultPath, sessionId);
+      if (!recorded.some((entry) => fs.existsSync(entry.path))) continue;
+      const startedMs = Date.parse(typeof frontmatter.started_at === 'string' ? frontmatter.started_at : '');
+      const rank = Number.isNaN(startedMs) ? 0 : startedMs;
+      if (best === null || rank > best.started) best = { id: sessionId, started: rank };
+    } catch {
+      // An unreadable note cannot prove a pending completion.
+    }
+  }
+  return best === null ? null : best.id;
 }
 
 /**
@@ -879,11 +943,47 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
             sessionIdToPersist = generateSessionId();
           }
         }
-        await writeActiveSession(vaultPath, {
-          session_id: sessionIdToPersist,
+        const markerPayload = {
           topic_id: resolvedTopic,
           started_at: startedAtToPersist,
-        });
+        };
+        const assertUnspent = (id: string): (() => void) => () => {
+          let completed = true;
+          try {
+            completed = hasCompletedSession(vaultPath, id);
+          } catch {
+            // Unreadable proves nothing: keep the spent default.
+          }
+          if (completed) {
+            const err = new Error(
+              'OCC conflict: session completed while its marker was being published'
+            ) as NodeJS.ErrnoException & { code: string };
+            err.code = 'ECONFLICT';
+            throw err;
+          }
+        };
+        try {
+          await writeActiveSession(
+            vaultPath,
+            { session_id: sessionIdToPersist, ...markerPayload },
+            { beforeCommit: assertUnspent(sessionIdToPersist) }
+          );
+        } catch (err: unknown) {
+          let completed = false;
+          if ((err as { code?: string }).code === 'ECONFLICT') {
+            try {
+              completed = hasCompletedSession(vaultPath, sessionIdToPersist);
+            } catch {
+              completed = true;
+            }
+          }
+          if (!completed) throw err;
+          // The ID completed between the final note check and the marker lock:
+          // publishing it would recreate a completed session's marker, so mint a
+          // fresh one and publish that instead.
+          sessionIdToPersist = generateSessionId();
+          await writeActiveSession(vaultPath, { session_id: sessionIdToPersist, ...markerPayload });
+        }
         frontmatter = refreshed.frontmatter;
         body = refreshed.body;
       }
@@ -1067,7 +1167,10 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // this: they are leftovers the acknowledgement retires. A newer
       // *unconsumed* checkpoint is evidence of a different, draft-only session.
       if (unconsumedDrafts.length === 0 && activeSession?.topic_id !== topicId) {
-        const recordedId = findRecordedSessionBehindHot(vaultPath, topicId);
+        // `last_session` is the direct link; if a newer draft save moved it, the
+        // retained checkpoint files are the remaining proof of the older note.
+        const recordedId =
+          findRecordedSessionBehindHot(vaultPath, topicId) ?? findPendingCompletion(vaultPath, topicId);
         if (recordedId) {
           await acknowledgeRecordedSession(vaultPath, topicId, recordedId, jsonMode, warn, warnings, target);
           return;
