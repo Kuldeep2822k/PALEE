@@ -15,6 +15,7 @@ import {
   rebuildHotAndIndex,
   updateHotMemory,
   clearActiveSession,
+  deleteTopicDrafts,
   writeActiveSession,
   writeSessionNote,
 } from '../src/storage';
@@ -808,6 +809,66 @@ describe('Session canonical-marker semantics', () => {
       fs.rmSync(linkPath, { force: true });
       fs.rmSync(outsideDir, { recursive: true, force: true });
     }
+  });
+
+  test('cleanup deletes a contained checkpoint without reading an outside-linked one', (t) => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const controlPath = path.join(sessionsDir, 'DRAFT-S-cleanup.md');
+    const draftContent = '---\npalee_schema: 1\nsession_id: DRAFT-S-x\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n';
+    fs.writeFileSync(controlPath, draftContent, 'utf8');
+    const controlFingerprint = computeFingerprint(draftContent);
+
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-outside-checkpoint-'));
+    const outsidePath = path.join(outsideDir, 'DRAFT-S-linked.md');
+    fs.writeFileSync(outsidePath, draftContent, 'utf8');
+    const linkedFingerprint = computeFingerprint(draftContent);
+    const linkPath = path.join(sessionsDir, 'DRAFT-S-linked.md');
+    try {
+      fs.symlinkSync(outsidePath, linkPath, 'file');
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+      if (code === 'EPERM' || code === 'EACCES' || code === 'ENOTSUP') {
+        t.skip('file symlinks are not available on this platform');
+        return;
+      }
+      throw err;
+    }
+
+    const originalRead = fs.readFileSync;
+    let linkedReads = 0;
+    fs.readFileSync = ((filePath: any, options?: any) => {
+      if (String(filePath).endsWith('DRAFT-S-linked.md')) linkedReads += 1;
+      return originalRead(filePath, options);
+    }) as typeof fs.readFileSync;
+    let cleanup: ReturnType<typeof deleteTopicDrafts>;
+    try {
+      cleanup = deleteTopicDrafts(
+        vaultDir,
+        'T-A',
+        [controlPath, linkPath],
+        new Map([
+          [controlPath, controlFingerprint],
+          [linkPath, linkedFingerprint],
+        ])
+      );
+    } finally {
+      fs.readFileSync = originalRead;
+      fs.rmSync(linkPath, { force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+
+    assert.deepStrictEqual(cleanup.deleted.map((entry) => path.basename(entry)), ['DRAFT-S-cleanup.md']);
+    assert.ok(
+      cleanup.errors.some(
+        (entry) =>
+          path.basename(entry.path) === 'DRAFT-S-linked.md' &&
+          (entry.error as NodeJS.ErrnoException).code === 'ECONTAINMENT'
+      ),
+      'the linked checkpoint is refused with containment'
+    );
+    assert.strictEqual(linkedReads, 0, 'the linked checkpoint is never opened');
   });
 
   test('the marker reader checks and opens the same path for a relative root', (t) => {
