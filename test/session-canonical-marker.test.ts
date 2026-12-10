@@ -680,10 +680,41 @@ describe('Session canonical-marker semantics', () => {
         false,
         'the fuzzy successor is not recorded or cleared'
       );
+      const marker = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'active-session.md'), 'utf8'));
+      assert.strictEqual(marker.frontmatter?.session_id, 'S-live-owner');
+      assert.strictEqual(marker.frontmatter?.topic_id, 'T-A-basics');
     } finally {
       fs.rmSync(path.join(vaultDir, 'T-A-basics.md'), { force: true });
       seedTopic('T-A');
     }
+  });
+
+  test('a legacy active topic is not erased by an older completion with a leftover checkpoint', async () => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const draftPath = path.join(sessionsDir, 'DRAFT-S-legacy-live.md');
+    fs.writeFileSync(
+      draftPath,
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-legacy-live\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nConsumed by the older note\n',
+      'utf8'
+    );
+    const fingerprint = computeFingerprint(fs.readFileSync(draftPath, 'utf8'));
+    const oldStart = new Date(Date.now() - 120_000).toISOString();
+    await seedCompleted(
+      'S-older-note',
+      'T-A',
+      oldStart,
+      `Completed learning session for T-A.\nDuration: 1 min.\n${formatCheckpointMarker('DRAFT-S-legacy-live.md', fingerprint)}`
+    );
+    // Markerless vault: hot.md alone says a T-A session is live.
+    await updateHotMemory(vaultDir, 'S-older-note', 'T-A', 'Legacy live notes', oldStart);
+
+    await sessionCommand('end', { topic: 'T-A' });
+
+    assert.strictEqual(process.exitCode, 2, 'the base refusal is preserved');
+    const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(hot.frontmatter?.active_topic, 'T-A', 'the live legacy record survives');
+    assert.strictEqual(fs.existsSync(draftPath), true, 'nothing is retired by the refusal');
   });
 
   test('a topic-only ending rebuild leaves a marker that names another topic alone', async () => {

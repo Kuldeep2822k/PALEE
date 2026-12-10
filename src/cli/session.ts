@@ -1,6 +1,7 @@
 import readline from 'readline';
 import { loadConfig } from './config';
 import { isJsonOutput, emitError } from './onboarding';
+import { assertContainedInVault } from '../storage/containment';
 import { resolveVaultTarget, vaultTargetFields } from './vault-echo';
 import type { VaultTarget } from './vault-echo';
 import {  sanitizeForDisplay, sanitizeMultilineForDisplay , stringifyMachineOutput } from './display-safety';
@@ -496,11 +497,24 @@ function findRecordedSessionBehindHot(vaultPath: string, topicId: string): strin
     const lastSessionId = typeof fm.last_session === 'string' ? fm.last_session.trim() : '';
     if (!lastSessionId || !hasCompletedSession(vaultPath, lastSessionId)) return null;
     const notePath = path.join(vaultPath, '.palee', 'sessions', `${lastSessionId}.md`);
+    assertContainedInVault(vaultPath, notePath);
     const { frontmatter } = parseFrontmatter(fs.readFileSync(notePath, 'utf8'));
     return frontmatter?.topic_id === topicId ? lastSessionId : null;
   } catch {
     // An unreadable hot.md or note is not proof of a completed session.
     return null;
+  }
+}
+
+/** Returns hot.md's active topic, trimmed, or `''` when it names none. */
+function hotActiveTopic(vaultPath: string): string {
+  try {
+    const frontmatter = readHotMemory(vaultPath).frontmatter;
+    return frontmatter && typeof frontmatter.active_topic === 'string'
+      ? frontmatter.active_topic.trim()
+      : '';
+  } catch {
+    return '';
   }
 }
 
@@ -518,6 +532,7 @@ function hasRetainedCheckpointRevision(vaultPath: string, sessionId: string, top
   const recorded = getRecordedDraftCheckpoints(vaultPath, sessionId);
   return recorded.some((entry) => {
     try {
+      assertContainedInVault(vaultPath, entry.path);
       const content = fs.readFileSync(entry.path, 'utf8');
       const { frontmatter } = parseFrontmatter(content);
       return frontmatter?.topic_id === topicId && computeFingerprint(content) === entry.fingerprint;
@@ -538,6 +553,7 @@ function completedSessionTopic(vaultPath: string, sessionId: string): string | n
   if (!/^S-[\w-]+$/.test(sessionId)) return null;
   try {
     const notePath = path.join(vaultPath, '.palee', 'sessions', `${sessionId}.md`);
+    assertContainedInVault(vaultPath, notePath);
     const { frontmatter } = parseFrontmatter(fs.readFileSync(notePath, 'utf8'));
     return frontmatter?.status === 'completed' && typeof frontmatter.topic_id === 'string'
       ? frontmatter.topic_id
@@ -576,7 +592,9 @@ function recordedRetryTopic(vaultPath: string, query: string): string | null {
       const sessionId = file.slice(0, -3);
       let frontmatter: Record<string, unknown> | null = null;
       try {
-        frontmatter = parseFrontmatter(fs.readFileSync(path.join(sessionsDir, file), 'utf8')).frontmatter;
+        const notePath = path.join(sessionsDir, file);
+        assertContainedInVault(vaultPath, notePath);
+        frontmatter = parseFrontmatter(fs.readFileSync(notePath, 'utf8')).frontmatter;
       } catch {
         continue;
       }
@@ -614,7 +632,9 @@ function findPendingCompletion(vaultPath: string, topicId: string): string | nul
     if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
     const sessionId = file.slice(0, -'.md'.length);
     try {
-      const { frontmatter } = parseFrontmatter(fs.readFileSync(path.join(sessionsDir, file), 'utf8'));
+      const notePath = path.join(sessionsDir, file);
+      assertContainedInVault(vaultPath, notePath);
+      const { frontmatter } = parseFrontmatter(fs.readFileSync(notePath, 'utf8'));
       if (frontmatter?.status !== 'completed' || frontmatter.topic_id !== topicId) continue;
       const pending = hasRetainedCheckpointRevision(vaultPath, sessionId, topicId);
       if (!pending) continue;
@@ -1283,7 +1303,11 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         // `last_session` is the direct link; if a newer draft save moved it, the
         // retained checkpoint files are the remaining proof of the older note.
         const recordedId =
-          findRecordedSessionBehindHot(vaultPath, topicId) ?? findPendingCompletion(vaultPath, topicId);
+          findRecordedSessionBehindHot(vaultPath, topicId) ??
+          // A markerless vault whose hot.md names this topic is a live legacy
+          // session, not a pending acknowledgement: an older completed note's
+          // leftover checkpoint must not erase that active record.
+          (hotActiveTopic(vaultPath) === topicId ? null : findPendingCompletion(vaultPath, topicId));
         if (recordedId) {
           await acknowledgeRecordedSession(vaultPath, topicId, recordedId, jsonMode, warn, warnings, target);
           return;
