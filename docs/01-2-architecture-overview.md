@@ -46,8 +46,8 @@ The validation layer is the audit framework behind `palee validate`: `collectVau
 
 The entry point for users and external agents. It coordinates the application and validation layers, which in turn depend on storage and engine.
 
-- CLI Interface: Commands like `palee next`, `palee plan`, and `palee review`[bin/palee.ts](https://github.com/Kuldeep2822k/cli/blob/main/bin/palee.ts)
-- Session Manager: Handles the lifecycle of a study session, including "hot memory" persistence in `.palee/hot.md`[src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts)
+- CLI Interface: Commands like `palee next`, `palee plan`, and `palee review` [bin/palee.ts](https://github.com/Kuldeep2822k/cli/blob/main/bin/palee.ts)
+- Session Manager: Handles the lifecycle of a study session, including "hot memory" persistence in `.palee/hot.md` [src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts)
 - AI Module (Optional): Provides Feynman testing and tutoring, constrained by a "Human-in-the-loop" contract where the user must confirm any state changes [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)
 
 ---
@@ -89,7 +89,6 @@ flowchart LR
     I -.-> L
 ```
 
-Sources:[src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)[src/engine/sm2.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/sm2.ts)[planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)
 
 ---
 
@@ -119,7 +118,6 @@ sequenceDiagram
     CLI->>Lock: releaseLock()
 ```
 
-Sources:[src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/atomic-write.ts)[src/storage/lock.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/lock.ts)[planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)[README.md](https://github.com/Kuldeep2822k/cli/blob/main/README.md?plain=1)
 
 ---
 
@@ -127,9 +125,16 @@ Sources:[src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/m
 
 | Principle | Implementation in Code |
 | --- | --- |
-| Deterministic Core | The SM-2 and dependency-graph engine modules are side-effect free and operate on plain objects [src/engine/sm2.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/sm2.ts)[src/engine/dependency.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/dependency.ts) |
-| Separation of Concerns | CLI commands in `src/cli/` never call `fs` directly; they use `src/storage/` abstractions [bin/palee.ts](https://github.com/Kuldeep2822k/cli/blob/main/bin/palee.ts) |
+| Deterministic Core | The SM-2 and dependency-graph engine modules are side-effect free and operate on plain objects [src/engine/sm2.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/sm2.ts) [src/engine/dependency.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/dependency.ts) |
+| Separation of Concerns | CLI handlers never write vault files directly; every vault write goes through `src/storage/`. Handlers may use read-only `fs` and own their non-vault stores (`config.ts`, `update-check.ts`) [bin/palee.ts](https://github.com/Kuldeep2822k/cli/blob/main/bin/palee.ts) |
 | Vault as Source of Truth | No external database is required. The `FileCache` is strictly for performance and can be deleted at any time [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts) |
 | Human Oversight | AI-proposed scores must be confirmed by the user before `record_assessment` is invoked [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1) |
 
-Sources:[planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)[README.md](https://github.com/Kuldeep2822k/cli/blob/main/README.md?plain=1)[planning/invariants.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)
+## Related documentation
+
+This page is the current-state overview. The two companion sets have different jobs:
+
+- **[Application Layer](./02-5-application-layer.md)** and **[Curriculum Chaining](./02-6-curriculum-chaining.md)** — the use-case and batch-adoption boundaries this overview only names.
+- **[Validation Architecture](./04-5-validation-architecture.md)** and **[Safety Model](./04-6-safety-model.md)** — the collector/runner pipeline and the containment/OCC/lock limits.
+- **[Deep architecture site](https://kuldeep2822k.github.io/palee-architecture/)** — the long-form, diagram-heavy treatment. It is explanatory, not the current-state reference.
+

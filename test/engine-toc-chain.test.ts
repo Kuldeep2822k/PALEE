@@ -1154,8 +1154,8 @@ describe('TOC tier engine (PAL-205-C3)', () => {
   describe('parseAutoChainTier', () => {
     it('rejects a bare flag, because a valueless tier is not the widest one', () => {
       // #223 made `--auto-chain` a plain boolean whose default tier is `strict`, and
-      // `test/cli-adopt-autochain.test.ts` already asserts a bare run is not the full
-      // tier. Reading `true` as `full` here was the residue of the optional-value form
+      // `test/cli-adopt-autochain-flags.test.ts` already asserts a bare run is not the
+      // full tier. Reading `true` as `full` here was the residue of the optional-value form
       // that change withdrew: two exported rules, opposite answers, picked by whether the
       // caller passed `undefined` or `true`.
       assert.strictEqual(parseAutoChainTier(true), null);

@@ -3,7 +3,7 @@ description: "PALEE combines two complementary learning engines to power persona
 ---
 
 
-# SM-2 Spaced Repetition and 4-Pillar Mastery Engine
+# SM-2 Spaced Repetition Algorithm
 ::: details Relevant Source Files
 
 - [src/engine/mastery.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/mastery.ts)
@@ -43,7 +43,6 @@ PALEE uses a standard 0–5 integer scale to evaluate recall quality during revi
 | **1** | Incorrect response; familiar with the topic but unable to recall. | **Lapse**: Repetition resets to 0; interval resets to 1 day; Ease Factor decreases. | $-0.54$ |
 | **0** | Complete blackout; total failure to recall. | **Lapse**: Repetition resets to 0; interval resets to 1 day; Ease Factor decreases. | $-0.80$ |
 
-Sources:
 - Quality validation: [src/engine/sm2.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/sm2.ts)
 - Quality constants and delta logic: [src/engine/sm2.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/sm2.ts)
 
@@ -323,7 +322,6 @@ export interface Review {
 | **Archive Segregation** | `status !== 'archived'` | Prevents stale or retired topics from distorting learning progress metrics. |
 | **Deterministic Rounding** | 4 decimal places | Ensures bit-for-bit identical outputs across environments. |
 
-Sources:
 - SM-2 Algorithm: [src/engine/sm2.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/sm2.ts)
 - Mastery Model: [src/engine/mastery.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/mastery.ts)
 - Analytics Integration: [src/cli/progress.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/progress.ts)

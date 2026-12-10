@@ -65,11 +65,10 @@ describe('Atomic Write', () => {
     fs.writeFileSync(testFilePath, originalContent, 'utf8');
     const wrongFingerprint = 'invalid-fingerprint';
 
-    try {
-      await atomicWrite(testVaultPath, testFilePath, '# New', wrongFingerprint);
-    } catch {
-      // Expected to fail
-    }
+    await assert.rejects(
+      () => atomicWrite(testVaultPath, testFilePath, '# New', wrongFingerprint),
+      (err: NodeJS.ErrnoException) => err.code === 'ECONFLICT'
+    );
 
     const current = fs.readFileSync(testFilePath, 'utf8');
     assert.strictEqual(current, originalContent, 'Target should be unchanged after failed write');

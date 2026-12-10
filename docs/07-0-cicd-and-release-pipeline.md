@@ -58,7 +58,6 @@ flowchart LR
     Sched --> SEC
 ```
 
-Sources:
 
 - [.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
 - [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
@@ -79,7 +78,6 @@ Key responsibilities include:
 
 For detailed information on the CI configuration and coverage thresholds, see [Continuous Integration](./07-1-continuous-integration.md).
 
-Sources:
 
 - [.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
 - [.c8rc.json](https://github.com/Kuldeep2822k/cli/blob/main/.c8rc.json)
@@ -95,14 +93,13 @@ The release pipeline is a strictly controlled, idempotent process triggered by G
 
 The pipeline implements several guardrails to prevent broken releases:
 
-1. Version Consistency: The Git tag must exactly match the version defined in `package.json`[.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
+1. Version Consistency: The Git tag must exactly match the version defined in `package.json` [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 2. Artifact Validation: The `scripts/verify-tarball.js` script is executed against the generated `.tgz` to ensure no critical files (like `dist/`) are missing [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 3. Idempotency: Before publishing, the workflow checks the NPM registry via `npm view` to see if the version already exists, preventing failed "already published" errors [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 4. Windows Smoke Test: After publishing, the workflow waits for registry propagation and attempts a global install on a Windows runner to verify cross-platform binary availability [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 
 For a deep dive into the publishing logic and artifact verification, see [Release Workflow and NPM Publishing](./07-2-release-workflow-and-npm-publishing.md).
 
-Sources:
 
 - [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 
@@ -118,10 +115,9 @@ A custom security job in `security.yml` scans the production dependency tree to 
 
 ### Repository Management
 
-- Label Synchronization: The project uses a declarative `labels.yml` file to manage GitHub labels, synchronized via `sync-labels.yml`[.github/workflows/sync-labels.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/sync-labels.yml)
-- Automated Labeling: Pull Requests are automatically categorized (e.g., `core`, `tests`, `build`) based on the file paths modified, using the `actions/labeler`[.github/workflows/pr-labeler.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/pr-labeler.yml)
+- Label Synchronization: The project uses a declarative `labels.yml` file to manage GitHub labels, synchronized via `sync-labels.yml` [.github/workflows/sync-labels.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/sync-labels.yml)
+- Automated Labeling: Pull Requests are automatically categorized (e.g., `core`, `tests`, `build`) based on the file paths modified, using the `actions/labeler` [.github/workflows/pr-labeler.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/pr-labeler.yml)
 
-Sources:
 
 - [.github/workflows/security.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/security.yml)
 - [.github/labels.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/labels.yml)
@@ -156,7 +152,6 @@ flowchart TD
     pkg --> Smoke
 ```
 
-Sources:
 
 - [.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
 - [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)

@@ -8,6 +8,7 @@ import { PALEE_ARGV, CLI_SPAWN_TIMEOUT_MS } from './palee-cli';
 import { assessCommand } from '../src/cli/assess';
 import { planCommand } from '../src/cli/plan';
 import { parseFrontmatter } from '../src/storage';
+import { buildNote, withConsoleCaptureAsync } from './harness';
 
 /**
  * Isolated temp vault + PALEE config, mirroring `cli-mastery-fallback.test.ts`:
@@ -41,22 +42,13 @@ async function runInTempVault(
 
 /** A note with the four pillars and an optional prerequisite list. */
 function note(title: string, deps: string[] = [], mastery = 0, pillars = '0'): string {
-  return [
-    '---',
-    'palee_schema: 1',
-    `palee_id: T-${title.toLowerCase().replace(/\s+/g, '-')}`,
-    `title: ${title}`,
-    `depends_on: [${deps.join(', ')}]`,
-    `topic_mastery: ${mastery}`,
-    `conceptual: ${pillars}`,
-    `practical: ${pillars}`,
-    `debug: ${pillars}`,
-    `feynman: ${pillars}`,
-    '---',
-    '',
-    `# ${title}`,
-    '',
-  ].join('\n');
+  return buildNote({
+    id: `T-${title.toLowerCase().replace(/\s+/g, '-')}`,
+    title,
+    deps,
+    mastery,
+    extra: [`conceptual: ${pillars}`, `practical: ${pillars}`, `debug: ${pillars}`, `feynman: ${pillars}`],
+  });
 }
 
 function readFrontmatter(vaultPath: string, filename: string): Record<string, unknown> {
@@ -130,38 +122,20 @@ function canCreateFileLink(dir: string): boolean {
  * that never moved the list would not have made anything reachable.
  */
 async function readyIds(): Promise<string[]> {
-  const lines: string[] = [];
-  const original = console.log;
-  console.log = (...args: unknown[]): void => {
-    lines.push(args.map(String).join(' '));
-  };
-  try {
+  const text = await withConsoleCaptureAsync(async (capture) => {
     await planCommand({ json: true });
-  } finally {
-    console.log = original;
-  }
-  const payload = JSON.parse(lines.join('\n'));
+    return capture.log.join('\n');
+  });
+  const payload = JSON.parse(text);
   return (payload.ready_to_learn as { id: string }[]).map((t) => t.id);
 }
 
 /** Captures stdout and stderr while `fn` runs. */
-async function captureOutput(fn: () => Promise<void>): Promise<string> {
-  const chunks: string[] = [];
-  const log = console.log;
-  const err = console.error;
-  console.log = (...a: unknown[]): void => {
-    chunks.push(a.map(String).join(' '));
-  };
-  console.error = (...a: unknown[]): void => {
-    chunks.push(a.map(String).join(' '));
-  };
-  try {
+function captureOutput(fn: () => Promise<void>): Promise<string> {
+  return withConsoleCaptureAsync(async (capture) => {
     await fn();
-  } finally {
-    console.log = log;
-    console.error = err;
-  }
-  return chunks.join('\n');
+    return capture.text();
+  });
 }
 
 describe('CLI assess — making topic_mastery reachable', () => {
