@@ -384,7 +384,13 @@ async function acknowledgeRecordedSession(
   // newer same-topic start may already own the marker, and its projection must
   // survive an older end that lost that race. `last_session` is re-derived from
   // the scan (the completed note is the newest session).
-  await rebuildHotAndIndex(vaultPath, { endingTopicId: topicId, endingSessionId: sessionId });
+  await rebuildHotAndIndex(vaultPath, {
+    endingTopicId: topicId,
+    endingSessionId: sessionId,
+    ...(legacyActive
+      ? { preserveActiveTopicId: legacyActive.topic, preserveStartedAt: legacyActive.startedAt }
+      : {}),
+  });
 
   // Retire exactly the revisions this note records as consumed. A legacy
   // path-only marker carries no revision and is ignored; a checkpoint whose
@@ -434,27 +440,6 @@ async function acknowledgeRecordedSession(
     if (clearResult === 'locked') {
       warn(
         '⚠ Warning: the active-session marker is locked by another process and was left in place; a later "session end" will clear it.'
-      );
-    }
-  }
-
-  if (legacyActive) {
-    try {
-      const after = readHotMemory(vaultPath);
-      const lastSessionId = after.frontmatter && typeof after.frontmatter.last_session === 'string'
-        ? after.frontmatter.last_session
-        : null;
-      await updateHotMemory(
-        vaultPath,
-        lastSessionId,
-        legacyActive.topic,
-        after.body || '',
-        legacyActive.startedAt
-      );
-    } catch (err: unknown) {
-      warn(
-        `⚠ Warning: the legacy active topic ${sanitizeForDisplay(legacyActive.topic)} could not be restored ` +
-          `(${(err as Error).message}); run "palee session start" to recover it.`
       );
     }
   }
@@ -520,6 +505,29 @@ function findRecordedSessionBehindHot(vaultPath: string, topicId: string): strin
 }
 
 /**
+ * Returns true when a completed note recorded a checkpoint revision that is
+ * still the file on disk, for the named topic.
+ *
+ * @remarks
+ * The revision is the identity: a checkpoint refreshed since the note names a
+ * newer session's work, and a same-path rewrite must not resurrect the old link.
+ * A checkpoint left in place because a live writer held its lock is unchanged,
+ * so it still matches.
+ */
+function hasRetainedCheckpointRevision(vaultPath: string, sessionId: string, topicId: string): boolean {
+  const recorded = getRecordedDraftCheckpoints(vaultPath, sessionId);
+  return recorded.some((entry) => {
+    try {
+      const content = fs.readFileSync(entry.path, 'utf8');
+      const { frontmatter } = parseFrontmatter(content);
+      return frontmatter?.topic_id === topicId && computeFingerprint(content) === entry.fingerprint;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
  * Returns the topic of a completed session note, or `null` when the ID is not one.
  *
  * @param vaultPath - Absolute path to the Obsidian vault root
@@ -556,7 +564,31 @@ function recordedRetryTopic(vaultPath: string, query: string): string | null {
     const lastSessionId = hot.frontmatter && typeof hot.frontmatter.last_session === 'string'
       ? hot.frontmatter.last_session.trim()
       : '';
-    return completedSessionTopic(vaultPath, lastSessionId) === query ? query : null;
+    if (completedSessionTopic(vaultPath, lastSessionId) === query) return query;
+    // A newer save can move last_session off the pending note. The old note is
+    // still identifiable by an exact completed topic-ID match plus a checkpoint
+    // revision it recorded that remains on disk — the same fallback the retry
+    // itself uses, consulted here so a fuzzy live successor cannot take the
+    // query first.
+    const sessionsDir = path.join(vaultPath, '.palee', 'sessions');
+    for (const file of fs.readdirSync(sessionsDir)) {
+      if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
+      const sessionId = file.slice(0, -3);
+      let frontmatter: Record<string, unknown> | null = null;
+      try {
+        frontmatter = parseFrontmatter(fs.readFileSync(path.join(sessionsDir, file), 'utf8')).frontmatter;
+      } catch {
+        continue;
+      }
+      if (
+        frontmatter?.status === 'completed' &&
+        frontmatter.topic_id === query &&
+        hasRetainedCheckpointRevision(vaultPath, sessionId, query)
+      ) {
+        return query;
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -584,19 +616,7 @@ function findPendingCompletion(vaultPath: string, topicId: string): string | nul
     try {
       const { frontmatter } = parseFrontmatter(fs.readFileSync(path.join(sessionsDir, file), 'utf8'));
       if (frontmatter?.status !== 'completed' || frontmatter.topic_id !== topicId) continue;
-      const recorded = getRecordedDraftCheckpoints(vaultPath, sessionId);
-      const pending = recorded.some((entry) => {
-        try {
-          const content = fs.readFileSync(entry.path, 'utf8');
-          const { frontmatter } = parseFrontmatter(content);
-          // The recorded revision must still be the file on disk and still belong
-          // to this topic: a checkpoint refreshed since the note names a newer
-          // session's work, and a same-path rewrite must not resurrect the link.
-          return frontmatter?.topic_id === topicId && computeFingerprint(content) === entry.fingerprint;
-        } catch {
-          return false;
-        }
-      });
+      const pending = hasRetainedCheckpointRevision(vaultPath, sessionId, topicId);
       if (!pending) continue;
       const startedMs = Date.parse(typeof frontmatter.started_at === 'string' ? frontmatter.started_at : '');
       const rank = Number.isNaN(startedMs) ? 0 : startedMs;
@@ -1063,7 +1083,17 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           if (!completed) throw err;
           // The ID completed between the final note check and the marker lock:
           // publishing it would recreate a completed session's marker, so mint a
-          // fresh one and publish that instead.
+          // fresh one and publish that instead. Re-point last_session at the note
+          // first: this path bypassed the lateCompleted repair, and a retry with
+          // no retained checkpoints needs the link.
+          await updateHotMemory(
+            vaultPath,
+            sessionIdToPersist,
+            resolvedTopic,
+            refreshed.body || '',
+            startedAtToPersist
+          );
+          refreshed = readHotMemory(vaultPath);
           sessionIdToPersist = generateSessionId();
           await writeActiveSession(vaultPath, { session_id: sessionIdToPersist, ...markerPayload });
         }

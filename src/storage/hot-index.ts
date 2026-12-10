@@ -771,6 +771,16 @@ export interface RebuildHotAndIndexOptions {
    * the body and the index rows, so the two views keep one snapshot.
    */
   lastSessionId?: string;
+  /**
+   * Markerless-vault active state to keep. The rebuild derives `active_topic`
+   * from the absent marker, so a legacy session that lives only in `hot.md`
+   * would otherwise be erased by an unrelated acknowledgement. The value is
+   * honoured only while the same captured snapshot still names it; an
+   * intervening write conflicts rather than resurrecting an ended topic.
+   */
+  preserveActiveTopicId?: string;
+  /** `started_at` that belongs to {@link preserveActiveTopicId}. */
+  preserveStartedAt?: string | null;
 }
 
 /**
@@ -862,8 +872,29 @@ export async function rebuildHotAndIndex(
   // it runs would otherwise be validated as the version those stale fields were
   // chosen against. The write below carries this fingerprint; any intervening
   // update conflicts.
-  const hotExpectation =
+  let hotExpectation: HotMemoryWriteExpectation | undefined =
     options.endingTopicId === undefined ? undefined : captureHotMemoryExpectation(vaultPath);
+
+  // The legacy state and the expectation must come from one read. If the file
+  // no longer names the topic captured by the caller, another process has
+  // already moved it on and the preservation is dropped.
+  let preserveActiveTopicId = options.preserveActiveTopicId;
+  if (preserveActiveTopicId !== undefined) {
+    try {
+      const content = fs.readFileSync(path.join(getPaleeDir(vaultPath), 'hot.md'), 'utf8');
+      const { frontmatter } = parseFrontmatter(content);
+      const active = frontmatter && typeof frontmatter.active_topic === 'string'
+        ? frontmatter.active_topic.trim()
+        : '';
+      if (active !== preserveActiveTopicId) {
+        preserveActiveTopicId = undefined;
+      } else {
+        hotExpectation = { fingerprint: computeFingerprint(content), expectExists: true };
+      }
+    } catch {
+      preserveActiveTopicId = undefined;
+    }
+  }
 
   const scanned = scanSessions(getSessionsDir(vaultPath));
   const derived = deriveHotFromScan(vaultPath, scanned);
@@ -901,6 +932,13 @@ export async function rebuildHotAndIndex(
   }
   if (options.lastSessionId !== undefined) {
     derived.lastSessionId = options.lastSessionId;
+  }
+  if (preserveActiveTopicId !== undefined) {
+    // Bound to the snapshot checked above: the write below carries its
+    // fingerprint, so an end that removed this legacy topic meanwhile conflicts
+    // instead of being undone by the restoration.
+    derived.activeTopicId = preserveActiveTopicId;
+    derived.startedAt = options.preserveStartedAt ?? null;
   }
 
   await updateHotMemory(

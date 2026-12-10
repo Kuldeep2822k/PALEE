@@ -643,6 +643,49 @@ describe('Session canonical-marker semantics', () => {
     );
   });
 
+  test('a retained checkpoint identifies the deleted topic before a fuzzy successor', async () => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const draftPath = path.join(sessionsDir, 'DRAFT-S-retained1.md');
+    fs.writeFileSync(
+      draftPath,
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-retained1\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nRetained revision\n',
+      'utf8'
+    );
+    const fingerprint = computeFingerprint(fs.readFileSync(draftPath, 'utf8'));
+    const oldStart = new Date(Date.now() - 120_000).toISOString();
+    await seedCompleted(
+      'S-retained1',
+      'T-A',
+      oldStart,
+      `Completed learning session for T-A.\nDuration: 1 min.\n${formatCheckpointMarker('DRAFT-S-retained1.md', fingerprint)}`
+    );
+    fs.writeFileSync(
+      path.join(vaultDir, 'T-A-basics.md'),
+      ['---', 'palee_schema: 1', 'palee_id: T-A-basics', 'title: T-A basics', 'depends_on: []', 'topic_mastery: 0', '---', '', '# T-A basics', ''].join('\n'),
+      'utf8'
+    );
+    await seedCompleted('S-later-save', 'T-B', new Date(Date.now() - 30_000).toISOString(), 'Completed learning session for T-B.');
+    await seedMarker('S-live-owner', 'T-A-basics', oldStart);
+    await updateHotMemory(vaultDir, 'S-later-save', 'T-A-basics', 'Notes', oldStart);
+    fs.unlinkSync(path.join(vaultDir, 'T-A.md'));
+
+    try {
+      await sessionCommand('end', { topic: 'T-A' });
+      assert.strictEqual(process.exitCode, undefined);
+      assert.match(capturedLogs.join('\n'), /Session already recorded: S-retained1/);
+      assert.strictEqual(fs.existsSync(draftPath), false, 'the recorded checkpoint is retired');
+      assert.strictEqual(
+        fs.existsSync(path.join(sessionsDir, 'S-live-owner.md')),
+        false,
+        'the fuzzy successor is not recorded or cleared'
+      );
+    } finally {
+      fs.rmSync(path.join(vaultDir, 'T-A-basics.md'), { force: true });
+      seedTopic('T-A');
+    }
+  });
+
   test('a topic-only ending rebuild leaves a marker that names another topic alone', async () => {
     const started = new Date(Date.now() - 60_000).toISOString();
     await seedMarker('S-other-owner', 'T-B', started);
