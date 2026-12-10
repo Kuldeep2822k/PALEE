@@ -23,6 +23,7 @@ import {
   readHotMemory,
   deriveHotState,
   resolveActiveTopic,
+  computeFingerprint,
   writeSessionNote,
   writeDraftCheckpoint,
   generateSessionId,
@@ -107,9 +108,17 @@ function resolveSessionTopicResolution(
     // A recorded completion outranks a *fuzzy* live match. A deleted topic's ID
     // can be the unique substring of a live successor, and binding the retry to
     // that successor would end it and delete its draft instead of acknowledging
-    // the old note. An exact live topic ID still wins: that topic exists.
+    // the old note. Exact live identity — an ID, or a title — still wins: that
+    // topic exists, and an ambiguous exact title stays ambiguous rather than
+    // being resolved through history.
+    const titleMatches = (candidate: LoadedTopic): boolean =>
+      typeof candidate.title === 'string' && candidate.title.trim().toLowerCase() === trimmed.toLowerCase();
     const exactLiveId = resolution.kind === 'single' && resolution.topic.palee_id === trimmed;
-    if (options.allowRecordedSessionRetry && !exactLiveId) {
+    const exactLiveTitle =
+      resolution.kind === 'single' ? titleMatches(resolution.topic) : false;
+    const ambiguousExactTitle =
+      resolution.kind === 'ambiguous' ? resolution.candidates.some(titleMatches) : false;
+    if (options.allowRecordedSessionRetry && !exactLiveId && !exactLiveTitle && !ambiguousExactTitle) {
       const recorded = recordedRetryTopic(vaultPath, trimmed);
       if (recorded) return { kind: 'topic', topicId: recorded };
     }
@@ -347,6 +356,30 @@ async function acknowledgeRecordedSession(
   warnings: string[],
   target: VaultTarget
 ): Promise<void> {
+  // A markerless vault keeps its active topic only in hot.md. Acknowledging an
+  // unrelated completed topic must not erase it: the rebuild derives
+  // active_topic from the absent marker, so capture the legacy state first and
+  // restore it once the acknowledgement is done.
+  let legacyActive: { topic: string; startedAt: string | null } | null = null;
+  try {
+    if (readActiveSession(vaultPath) === null) {
+      const before = readHotMemory(vaultPath);
+      const active = before.frontmatter && typeof before.frontmatter.active_topic === 'string'
+        ? before.frontmatter.active_topic.trim()
+        : '';
+      if (active.length > 0 && active !== topicId) {
+        legacyActive = {
+          topic: active,
+          startedAt: before.frontmatter && typeof before.frontmatter.started_at === 'string'
+            ? before.frontmatter.started_at
+            : null,
+        };
+      }
+    }
+  } catch {
+    // Nothing provable to preserve.
+  }
+
   // One rebuild writes the post-end state, bound to this session instance: a
   // newer same-topic start may already own the marker, and its projection must
   // survive an older end that lost that race. `last_session` is re-derived from
@@ -401,6 +434,27 @@ async function acknowledgeRecordedSession(
     if (clearResult === 'locked') {
       warn(
         '⚠ Warning: the active-session marker is locked by another process and was left in place; a later "session end" will clear it.'
+      );
+    }
+  }
+
+  if (legacyActive) {
+    try {
+      const after = readHotMemory(vaultPath);
+      const lastSessionId = after.frontmatter && typeof after.frontmatter.last_session === 'string'
+        ? after.frontmatter.last_session
+        : null;
+      await updateHotMemory(
+        vaultPath,
+        lastSessionId,
+        legacyActive.topic,
+        after.body || '',
+        legacyActive.startedAt
+      );
+    } catch (err: unknown) {
+      warn(
+        `⚠ Warning: the legacy active topic ${sanitizeForDisplay(legacyActive.topic)} could not be restored ` +
+          `(${(err as Error).message}); run "palee session start" to recover it.`
       );
     }
   }
@@ -531,7 +585,19 @@ function findPendingCompletion(vaultPath: string, topicId: string): string | nul
       const { frontmatter } = parseFrontmatter(fs.readFileSync(path.join(sessionsDir, file), 'utf8'));
       if (frontmatter?.status !== 'completed' || frontmatter.topic_id !== topicId) continue;
       const recorded = getRecordedDraftCheckpoints(vaultPath, sessionId);
-      if (!recorded.some((entry) => fs.existsSync(entry.path))) continue;
+      const pending = recorded.some((entry) => {
+        try {
+          const content = fs.readFileSync(entry.path, 'utf8');
+          const { frontmatter } = parseFrontmatter(content);
+          // The recorded revision must still be the file on disk and still belong
+          // to this topic: a checkpoint refreshed since the note names a newer
+          // session's work, and a same-path rewrite must not resurrect the link.
+          return frontmatter?.topic_id === topicId && computeFingerprint(content) === entry.fingerprint;
+        } catch {
+          return false;
+        }
+      });
+      if (!pending) continue;
       const startedMs = Date.parse(typeof frontmatter.started_at === 'string' ? frontmatter.started_at : '');
       const rank = Number.isNaN(startedMs) ? 0 : startedMs;
       if (best === null || rank > best.started) best = { id: sessionId, started: rank };
@@ -918,7 +984,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           body || '',
           startedAtToPersist
         );
-        const refreshed = readHotMemory(vaultPath);
+        let refreshed = readHotMemory(vaultPath);
         if (refreshed.state === 'missing') {
           // hot.md existed for the write above; missing immediately after means an
           // external removal in that window. The pre-refactor code hit this via an
@@ -931,17 +997,34 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         // the next end acknowledge the old note instead of recording the session
         // this start just announced.
         let sessionIdToPersist = generateSessionId();
+        let lateCompleted = false;
         if (markerContinuation && activeSession) {
           try {
             const markerNow = readActiveSession(vaultPath);
-            const stillOurs = markerNow?.session_id === activeSession.session_id
-              && markerSessionState(vaultPath, activeSession.session_id) === 'in-progress';
-            if (stillOurs) sessionIdToPersist = activeSession.session_id;
+            if (markerNow?.session_id === activeSession.session_id) {
+              const stateNow = markerSessionState(vaultPath, activeSession.session_id);
+              if (stateNow === 'in-progress') sessionIdToPersist = activeSession.session_id;
+              else if (stateNow === 'completed') lateCompleted = true;
+            }
           } catch {
             // Unreadable marker/note at the final check: mint a fresh ID rather
             // than publish one this start cannot prove is unspent.
             sessionIdToPersist = generateSessionId();
           }
+        }
+        if (lateCompleted && activeSession) {
+          // The end committed while this start waited on the hot.md lock, so the
+          // earlier hot.md write carried the wrong last_session. Re-point it at
+          // the completed note: the old end's retry has no other link when it
+          // retained no checkpoints.
+          await updateHotMemory(
+            vaultPath,
+            activeSession.session_id,
+            resolvedTopic,
+            refreshed.body || '',
+            startedAtToPersist
+          );
+          refreshed = readHotMemory(vaultPath);
         }
         const markerPayload = {
           topic_id: resolvedTopic,

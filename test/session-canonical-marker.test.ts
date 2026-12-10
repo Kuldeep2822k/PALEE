@@ -653,4 +653,83 @@ describe('Session canonical-marker semantics', () => {
     const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
     assert.strictEqual(hot.frontmatter?.active_topic, 'T-B', 'a legacy topic-only clear must not blank another topic');
   });
+
+  test('an exact live title is not shadowed by another topic\'s recorded ID', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    fs.writeFileSync(
+      path.join(vaultDir, 'T-live-title.md'),
+      ['---', 'palee_schema: 1', 'palee_id: T-live-title', 'title: Git', 'depends_on: []', 'topic_mastery: 0', '---', '', '# Git', ''].join('\n'),
+      'utf8'
+    );
+    // A completed note whose topic ID happens to equal the live topic's title.
+    await seedCompleted('S-ghost-title', 'Git', started, 'Completed learning session for Git.');
+    await seedMarker('S-live-title-owner', 'T-live-title', started);
+    await updateHotMemory(vaultDir, 'S-ghost-title', 'T-live-title', 'Notes', started);
+
+    try {
+      await sessionCommand('end', { topic: 'Git' });
+      assert.strictEqual(process.exitCode, undefined);
+      const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+      const confirmed = fs.readdirSync(sessionsDir).filter((name) => name.startsWith('S-') && name.endsWith('.md'));
+      const liveNote = confirmed
+        .map((name) => parseFrontmatter(fs.readFileSync(path.join(sessionsDir, name), 'utf8')))
+        .find((parsed) => parsed.frontmatter?.session_id === 'S-live-title-owner');
+      assert.ok(liveNote, 'the exact live title ends the live session');
+      assert.strictEqual(liveNote.frontmatter?.topic_id, 'T-live-title');
+    } finally {
+      fs.rmSync(path.join(vaultDir, 'T-live-title.md'), { force: true });
+    }
+  });
+
+  test('a start that loses the reuse race still links the completed note as last_session', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedMarker('S-late-complete', 'T-A', started);
+    await updateHotMemory(vaultDir, null, 'T-A', 'Notes', started);
+    const completedNote = `---\npalee_schema: 1\nsession_id: S-late-complete\ntopic_id: T-A\nstatus: completed\nstarted_at: "${started}"\nended_at: "${started}"\nduration_minutes: 0\n---\n# Completed\n`;
+    const originalRead = fs.readFileSync;
+    let noteReads = 0;
+    fs.readFileSync = ((filePath: any, options?: any) => {
+      if (String(filePath).endsWith('S-late-complete.md')) {
+        noteReads += 1;
+        // Read 1 is the initial reuse check (in progress). Read 2 is the
+        // post-hot.md re-check: the end has committed by now, and the guard
+        // inside the marker lock sees the same completed note.
+        if (noteReads === 1) {
+          const err = new Error('ENOENT: no such file or directory') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          throw err;
+        }
+        return completedNote;
+      }
+      return originalRead(filePath, options);
+    }) as typeof fs.readFileSync;
+    try {
+      await sessionCommand('start', { topic: 'T-A' });
+    } finally {
+      fs.readFileSync = originalRead;
+    }
+
+    assert.strictEqual(process.exitCode, undefined);
+    const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(
+      hot.frontmatter?.last_session,
+      'S-late-complete',
+      'the completed note stays linked for the old end retry'
+    );
+  });
+
+  test('acknowledging a completed topic preserves an unrelated legacy active topic', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedCompleted('S-legacy-ack', 'T-B', started, 'Completed learning session for T-B.');
+    // Markerless vault: hot.md is the only record of the in-progress T-A session.
+    await updateHotMemory(vaultDir, 'S-legacy-ack', 'T-A', 'Legacy active notes', started);
+
+    await sessionCommand('end', { topic: 'T-B' });
+
+    assert.strictEqual(process.exitCode, undefined);
+    assert.match(capturedLogs.join('\n'), /Session already recorded: S-legacy-ack/);
+    const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(hot.frontmatter?.active_topic, 'T-A', 'the unrelated legacy session stays active');
+    assert.strictEqual(hot.frontmatter?.started_at, started);
+  });
 });

@@ -857,19 +857,21 @@ export async function rebuildHotAndIndex(
   // One scan feeds both views (#565 P2-09): its rows go to `index.md` below and
   // its newest confirmed session becomes `hot.md`. Both files describe the same
   // snapshot, so they cannot disagree about which sessions exist.
+  // Capture the projection before the scan, not after it: `last_session`, the
+  // body and the index rows all come from this scan, so a `hot.md` written while
+  // it runs would otherwise be validated as the version those stale fields were
+  // chosen against. The write below carries this fingerprint; any intervening
+  // update conflicts.
+  const hotExpectation =
+    options.endingTopicId === undefined ? undefined : captureHotMemoryExpectation(vaultPath);
+
   const scanned = scanSessions(getSessionsDir(vaultPath));
   const derived = deriveHotFromScan(vaultPath, scanned);
 
   // The caller's event is the authority on these two fields; everything else
   // (body, `started_at`) still comes from the one snapshot above, so hot.md and
   // index.md keep describing the same set of sessions.
-  let hotExpectation: HotMemoryWriteExpectation | undefined;
   if (options.endingTopicId !== undefined) {
-    // Capture the projection before deciding what to write. The write below
-    // carries this exact fingerprint, so a concurrent writer that lands between
-    // the decision and the write makes the OCC check fail instead of having its
-    // version validated as our own.
-    hotExpectation = captureHotMemoryExpectation(vaultPath);
     const markerNow = readActiveSession(vaultPath);
     if (options.endingSessionId === undefined) {
       // Legacy topic-only call: clear only when the live marker names the topic

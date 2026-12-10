@@ -589,6 +589,11 @@ async function atomicWrite(
           });
         }
 
+        // Re-run the caller's guard at the commit point: the first call happened
+        // before the temp write/fsync, and the state it tested can change while
+        // those synchronous calls and any rename retry wait run.
+        options.beforeCommit?.();
+
         fs.renameSync(tempPath, resolvedTarget);
 
         // Durability of the rename itself (#333): on POSIX the directory entry is
