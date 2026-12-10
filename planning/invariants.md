@@ -137,7 +137,7 @@ with no implementation in this release.
 | INV-43 | implemented | `test/e2e/tier2-boundary-corner.test.ts` | All four recovery choices and the EOF exit-2 path are now pinned. |
 | INV-44 | implemented | `test/draft-recovery-transaction.test.ts` | Session note is written before derived views are rebuilt. |
 | INV-45 | implemented | `test/session-hot-reads.test.ts` | Corrupt/missing hot.md is rebuilt from canonical sessions. |
-| INV-46 | implemented | `test/engine-auto-chain.test.ts` | Tier-0 classification, ordering and cycle validation. |
+| INV-46 | implemented | `test/engine-auto-chain.test.ts` | Tier-0 classification and ordering; CLI cycle rejection is pinned in `test/cli-adopt-autochain.test.ts:184-210`. |
 | INV-47 | implemented | `test/cli-roadmap-skip-cycle.test.ts` | Order-based chaining, explicit depends_on wins, cycle edges skipped. |
 | INV-48 | implemented | `test/storage-wikilink.test.ts` | Fail-closed wikilink roadmap rules. |
 | INV-49 | implemented | `test/draft-cleanup-session-scoped.test.ts` | Only the drafts a session consumed are retired. |
