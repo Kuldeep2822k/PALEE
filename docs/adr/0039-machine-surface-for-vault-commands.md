@@ -82,12 +82,12 @@ Values come from the data model, not from the report formatter:
 - `path` is the vault-relative path, `/`-separated, as `relativeVaultPath` produces it. An
   implementer who hands the document an absolute path that `atomicWrite` accepted has broken the
   field on Windows only, which is the kind of defect no reviewer sees on Linux CI.
-- A calendar-day value a command wrote (`due_at`, `last_reviewed_at`) is the stored `YYYY-MM-DD`
-  string, not an ISO instant. `progress --json` already emits `last_reviewed_at` this way.
-  `next`/`plan`/`dashboard` emit `toISOString()` for a *derived* Date; both spellings exist among
-  the reading commands and those documents are not changed here. For a document that reports what
-  it just wrote, re-expressing a calendar day as an instant is how INV-20's local-day arithmetic
-  gets a timezone it never had.
+- `last_reviewed_at` is the stored calendar day (`YYYY-MM-DD`), not an ISO instant;
+  `progress --json`'s single-topic document already emits it this way. `due_at` and `previous_due_at`
+  use the shared boundary form from `src/cli/json-contract.ts` — an ISO 8601 timestamp or `null`,
+  with both stored spellings accepted on read — exactly as `next`/`plan`/`dashboard` already do.
+  The note keeps the calendar day INV-20's local-day arithmetic produced; `dueAtIso` re-expresses
+  only the boundary due-date fields.
 - A number the engine computed is emitted as the engine's number. Nothing in a formatter
   recomputes mastery, ease factor, intervals or unlock counts (`INV-12`…`INV-21`, `INV-24`,
   `INV-26`).
@@ -111,8 +111,8 @@ an unconditional `true` either: with neither the flag nor `PALEE_JSON`, the refu
 text a learner reads.
 
 Declaring `--json` in `bin/palee.ts` also flips `actionDeclaresJson` for these commands, so the
-top-level fatal handler starts emitting its `{ code, error }` payload for them. That is the
-intended consequence, and it is why the flag declaration must not land in a release without the
+top-level fatal handler starts emitting the shared error envelope with its `code` for them. That is
+the intended consequence, and it is why the flag declaration must not land in a release without the
 document: until the handler writes one, a `--json` run would get machine-readable stderr and prose
 stdout. Intermediate build rows may reach the new branch through `PALEE_JSON=1` alone; the surface
 is complete only when the flag is declared and the document is written in the same change.
@@ -132,17 +132,20 @@ can return today, unchanged:
 
 Exit 1 is a partial outcome and `roadmap` is the only one of the five that has one. `review` and
 `assess` write exactly one note — it landed or it did not, and a failed write is a 4 or a 5, never
-a 1. `adopt` and `adopt --undo` are all-or-rollback, so a batch in which some notes landed does not
-exist. `migrate` files every unfinished outcome under 3, 4 or 5, because each one instructs the
-caller to do something different and none of them is "part of it worked". For `roadmap` the partial
-outcome is carried by `status: "partial"` together with `failed[]` and `conflict_count`.
+a 1. `adopt` and `adopt --undo` are all-or-rollback: a batch either lands whole or starts an unwind,
+so a successful batch in which some notes landed does not exist. The unwind is OCC-verified per note
+(ADR-0022), and an error document reports which notes it could not restore rather than claiming a
+partial success. `migrate` files every unfinished outcome under 3, 4 or 5, because each one
+instructs the caller to do something different and none of them is "part of it worked". For `roadmap`
+the partial outcome is carried by `status: "partial"` together with `failed[]` and `conflict_count`.
 
 A document and a non-zero exit may coexist, but only where the document *is* the report — the
 `validate --json` precedent, which prints its report and then exits 3. Among these five that is
 `roadmap`'s partial import (1 or 4: a report of what landed) and `migrate`'s completed-but-incomplete
 run (3, 4 or 5 after its report was printed: a description of what the vault now is). Every other
-non-zero path aborts before the report stage and writes `{ "error": "<message>" }` to stderr instead,
-through `emitError(e, options)`. One line, one shape, `Error: <message>` when JSON mode is off.
+non-zero path aborts before the report stage and writes the shared error envelope to stderr instead,
+through `emitError(e, options)`: `{ "status": "error", "error": "<message>" }` in JSON mode, and
+`Error: <message>` when JSON mode is off. In JSON mode that is one line and one shape.
 
 The `review` hint (`Run "palee validate --fix" to repair it`) is prose about a retry, not a field:
 in JSON mode it is not printed at all. A consumer branches on the `error` string; it does not need
@@ -168,13 +171,15 @@ surface exists for.
   "topic_id": "T-git-rebase", "title": "…", "path": "notes/git/rebase.md",
   "quality": 4,
   "ease_factor": 2.5, "interval_days": 6, "repetition": 2, "lapses": 0,
-  "last_reviewed_at": "2026-12-09", "due_at": "2026-12-15",
-  "early": false, "previous_due_at": "2026-12-12" }
+  "last_reviewed_at": "2026-12-09",
+  "due_at": "2026-12-15T00:00:00.000Z",
+  "early": true, "previous_due_at": "2026-12-12T00:00:00.000Z" }
 ```
 
-Every value is read from what the command wrote: `newState` for the four SM-2 fields, `updates` for
-the two dates, `early` and `currentDueAt` as `buildReviewUpdate` returned them. `previous_due_at` is
-`null` when the note carried no due date.
+Every value is read from what the command wrote: `newState` for the four SM-2 fields,
+`updates.last_reviewed_at` for the review day, `dueAtIso` over `updates.due_at` and `currentDueAt`
+for the two boundary timestamps, and `early` as `buildReviewUpdate` returned it. `previous_due_at`
+is `null` when the note carried no due date.
 
 `early: true` also exits 0: an early review is recorded and the warning is a notice, never a
 verdict (#301). `--force` silences the notice and changes nothing in the document — a script must
@@ -190,15 +195,17 @@ invite a consumer to read a mastery change into a command that does not make one
 { "status": "recorded", "vault_path": "…", "config_path": "…",
   "topic_id": "T-git-rebase", "title": "…", "path": "notes/git/rebase.md",
   "scores": { "conceptual": 0.8, "practical": 0.7, "debug": 0.6, "feynman": 0.9 },
-  "previous_mastery": 0.72, "topic_mastery": 0.86,
+  "previous_mastery": 0.72, "mastery": 0.78, "topic_mastery": 0.78,
   "unlocked": ["T-git-bisect"], "newly_blocked": [] }
 ```
 
 `status` is `"preview"` for `--dry-run`, which exits 0 and writes nothing. `scores` is the full set
 after merging the stored values, all four pillars present, which the caller then does not have to
 reconstruct from the note. Which pillars the caller passed on the command line is the caller's own
-input and is not repeated as a result. `previous_mastery` and `topic_mastery` are the two numbers
-the human report prints, from `buildAssessmentUpdate`, not recomputed here (`INV-21`).
+input and is not repeated as a result. `previous_mastery` and `mastery` are the two numbers the
+human report prints, from `buildAssessmentUpdate`, not recomputed here (`INV-21`). `mastery` is the
+canonical topic-level field; `topic_mastery` is the deprecated alias `masteryFields` emits alongside
+it (`src/cli/json-contract.ts`), and both carry the same value.
 
 `unlocked` and `newly_blocked` are topic ids the graph pass reported (`INV-24`, `INV-26`); the
 document lists them all, where the human report names three and counts the rest. `--force` changes
@@ -239,11 +246,25 @@ actually written — a note dropped for crossing the read cap never carried its 
 `INV-47`). A scan with no order signal is not a skip: every note in scope is still adopted and
 `chain_edges` is `0`, which is the machine form of the honest-refusal line.
 
-There is no `partial` status and no `failed` list, because the batch has no "some of it landed"
-outcome: it is all-or-rollback. A batch whose notes changed under the run aborts at exit 4 before
-the write loop, and a write that fails rolls the journal back and exits through `exitCodeFor`; both
-paths write `{ "error": … }` to stderr and no document, which is truthful — a document promising
-`adopted` entries for bytes that were rolled back would be worse than the prose it replaces.
+There is no `partial` status and no `failed` list in a success document, because the batch has no
+"some of it landed" outcome: a run either writes every note or starts an unwind and emits no
+success document. A batch whose notes changed under the run aborts at exit 4 before the write loop,
+and a write that fails rolls the journal back and exits through `exitCodeFor`. Both paths write the
+shared error envelope to stderr instead — `{ "status": "error", "error": "…" }` — which is truthful:
+a document promising `adopted` entries for bytes that were rolled back would be worse than the prose
+it replaces.
+
+The unwind is OCC-verified per note (ADR-0022) but does not stop at the first refusal, so a restore
+can itself fail. When the unwind has a journal, the error envelope for both `adopt` and
+`adopt --undo` carries its outcome as data:
+`rollback: { attempted, restored, unrestored: [ { path, error } ] }`. `attempted` is the journal
+size, `restored` the number of notes put back, and each `unrestored` row names the vault-relative
+`path` and the restore's `error`. `unrestored: []` means the unwind completed; a non-empty list
+names every note whose restore did not complete. Another writer may have moved, rewritten or removed
+such a note before the restore was refused, so its current contents are unknown: the path needs
+reconciliation, not an assumption about what it holds. The machine surface adds no new exit code:
+`adopt` keeps the code of the failure that started the unwind, and `adopt --undo` reports 4 when a
+restore is refused by a collision (ADR-0022).
 
 ### `migrate`
 
@@ -288,8 +309,9 @@ outcome, and it is the existing one: `failed` topics exit 1, or exit 4 when any 
 a lock/OCC conflict, because "re-run to retry" is not the same instruction as "fix the roadmap". The
 document carries `failed` as `{ id, path, error }` rows and `conflict_count`, so the per-topic
 reasons the human path prints to stderr are fields here instead of prose. Exit 3 (validation refused)
-writes nothing and emits `{ "error": … }` only, because there is no report to make: `INV-32` says a
-roadmap is validated before any vault mutation, and a refused roadmap changed nothing to describe.
+writes nothing and emits the shared error envelope, `{ "status": "error", "error": … }`, only,
+because there is no report to make: `INV-32` says a roadmap is validated before any vault mutation,
+and a refused roadmap changed nothing to describe.
 
 `chain_edges` is `null` unless `--auto-chain`, and `dangling_edges` lists `{ from, to }` rows the
 import already computes — `INV-47`'s synthesized edges and the dangling-edge warning, as data.
@@ -316,8 +338,8 @@ That one field is the entire flag surface; no command gains a `--format`, a `--q
   matching English. `palee adopt --all --json | jq '.adopted[].topic_id'` becomes the way to hand a
   batch of freshly adopted ids to the next step.
 - The five commands stop being a second, quieter error contract. Their refusals now reach a
-  consumer in the same `{ "error": … }` shape and the same exit codes as every command that already
-  declared `--json`, which is what ADR-0024 asked for in the first place.
+  consumer in the same `{ "status": "error", "error": … }` envelope and the same exit codes as every
+  command that already declared `--json`, which is what ADR-0024 asked for in the first place.
 - `vault_path` and `config_path` are in every document, so the #311 mistake is impossible for a
   scripted run — the one place it is easiest to make, because there is no human reading a header.
 - The `reason` and `status` vocabularies are closed token sets, so a test can assert them and a
