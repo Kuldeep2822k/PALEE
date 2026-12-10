@@ -754,6 +754,35 @@ describe('Session canonical-marker semantics', () => {
     }
   });
 
+  test('a newer same-topic save does not steal the retry from its pending completion', async () => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const draftPath = path.join(sessionsDir, 'DRAFT-S-pending.md');
+    fs.writeFileSync(
+      draftPath,
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-pending\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nRetained revision\n',
+      'utf8'
+    );
+    const fingerprint = computeFingerprint(fs.readFileSync(draftPath, 'utf8'));
+    const oldStart = new Date(Date.now() - 120_000).toISOString();
+    await seedCompleted(
+      'S-pending-old',
+      'T-A',
+      oldStart,
+      `Completed learning session for T-A.\nDuration: 1 min.\n${formatCheckpointMarker('DRAFT-S-pending.md', fingerprint)}`
+    );
+    // A newer, clean completion for the same topic — no retained checkpoint.
+    await seedCompleted('S-newer-save', 'T-A', new Date(Date.now() - 30_000).toISOString(), 'Completed learning session for T-A.');
+    await seedMarker('S-other-marker', 'T-B', oldStart);
+    await updateHotMemory(vaultDir, 'S-newer-save', 'T-B', 'Notes', oldStart);
+
+    await sessionCommand('end', { topic: 'T-A' });
+
+    assert.strictEqual(process.exitCode, undefined);
+    assert.match(capturedLogs.join('\n'), /Session already recorded: S-pending-old/);
+    assert.strictEqual(fs.existsSync(draftPath), false, 'the pending checkpoint is retired');
+  });
+
   test('a contained completion note returns its recorded checkpoint and fingerprint', () => {
     const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
     fs.mkdirSync(sessionsDir, { recursive: true });

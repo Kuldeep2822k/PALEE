@@ -1302,14 +1302,14 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       if (unconsumedDrafts.length === 0 && activeSession?.topic_id !== topicId) {
         // `last_session` is the direct link; if a newer draft save moved it, the
         // retained checkpoint files are the remaining proof of the older note.
+        // Prefer the completion that still has a retained checkpoint: that is
+        // the end the user is retrying, even when a newer save for the same
+        // topic has since moved `last_session` onto a clean note.
         const recordedId =
-          findRecordedSessionBehindHot(vaultPath, topicId) ??
-          // A markerless vault whose hot.md names this topic is a live legacy
-          // session, not a pending acknowledgement: an older completed note's
-          // leftover checkpoint must not erase that active record.
           (activeSession === null && hotActiveTopic(vaultPath) === topicId
             ? null
-            : findPendingCompletion(vaultPath, topicId));
+            : findPendingCompletion(vaultPath, topicId)) ??
+          findRecordedSessionBehindHot(vaultPath, topicId);
         if (recordedId) {
           await acknowledgeRecordedSession(vaultPath, topicId, recordedId, jsonMode, warn, warnings, target);
           return;
