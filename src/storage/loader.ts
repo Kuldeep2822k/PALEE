@@ -839,6 +839,11 @@ export function loadSelectedTopic(
   vaultPath: string,
   filePath: string
 ): LoadedTopic | undefined {
+  if (path.resolve(filePath) !== filePath) {
+    const ambiguous = new Error(`${filePath} is not a normalized absolute path`) as NodeError;
+    ambiguous.code = 'ECONFLICT';
+    throw ambiguous;
+  }
   let contained: string;
   try {
     contained = assertContainedInVault(vaultPath, filePath);
@@ -922,7 +927,7 @@ export function loadSelectedTopic(
   try {
     // `lstatSync`, not `statSync`: an entry swapped for a symlink must not be
     // resolved into the check that is supposed to reject it.
-    const certified = fs.lstatSync(contained);
+    const certified = fs.lstatSync(contained, { bigint: true });
     // The reading gate the snapshot route below bypasses. `loadTopics` normally
     // declines a non-regular file and an over-cap document from its own stat, but
     // bytes handed in as `contents` never reach that gate, so it has to be applied
@@ -933,7 +938,7 @@ export function loadSelectedTopic(
     }
     const fd = fs.openSync(contained, 'r');
     try {
-      const opened = fs.fstatSync(fd);
+      const opened = fs.fstatSync(fd, { bigint: true });
       // The binding itself: the descriptor's identity against the one just lstat'ed.
       //
       // DOCUMENTED VACUOUS CASE — not a silent assumption. FAT and some network
@@ -942,11 +947,24 @@ export function loadSelectedTopic(
       // everything or nothing. Such a volume skips the identity check and still
       // reads from the descriptor at the certified path; the lstat-to-open window is
       // simply unbound there. ADR-0040 names this limitation.
-      const vacuousInode = certified.ino === 0 || opened.ino === 0;
+      const vacuousInode = certified.ino === 0n || opened.ino === 0n;
       if (!vacuousInode && (opened.dev !== certified.dev || opened.ino !== certified.ino)) {
         throw replaced();
       }
-      snapshot = fs.readFileSync(fd, 'utf8');
+      // Bound bytes actually consumed, not just the earlier lstat size: the same
+      // inode can grow after that check. Read one byte past the cap to distinguish
+      // an exactly-at-cap note from an append that crossed it.
+      const chunks: Buffer[] = [];
+      let total = 0;
+      while (total <= MAX_NOTE_SOURCE_BYTES) {
+        const chunk = Buffer.alloc(Math.min(64 * 1024, MAX_NOTE_SOURCE_BYTES + 1 - total));
+        const bytesRead = fs.readSync(fd, chunk, 0, chunk.length, total);
+        if (bytesRead === 0) break;
+        chunks.push(chunk.subarray(0, bytesRead));
+        total += bytesRead;
+      }
+      if (total > MAX_NOTE_SOURCE_BYTES) throw replaced();
+      snapshot = Buffer.concat(chunks, total).toString('utf8');
     } finally {
       fs.closeSync(fd);
     }

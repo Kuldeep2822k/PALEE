@@ -26,7 +26,7 @@ import { reviewCommand } from '../src/cli/review';
 import { FileCache } from '../src/storage/cache';
 import { MAX_NOTE_SOURCE_BYTES } from '../src/storage/source-cap';
 import { writeDraftCheckpoint } from '../src/storage/memory';
-import { CLI_SPAWN_TIMEOUT_MS } from './palee-cli';
+import { CLI_SPAWN_TIMEOUT_MS } from './cli-spawn-env';
 
 /** Reads a file without any of the machinery under test. */
 const raw = (p: string): string => fs.readFileSync(p, 'utf8');
@@ -193,10 +193,13 @@ describe('the certified read is bound to the file, not the name (S1)', () => {
   test('a regular file substituted in the lstat-to-open window is refused, and nothing is read', () => {
     const other = note('T-other', 'Other');
     const seam = swapAtOpen(notePath, 1, () => {
-      // unlink then write: overwriting in place would keep the inode and the
-      // binding would have nothing to refuse, which is not this case.
+      // Allocate the replacement while the selected inode still exists, so
+      // filesystems that eagerly reuse a just-unlinked inode cannot make this
+      // substitution look identical to the certified file.
+      const replacementPath = path.join(vault, 'replacement.tmp');
+      fs.writeFileSync(replacementPath, other, 'utf8');
       fs.unlinkSync(notePath);
-      fs.writeFileSync(notePath, other, 'utf8');
+      fs.renameSync(replacementPath, notePath);
     });
     const observed = countReadFileSync(notePath, () => {
       try {
@@ -325,6 +328,43 @@ describe('the certified read is bound to the file, not the name (S1)', () => {
     assert.doesNotMatch(String(dirCase.message), /Security error/);
   });
 
+  test('the certified read refuses a dot segment after a symlinked parent (t)', (t) => {
+    const alias = path.join(vault, 'alias');
+    const outsideTopic = path.join(outside, 'topic.md');
+    fs.writeFileSync(outsideTopic, note('T-outside', 'Outside'), 'utf8');
+    try {
+      fs.symlinkSync(outside, alias, 'dir');
+    } catch {
+      t.skip('directory symlink creation is not permitted on this platform');
+      return;
+    }
+    // The OS interprets alias/.. after following the link, while path.resolve
+    // would collapse it lexically to vault/topic.md. The reader must refuse the
+    // ambiguous spelling rather than return bytes for a different subject.
+    const ambiguous = `${alias}${path.sep}..${path.sep}topic.md`;
+    assert.notStrictEqual(ambiguous, path.resolve(ambiguous), 'precondition: the spelling is not normalized');
+    assert.throws(
+      () => loadSelectedTopic(vault, ambiguous),
+      (error: NodeJS.ErrnoException) => error.code === 'ECONFLICT'
+    );
+  });
+
+  test('an append after lstat cannot make the certified read exceed the byte cap', () => {
+    const seam = swapAtOpen(notePath, 1, () => {
+      const fd = fs.openSync(notePath, 'a');
+      try { fs.writeSync(fd, 'x'.repeat(MAX_NOTE_SOURCE_BYTES)); } finally { fs.closeSync(fd); }
+    });
+    try {
+      assert.throws(
+        () => loadSelectedTopic(vault, notePath),
+        (error: NodeJS.ErrnoException) => error.code === 'ECONFLICT'
+      );
+      assert.ok(seam.fired(), 'precondition: append happened after lstat and before open');
+    } finally {
+      seam.restore();
+    }
+  });
+
   test('a volume reporting ino 0 skips the identity binding and still reads (documented limitation)', () => {
     // FAT and some network shares report ino 0 for everything, so the comparison
     // discriminates nothing there. This test pins the limitation being *skipped*
@@ -335,7 +375,7 @@ describe('the certified read is bound to the file, not the name (S1)', () => {
     const real = fs.statSync(notePath);
     holder.lstatSync = ((p: unknown, ...rest: unknown[]): unknown => {
       if (String(p) === notePath || String(p) === fs.realpathSync(notePath)) {
-        return { isFile: () => true, size: real.size, ino: 0, dev: 987654 };
+        return { isFile: () => true, size: BigInt(real.size), ino: 0n, dev: 987654n };
       }
       return (original as unknown as (...a: unknown[]) => unknown).apply(fs, [p, ...rest]);
     }) as typeof fs.lstatSync;
@@ -521,8 +561,10 @@ describe('both handlers refuse the substituted note as a certified-path conflict
     output: string; exit: typeof process.exitCode; opens: number; fired: boolean;
   }> {
     const seam = swapAtOpen(prereq, 2, () => {
+      const replacementPath = path.join(vault, 'replacement.tmp');
+      fs.writeFileSync(replacementPath, replacement, 'utf8');
       fs.unlinkSync(prereq);
-      fs.writeFileSync(prereq, replacement, 'utf8');
+      fs.renameSync(replacementPath, prereq);
     });
     try {
       const output = await run();

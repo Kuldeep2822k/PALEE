@@ -62,8 +62,10 @@ function oversizedNoteDiagnostic(sizeInBytes: number): string {
  * Stat before read, never read-then-measure: `Buffer.byteLength` on content already in
  * memory leaves the allocation this guard exists to prevent.
  */
-function noteExceedsReadCap(sizeInBytes: number): boolean {
-  return sizeInBytes > MAX_NOTE_SOURCE_BYTES;
+function noteExceedsReadCap(sizeInBytes: number | bigint): boolean {
+  return typeof sizeInBytes === 'bigint'
+    ? sizeInBytes > BigInt(MAX_NOTE_SOURCE_BYTES)
+    : sizeInBytes > MAX_NOTE_SOURCE_BYTES;
 }
 
 /**
@@ -103,7 +105,7 @@ function noteContentExceedsReadCap(content: string): boolean {
  * same way. The window between this stat and the open is the one every read in
  * this layer already has.
  */
-function isReadableNoteSource(stats: { isFile(): boolean; size: number }): boolean {
+function isReadableNoteSource(stats: { isFile(): boolean; size: number | bigint }): boolean {
   return stats.isFile() && !noteExceedsReadCap(stats.size);
 }
 
