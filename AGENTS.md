@@ -47,13 +47,13 @@ CI also runs the built artifact on the Node floor. Do not add a second build ste
 
 ## Invariants an edit can break silently
 
-These are the ones a plausible refactor breaks without a red test today. The full register is `planning/invariants.md` (INV-01…INV-49); cite IDs, never line numbers.
+These are the ones a plausible refactor breaks without a red test today. The full register is `planning/invariants.md` (INV-01…INV-50); cite IDs, never line numbers.
 
 **SM-2** (`src/engine/sm2.ts`, INV-12…20) — quality bounds, the 1/6/n interval sequence and cap, the EF formula/floor/rounding and the `quality < 3` reset are INV-12…19; due-date calendar math is INV-20. Values live in `planning/invariants.md` — read them before changing the engine; `test/engine-sm2.test.ts` pins them. Changing one needs an ADR and a register update (§Decisions).
 
 **Dependencies** (`src/engine/dependency.ts`, INV-24…26) — missing prerequisites block and warn, cycles are quarantined with their exact path, unlock scoring stays bounded. The readiness threshold is `MASTERY_THRESHOLD` in `src/engine/mastery.ts` — import it, never re-hardcode; the readiness gate skips archived topics. See `docs/03-2`.
 
-**Storage** (`src/storage/`, INV-01…11) — body and unknown-key preservation, OCC, the lock contract, walker exclusions, the malformed-note warning; `hot.md` and `index.md` are derived and rebuilt, never canonical (INV-45).
+**Storage** (`src/storage/`, INV-01…11, INV-50) — body and unknown-key preservation, OCC, the lock contract, walker exclusions, the malformed-note warning, the single-note selected read and its containment guard; `hot.md` and `index.md` are derived and rebuilt, never canonical (INV-45).
 
 **Output** (`src/cli/`) — `--json` carries no terminal-active characters (INV-30); `TERMINAL_ACTIVE_CHARACTERS` lives in `src/text-safety.ts` and is applied at the display sink `src/cli/display-safety.ts`. Declaring `--json` means: wrap the handler in try/catch, call `emitError` (`src/cli/onboarding.ts`), set `exitCodeFor(e)`. Human-only commands declare no `--json` and never re-derive JSON mode from `process.argv` — `bin/palee.ts` gates the fatal handler on `actionDeclaresJson`.
 

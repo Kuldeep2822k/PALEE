@@ -62,8 +62,10 @@ function oversizedNoteDiagnostic(sizeInBytes: number): string {
  * Stat before read, never read-then-measure: `Buffer.byteLength` on content already in
  * memory leaves the allocation this guard exists to prevent.
  */
-function noteExceedsReadCap(sizeInBytes: number): boolean {
-  return sizeInBytes > MAX_NOTE_SOURCE_BYTES;
+function noteExceedsReadCap(sizeInBytes: number | bigint): boolean {
+  return typeof sizeInBytes === 'bigint'
+    ? sizeInBytes > BigInt(MAX_NOTE_SOURCE_BYTES)
+    : sizeInBytes > MAX_NOTE_SOURCE_BYTES;
 }
 
 /**
@@ -88,6 +90,26 @@ function noteContentExceedsReadCap(content: string): boolean {
 }
 
 /**
+ * Whether a stat describes something the reading path may open as a note.
+ *
+ * @param stats - The values `fs.statSync` reported for the path
+ * @returns `true` only for a regular file under the read cap
+ *
+ * @remarks
+ * Size alone does not make a path readable. On a POSIX filesystem the selected
+ * note can be replaced by a named pipe or a device at the same pathname, and a
+ * read of a pipe nobody is writing blocks the whole command instead of failing —
+ * `assess --dry-run` would hang rather than report. The type gate runs on the
+ * stat, before any open, so a non-regular entry costs one `stat` and is declined
+ * exactly like an oversized note. A directory, socket or device is refused the
+ * same way. The window between this stat and the open is the one every read in
+ * this layer already has.
+ */
+function isReadableNoteSource(stats: { isFile(): boolean; size: number | bigint }): boolean {
+  return stats.isFile() && !noteExceedsReadCap(stats.size);
+}
+
+/**
  * Builds the diagnostic for a write that would cross the ceiling.
  *
  * @param sizeInBytes - UTF-8 length the write would have produced
@@ -102,6 +124,7 @@ function oversizedWriteDiagnostic(sizeInBytes: number): string {
 
 export {
   MAX_NOTE_SOURCE_BYTES,
+  isReadableNoteSource,
   noteContentExceedsReadCap,
   noteExceedsReadCap,
   oversizedNoteDiagnostic,

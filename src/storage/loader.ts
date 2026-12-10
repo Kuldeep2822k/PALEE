@@ -11,13 +11,14 @@ import path from 'path';
 import { walkVault, relativeVaultPath, stemOfNote } from './vault-walker';
 import { computeFingerprint, parseFrontmatter } from './frontmatter';
 import { FileCache } from './cache';
-import { MAX_NOTE_SOURCE_BYTES, noteExceedsReadCap } from './source-cap';
+import { MAX_NOTE_SOURCE_BYTES, isReadableNoteSource } from './source-cap';
 import { normalizeDependencies } from './dependencies';
+import { assertContainedInVault, isContainmentError, resolveVaultRoot } from './containment';
 // P3-13 (#565): the "is this a topic" judgment is the engine's shared predicate —
 // the same one the adopt scans and `adopt --undo` apply — so this loader's copy
 // can never silently drift from them again.
 import { isValidPaleeId } from '../engine/tier0-hygiene';
-import { TopicNode, normalizeDifficulty, normalizeAssessedAt, normalizeDependsOnSource } from '../types';
+import { NodeError, TopicNode, normalizeDifficulty, normalizeAssessedAt, normalizeDependsOnSource } from '../types';
 
 /** Module-level topic file cache */
 const topicCache = new FileCache<LoadedTopic>();
@@ -567,6 +568,10 @@ export function loadTopics(
     const injected = contents?.get(filePath);
     let content: string;
     let fromSnapshot = false;
+    // The stat the read-cap guard needs is the one the cache entry needs too
+    // (WS6-002): one stat per note, not two. Only the disk-read branch has it —
+    // snapshot bytes are never cached, so they never need it.
+    let measuredStat: { mtimeMs: number; size: number } | undefined;
     if (injected !== undefined) {
       content = injected;
       fromSnapshot = true;
@@ -578,8 +583,10 @@ export function loadTopics(
       }
 
       // Negative cache (#331): a path already known not to be a topic note.
-      // The hit costs one `stat`, not a read plus a YAML parse, so scan cost
-      // tracks the topic count instead of the total vault size.
+      // Once a marker has been verified, a hit costs one `stat`, not a read plus
+      // a YAML parse, so scan cost tracks the topic count instead of the total
+      // vault size. The first hit after the marker is written re-hashes it: the
+      // stat it carries was taken before the bytes it fingerprints were read.
       if (nonTopicCache.get(filePath)) {
         continue;
       }
@@ -590,10 +597,14 @@ export function loadTopics(
         // note, and reading it whole on every scan made scan cost unbounded.
         // The scan path reports the same decline as a per-file diagnostic;
         // here the file simply is not a topic, exactly as an unreadable one is
-        // not, so the skip is silent by design.
-        if (fs.statSync(filePath).size > MAX_NOTE_SOURCE_BYTES) {
+        // not, so the skip is silent by design. The same stat gates the type:
+        // a pipe or device left at this pathname must not be opened at all,
+        // because a read of one can block instead of failing.
+        const stats = fs.statSync(filePath);
+        if (!isReadableNoteSource(stats)) {
           continue;
         }
+        measuredStat = stats;
         content = fs.readFileSync(filePath, 'utf8');
       } catch {
         continue; // Transient error or file deleted/locked by concurrent writer - skip gracefully
@@ -616,9 +627,12 @@ export function loadTopics(
     const identity = resolveTopicIdentity(frontmatter, vaultPath, filePath);
     if (identity === null) {
       // Record the verdict for the next scan. Snapshot bytes are excluded for
-      // the same reason topics are: they are not what the disk holds.
+      // the same reason topics are: they are not what the disk holds. The
+      // measured stat is the pre-read one, so the entry must be verified once
+      // before metadata alone can serve it — the same rule the topic entry
+      // below gets by default.
       if (!fromSnapshot) {
-        nonTopicCache.set(filePath, NON_TOPIC, computeFingerprint(content));
+        nonTopicCache.set(filePath, NON_TOPIC, computeFingerprint(content), measuredStat);
       }
       continue;
     }
@@ -633,7 +647,7 @@ export function loadTopics(
     // and P3-07: it is never fingerprinted either, because the hash only
     // feeds the cache entry the snapshot branch skips.
     if (!fromSnapshot) {
-      cache.set(filePath, topic, computeFingerprint(content));
+      cache.set(filePath, topic, computeFingerprint(content), measuredStat);
     }
     topics.push(topic);
   }
@@ -691,19 +705,21 @@ export function loadTopicMetadata(
   vaultPath: string,
   options?: LoadTopicMetadataOptions
 ): TopicMetadata[] {
-  const scanFiles = options?.files ?? walkVault(vaultPath);
+  const namedFiles = options?.files;
+  const scanFiles = namedFiles ?? walkVault(vaultPath);
   const topics: TopicMetadata[] = [];
 
   for (const filePath of scanFiles) {
-    let fileSize: number;
+    let stats: fs.Stats;
     try {
-      fileSize = fs.statSync(filePath).size;
+      stats = fs.statSync(filePath);
     } catch {
       continue; // Transient error or file deleted/locked by concurrent writer - skip gracefully
     }
-    // Stat first (ADR-0018): the same read-cap decline as the full load —
-    // the file is never opened, so an oversized document costs no IO.
-    if (noteExceedsReadCap(fileSize)) {
+    // Stat first (ADR-0018): the same read-cap decline as the full load — the
+    // file is never opened, so an oversized document costs no IO. The stat also
+    // gates the type, so a pipe left at a note's pathname is never opened.
+    if (!isReadableNoteSource(stats)) {
       continue;
     }
     const slice = readFrontmatterSlice(filePath, MAX_NOTE_SOURCE_BYTES);
@@ -711,10 +727,258 @@ export function loadTopicMetadata(
     const { frontmatter } = parseFrontmatter(slice);
     const identity = resolveTopicIdentity(frontmatter, vaultPath, filePath);
     if (identity === null) continue;
-    topics.push(buildTopicMetadata(identity, filePath));
+    const metadata = buildTopicMetadata(identity, filePath);
+    topics.push(metadata);
   }
 
   return topics;
 }
 
+/**
+ * The path of `target` below `root`, or `null` when it is not inside it.
+ *
+ * @param root - Absolute root to measure against
+ * @param target - Absolute path to measure
+ * @returns The relative path (`.` for the root itself), or `null` when outside
+ * @remarks
+ * `path.relative` answers `../…` for an unrelated path and an absolute path when
+ * the drives differ on Windows; both mean "not below this root". The comparison
+ * is case-insensitive on Windows because `path.relative` already is.
+ */
+function relativeBelow(root: string, target: string): string | null {
+  const relative = path.relative(root, target);
+  if (relative === '') return '.';
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    return null;
+  }
+  return relative;
+}
 
+/**
+ * Errnos that mean "the filesystem could not answer just now" rather than "this
+ * path cannot be resolved". Only these keep the retryable `ECONFLICT` class in
+ * {@link loadSelectedTopic}; every other resolution failure is vault-integrity.
+ *
+ * @remarks
+ * Deliberately one entry. `ENOENT` and `ENOTDIR` — the other spellings a moment
+ * would produce — are swallowed by `canonicalExistingPrefix`
+ * (`src/storage/containment.ts`), which walks up the chain instead of rethrowing
+ * them, so they cannot reach this classification; `EISDIR` is not something
+ * `fs.realpathSync` reports. Listing an errno no filesystem state can select would
+ * be a dead branch, the defect ADR-0040 removes elsewhere in this function.
+ */
+const TRANSIENT_RESOLUTION_ERRNOS: ReadonlySet<string> = new Set(['EPERM']);
+
+/**
+ * Reads the single note a command resolved from its metadata pass, refusing a
+ * path that resolves outside the vault.
+ *
+ * @param vaultPath - Absolute path to the Obsidian vault root
+ * @param filePath - Absolute path the caller resolved for that note
+ * @returns The loaded topic, or `undefined` when the note is absent, unreadable,
+ *   or not a topic note
+ * @throws {NodeError} With code `ECONTAINMENT` when the path resolves outside the
+ *   vault or cannot be resolved at all; with `ECONFLICT` when a momentary filesystem
+ *   collision prevented the resolution, or when the certified path no longer names
+ *   the file that was selected (a redirect or replacement after selection)
+ *
+ * @remarks
+ * `loadTopics(vaultPath, { files: [...] })` opens exactly the paths it is handed
+ * and never walks, so the walker's symlink exclusion does not reach that read: a
+ * note swapped for a link after metadata resolution would be read from wherever
+ * the link points, outside the vault included, and `assess --dry-run` would
+ * print that file's stored assessment values. The full scans stay unguarded on
+ * purpose — `walkVault` already excludes escaping links, and a `realpathSync`
+ * per note is the cost the metadata path exists to remove — so the guard is
+ * bound here, to the one read a command actually performs.
+ *
+ * The read is bound to the certified *file*, not to its name. After the
+ * containment assertion the canonical path is `lstat`ed, opened, and the opened
+ * descriptor's `dev`/`ino` compared against that stat, and the bytes are taken
+ * from the descriptor rather than re-resolved from the path. A substitution of the
+ * certified path between the assertion and the read is therefore refused as
+ * `ECONFLICT` instead of followed. `O_NOFOLLOW` is not used and could not be:
+ * win32 has no such flag (`fs.constants.O_NOFOLLOW` is undefined), and it is the
+ * `realpathSync` canonicalisation above that closes the link case.
+ *
+ * Two windows remain, and this function claims no more than it closes.
+ * (1) A path replaced between the containment assertion and the `lstat` is still
+ * followed — that gap predates this function and is the one `atomicWrite`
+ * documents for the write side. (2) A *content* replacement at the certified path
+ * that keeps the victim's `palee_id` and title is indistinguishable from a
+ * legitimate concurrent edit; it is the accepted newer-revision case, and the
+ * under-lock OCC check in `atomicWrite` remains the control that protects the
+ * note. Where a volume reports `ino` as `0` (FAT, some network shares) the
+ * identity comparison discriminates nothing, so the binding is skipped there and
+ * only the certified path is guaranteed — a named limitation of ADR-0040, not a
+ * claim that the binding held.
+ *
+ * That refusal holds while canonicalisation succeeds. `assertContainedInVault`
+ * falls back to the lexical path when `fs.realpathSync` reports `ENOENT`/`ENOTDIR`
+ * for a component that is really there, and this function has no way to tell that
+ * degradation from a genuinely missing leaf; a link planted behind such a
+ * degradation is followed. The gap is in the containment layer and predates this
+ * read; the follow-up that would close it is identified and pending, not yet filed —
+ * opening it with a named owner is an owner action tracked as PAL-678 R10. ADR-0040
+ * records it as a residual rather than as something this docstring can promise away.
+ *
+ * The destination check compares the note's relative path below the vault root
+ * with its relative path after resolution: a vault root reached through a link
+ * keeps its relative path, a redirected directory beneath the root does not, and
+ * a redirected leaf does not either. Both forms refuse a note that now points
+ * somewhere else, before any read, because `atomicWrite` would resolve the same
+ * path and record against the replacement; the identity checks below the read are
+ * what refuse a replacement that is a different topic.
+ *
+ * A vault addressed through a *pre-existing* alias whose spelling differs from the
+ * canonical one is refused by that comparison, and the refusal is retried rather
+ * than followed. ADR-0040 records this as a named limitation, with the reason the
+ * previously recorded destination was removed instead of kept.
+ */
+export function loadSelectedTopic(
+  vaultPath: string,
+  filePath: string
+): LoadedTopic | undefined {
+  if (path.resolve(filePath) !== filePath) {
+    const ambiguous = new Error(`${filePath} is not a normalized absolute path`) as NodeError;
+    ambiguous.code = 'ECONFLICT';
+    throw ambiguous;
+  }
+  let contained: string;
+  try {
+    contained = assertContainedInVault(vaultPath, filePath);
+  } catch (error: unknown) {
+    // A containment refusal is the security answer and keeps its code.
+    if (isContainmentError(error)) throw error;
+    // What is left is the filesystem declining to say where the leaf points right
+    // now, and the two possible answers used to get the same one. ADR-0024
+    // separates 4 from 3 by whether a retry can change the outcome — 4 is "re-read
+    // and re-run", 3 is a vault-integrity condition "no retry makes safe" — so the
+    // class follows the errno: a momentary collision (`EPERM`, another writer's
+    // rename in progress) is retried, while a symlink cycle, a denied ancestry and
+    // a name the path layer cannot express will answer identically on the second
+    // attempt, and stamping them retryable told a script to loop forever. An
+    // unrecognised errno goes with those: this function cannot promise a retry
+    // would clear a code it has never seen, and refusing is the safe direction.
+    //
+    // The message names the OS cause and carries no `Security error:` prefix.
+    // `isContainmentError` recognises the class from the `code` alone, so the
+    // routing needs no prefix — and prefixing a cycle that never left the vault
+    // would print a security accusation about an ordinary filesystem state, and
+    // leave a caller unable to tell a resolution failure from a planted escape.
+    //
+    // NAMED DEBT (TF-F9): on Windows a genuine traversal denial is reported as
+    // `EPERM`, the same errno a momentary rename produces, so this errno-keyed
+    // split cannot reclassify it — a real Windows permission failure stays exit 4.
+    // ADR-0040 records it as a residual rather than claiming the class is closed.
+    const unresolved = new Error(
+      `Could not resolve ${filePath} on disk: ${(error as Error).message}`
+    ) as NodeError;
+    unresolved.code = TRANSIENT_RESOLUTION_ERRNOS.has(String((error as NodeJS.ErrnoException).code))
+      ? 'ECONFLICT'
+      : 'ECONTAINMENT';
+    throw unresolved;
+  }
+  const moved = (): Error => {
+    const error = new Error(`${filePath} resolves to ${contained} since the metadata pass`) as NodeError;
+    error.code = 'ECONFLICT';
+    return error;
+  };
+  // A replacement at the certified path is a redirect after selection, which is the
+  // `ECONFLICT` class — retryable, and never a security accusation. No cause is
+  // asserted beyond the OS errno text, because the observable fact is only that the
+  // file behind this name is not the one that was selected.
+  const replaced = (): NodeError => {
+    const error = new Error(`${filePath} could not be read from the certified path after selection`) as NodeError;
+    error.code = 'ECONFLICT';
+    return error;
+  };
+  // The relative path the caller named must survive resolution unchanged. A
+  // vault root reached through a link (`/vault-link` → `/real-vault`) keeps the
+  // same relative path, so an aliased vault still loads. A directory *beneath*
+  // the vault root that was redirected (`/vault/a` → `/vault/.archive`) changes
+  // it, and so does a redirected leaf. The named side is read against whichever
+  // spelling is a prefix: `walkVault` yields canonical paths while a command's
+  // `vaultPath` can keep the config's spelling.
+  const canonicalVault = resolveVaultRoot(vaultPath);
+  const namedAbs = path.resolve(filePath);
+  const namedRelative = relativeBelow(path.resolve(vaultPath), namedAbs)
+    ?? relativeBelow(canonicalVault, namedAbs);
+  const resolvedRelative = relativeBelow(canonicalVault, contained);
+  if (namedRelative === null || resolvedRelative === null || namedRelative !== resolvedRelative) {
+    throw moved();
+  }
+  // Bind the read to the inode the containment assertion certified, so no path
+  // resolution happens at read time. Every failure in this block is the same fact —
+  // the name no longer holds the selected file — so all of them classify as
+  // `ECONFLICT` through `replaced()`. A synthetic `ECONFLICT` can only originate
+  // from `replaced()` itself: no Node errno spells that code, so a real filesystem
+  // failure is never mistaken for a refusal this function already made.
+  // Absence is the documented sentinel, not a refusal. A certified path that no
+  // longer exists yields no bytes to bind to, so it keeps returning `undefined` —
+  // the contract this function's `@returns` states and the route the callers'
+  // "could not be re-read after selection" refusal is built on. Only a path that
+  // still exists but is no longer the selected file is a replacement.
+  const isAbsence = (error: unknown): boolean => {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR';
+  };
+  let snapshot: string;
+  try {
+    // `lstatSync`, not `statSync`: an entry swapped for a symlink must not be
+    // resolved into the check that is supposed to reject it.
+    const certified = fs.lstatSync(contained, { bigint: true });
+    // The reading gate the snapshot route below bypasses. `loadTopics` normally
+    // declines a non-regular file and an over-cap document from its own stat, but
+    // bytes handed in as `contents` never reach that gate, so it has to be applied
+    // here: a symlink, socket, device, directory or oversized entry at the
+    // certified path is a replacement, and is refused rather than opened.
+    if (!isReadableNoteSource(certified)) {
+      throw replaced();
+    }
+    const fd = fs.openSync(contained, 'r');
+    try {
+      const opened = fs.fstatSync(fd, { bigint: true });
+      // The binding itself: the descriptor's identity against the one just lstat'ed.
+      //
+      // DOCUMENTED VACUOUS CASE — not a silent assumption. FAT and some network
+      // volumes report `ino === 0` as a placeholder rather than an identity, and
+      // every file on them reports the same 0, so the comparison would either refuse
+      // everything or nothing. Such a volume skips the identity check and still
+      // reads from the descriptor at the certified path; the lstat-to-open window is
+      // simply unbound there. ADR-0040 names this limitation.
+      const vacuousInode = certified.ino === 0n || opened.ino === 0n;
+      if (!vacuousInode && (opened.dev !== certified.dev || opened.ino !== certified.ino)) {
+        throw replaced();
+      }
+      // Bound bytes actually consumed, not just the earlier lstat size: the same
+      // inode can grow after that check. Read one byte past the cap to distinguish
+      // an exactly-at-cap note from an append that crossed it.
+      const chunks: Buffer[] = [];
+      let total = 0;
+      while (total <= MAX_NOTE_SOURCE_BYTES) {
+        const chunk = Buffer.alloc(Math.min(64 * 1024, MAX_NOTE_SOURCE_BYTES + 1 - total));
+        const bytesRead = fs.readSync(fd, chunk, 0, chunk.length, total);
+        if (bytesRead === 0) break;
+        chunks.push(chunk.subarray(0, bytesRead));
+        total += bytesRead;
+      }
+      if (total > MAX_NOTE_SOURCE_BYTES) throw replaced();
+      snapshot = Buffer.concat(chunks, total).toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (error: unknown) {
+    if ((error as NodeError).code === 'ECONFLICT') throw error;
+    if (isAbsence(error)) return undefined;
+    throw replaced();
+  }
+  // The key and the `files` entry stay the caller's spelling, so
+  // `TopicMetadata.filePath` — and with it `replaceAssessedNode` and `atomicWrite` —
+  // observe exactly what they did before this binding existed.
+  const [topic] = loadTopics(vaultPath, {
+    files: [filePath],
+    contents: new Map([[filePath, snapshot]]),
+  });
+  return topic;
+}

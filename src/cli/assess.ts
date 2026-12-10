@@ -3,7 +3,8 @@ import { resolveVaultTarget } from './vault-echo';
 import { ExitCode, exitCodeFor } from './exit-codes';
 import { resolveTopicQuery } from './topic-query';
 import {
-  loadTopics,
+  loadTopicMetadata,
+  loadSelectedTopic,
   updateFrontmatter,
   computeFingerprint,
   atomicWrite,
@@ -16,8 +17,9 @@ import {
   Pillar,
   buildAssessmentUpdate,
   assessmentAvailabilityDiff,
+  replaceAssessedNode,
 } from '../application/record-assessment';
-import { AssessOptions } from '../types';
+import { AssessOptions, NodeError } from '../types';
 
 /**
  * Parses and range-checks one `--pillar` argument.
@@ -183,8 +185,13 @@ async function assessCommand(topicQuery: string, options: AssessOptions = {}): P
     const target = resolveVaultTarget(config, { json: false });
     if (!target) return;
     const vaultPath = target.vaultPath;
-    const loaded = loadTopics(vaultPath);
-    const resolution = resolveTopicQuery(loaded, topicQuery);
+    // WS6-006: the query resolves on note identity alone (id, title, path), so
+    // the scan reads each frontmatter head instead of every body. The resolved
+    // note is read in full below, and the availability diff is a pure graph
+    // pass over this snapshot with that one note replaced by the body read —
+    // `TopicMetadata` is a `TopicNode`.
+    const metadata = loadTopicMetadata(vaultPath);
+    const resolution = resolveTopicQuery(metadata, topicQuery);
 
     if (resolution.kind === 'none') {
       console.error(`Error: No topic found matching "${topicQuery}"`);
@@ -202,8 +209,52 @@ async function assessCommand(topicQuery: string, options: AssessOptions = {}): P
       return;
     }
 
-    const topic = resolution.topic;
+    // The resolved note is the only body this command needs.
+    // `loadSelectedTopic` opens exactly that path — no vault walk — after
+    // asserting it still resolves inside the vault: a note swapped for a link to
+    // an outside file would otherwise be read, and `--dry-run` would print that
+    // file's stored assessment values.
+    //
+    // `undefined` is the loader declining, and it declines for several reasons at
+    // once: the note vanished, it was replaced by something that is not a readable
+    // note, it grew past `MAX_NOTE_SOURCE_BYTES`, or its frontmatter no longer
+    // carries a usable `palee_id`. This boundary cannot tell those apart, so the
+    // message states only what is known — the note did not read back — and leaves
+    // the cause to `palee validate`. Exit 4 is still the right class: for the
+    // transient causes, which are the common ones, re-running does help.
+    const topic = loadSelectedTopic(vaultPath, resolution.topic.filePath);
+    if (topic === undefined) {
+      const unreadableErr = new Error(
+        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} could not be re-read after selection`
+      ) as NodeError;
+      unreadableErr.code = 'ECONFLICT';
+      throw unreadableErr;
+    }
     const { filePath } = topic;
+    // The metadata pass resolved topic A; this body read must still be A. If the
+    // path was replaced by topic B in between, both fingerprints below describe B
+    // and the assessment would be recorded against the wrong note.
+    //
+    // A refusal may name only what this boundary SELECTED, never what the
+    // replacement CONTAINS. The observed file is untrusted and may sit outside the
+    // vault — the identity checks are precisely what catch that case — so printing
+    // `topic.palee_id` or `topic.title` would turn the error path into the
+    // exfiltration sink the guard exists to close: an outsider's frontmatter
+    // reaching the terminal, on a run that wrote nothing.
+    if (topic.palee_id !== resolution.topic.palee_id) {
+      const identityErr = new Error(
+        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} changed its palee_id after resolution (resolved as ${sanitizeForDisplay(resolution.topic.palee_id)})`
+      ) as NodeError;
+      identityErr.code = 'ECONFLICT';
+      throw identityErr;
+    }
+    if (topic.title !== resolution.topic.title) {
+      const titleErr = new Error(
+        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} changed its title after resolution (resolved as "${sanitizeForDisplay(resolution.topic.title)}")`
+      ) as NodeError;
+      titleErr.code = 'ECONFLICT';
+      throw titleErr;
+    }
     // One read, not four (WS7-002): the loader's bytes and parse are the base,
     // and `atomicWrite` re-reads under the lock for the authoritative OCC check.
     // A dry run reports on this snapshot, exactly as every other preview derives
@@ -219,15 +270,24 @@ async function assessCommand(topicQuery: string, options: AssessOptions = {}): P
     }
     const { scores, previousMastery, topicMastery, updates } = result.value;
 
-    // The effect on dependents is computed from the snapshot taken before any
-    // write, so a `--dry-run` preview and a recording report the same numbers
-    // and neither can drift from the other (#269).
-    const { unlocked, newlyBlocked } = assessmentAvailabilityDiff(loaded, topic.palee_id, previousMastery, topicMastery);
+    // Accepted reconciliation for the two passes: the identity checks above
+    // refuse a different note, while a same-id, same-title edit that landed
+    // between resolution and this read is recorded against the revision read
+    // here — the scores, the previous mastery and the fields written back all
+    // come from `topic.frontmatter`, and `atomicWrite` re-checks the body under
+    // the lock. The availability report must describe that same revision, so
+    // the node just read replaces the metadata snapshot's copy of this note —
+    // by path, since another note can carry the same `palee_id`.
+    // The effect on dependents is computed before any write, so a `--dry-run`
+    // preview and a recording report the same numbers and neither can drift
+    // from the other (#269).
+    const graph = replaceAssessedNode(metadata, topic.filePath, topic);
+    const { unlocked, newlyBlocked } = assessmentAvailabilityDiff(graph, topic.palee_id, previousMastery, topicMastery);
 
     if (options.dryRun) {
-      // Every check a recording runs has passed by this point: the vault, the
-      // topic resolution, the note re-read and fingerprint compare, and each
-      // stored pillar. No lock is taken and no byte is written.
+      // Every check a recording runs before the lock has passed by this point:
+      // the vault, the topic resolution, the body read and its identity checks,
+      // and each stored pillar. No lock is taken and no byte is written.
       console.log(`Assessment preview for ${sanitizeForDisplay(topic.title)} (${sanitizeForDisplay(topic.palee_id)})`);
       printAssessmentEffect(parsed, scores, previousMastery, topicMastery, unlocked, newlyBlocked, { recording: false });
       console.log('Dry-run complete. No files were modified.');
@@ -245,7 +305,10 @@ async function assessCommand(topicQuery: string, options: AssessOptions = {}): P
     });
   } catch (e: unknown) {
     const err = e as Error;
-    console.error(`Error: ${err.message}`);
+    // The containment refusal names the note, and a vault filename is attacker-
+    // controllable text: sanitize at the sink so a name carrying ESC cannot
+    // drive the terminal.
+    console.error(`Error: ${sanitizeForDisplay(err.message)}`);
     process.exitCode = exitCodeFor(e);
   }
 }

@@ -108,11 +108,13 @@ Only exits a command can produce are listed; codes it never returns are omitted.
 | `palee progress` | 5 | Unexpected runtime exception or file read failure. |
 | `palee review` | 0 | Successfully updated SM-2 interval, ease factor, repetition count, and `due_at`. |
 | `palee review` | 2 | Quality rating not an integer `0..5`, unconfigured vault, topic not found, or ambiguous query (multiple matches). |
-| `palee review` | 4 | Target note modified concurrently between prompt and write submission (`isConflictError`). |
+| `palee review` | 3 | The selected note's path resolves outside the vault, or cannot be resolved at all, when its body is read. Reachable only inside the window between the metadata pass and the read — a vault left in that state declines the note in the first pass and exits `2` — so no note sitting on disk produces it. No retry makes it safe (ADR-0024, ADR-0040). |
+| `palee review` | 4 | Target note modified concurrently between prompt and write submission (`isConflictError`), or it could not be re-read after selection. |
 | `palee review` | 5 | Atomic write failure or unexpected file system error. |
 | `palee assess` | 0 | Assessment recorded, `topic_mastery` recomputed, and the change in what `palee plan` offers reported; a lowering that re-hides dependents also prints a warning naming them unless `--force` is given, and `--dry-run` reports the same change while writing nothing (#269). |
 | `palee assess` | 2 | No pillar score given, a score outside `0..1`, a stored pillar score that cannot be read, topic not found, or ambiguous query (every match is listed). |
-| `palee assess` | 4 | The note was modified, moved or deleted between its read and its write (`isConflictError`); re-run to retry. `--dry-run` performs the same re-read and compare, so it can raise this without writing anything. |
+| `palee assess` | 3 | The selected note's path resolves outside the vault, or cannot be resolved at all, when its body is read — `--dry-run` included, since a preview runs the same guarded read. Reachable only inside the window between the two passes, not from a vault left in that state, which exits `2` (ADR-0024, ADR-0040). |
+| `palee assess` | 4 | The note was modified, moved or deleted between its read and its write (`isConflictError`), or it could not be re-read after selection; re-run to retry. `--dry-run` performs the same re-read and compare, so it can raise this without writing anything. A note that grew past the 512 KiB read cap, or lost a usable `palee_id`, arrives as this refusal too — the file still exists, and the message claims no cause. |
 | `palee assess` | 5 | Unexpected runtime exception. |
 | `palee validate` | 0 | Vault validation passed with 0 structural errors. |
 | `palee validate` | 2 | Unconfigured or non-existent vault path. |
