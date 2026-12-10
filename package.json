@@ -2,7 +2,7 @@
   "name": "@kuldeep2822k/palee",
   "version": "1.2.1",
   "description": "A smart, AI-powered study tracker that optimizes learning with spaced repetition and dependency-aware recommendations.",
-  "homepage": "https://kuldeep2822k.github.io/cli/",
+  "homepage": "https://kuldeep2822k.github.io/PALEE/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Kuldeep2822k/cli.git"
@@ -59,7 +59,9 @@
     "pretest:fuzz": "node scripts/ensure-dist.mjs",
     "test:fuzz": "node --import tsx --test --test-concurrency=4 \"test/property-fuzz.test.ts\" \"test/stress-concurrency.test.ts\" \"test/challenger1-*.test.ts\"",
     "pretest:coverage": "node scripts/ensure-dist.mjs",
-    "test:coverage": "node --max-old-space-size=8192 ./node_modules/c8/bin/c8.js node --import tsx --test --test-concurrency=4 \"test/**/*.test.ts\" && node scripts/check-coverage-floors.mjs"
+    "test:coverage": "node --max-old-space-size=8192 ./node_modules/c8/bin/c8.js node --import tsx --test --test-concurrency=4 \"test/**/*.test.ts\" && node scripts/check-coverage-floors.mjs",
+    "pretest:lock-conflicts": "node scripts/ensure-dist.mjs",
+    "test:lock-conflicts": "node --import tsx --test --test-concurrency=4 \"test/*.slowtest.ts\""
   },
   "keywords": [
     "spaced-repetition",

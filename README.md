@@ -5,7 +5,7 @@
 <h1 align="center">PALEE CLI</h1>
 
 <p align="center">
-  <a href="https://kuldeep2822k.github.io/cli/"><img src="https://img.shields.io/badge/docs-kuldeep2822k.github.io%2Fcli-blue?style=flat-square&logo=gitbook&logoColor=white" alt="Documentation" /></a>
+  <a href="https://kuldeep2822k.github.io/PALEE/"><img src="https://img.shields.io/badge/docs-kuldeep2822k.github.io%2Fcli-blue?style=flat-square&logo=gitbook&logoColor=white" alt="Documentation" /></a>
   <a href="https://www.npmjs.com/package/@kuldeep2822k/palee"><img src="https://img.shields.io/npm/v/@kuldeep2822k/palee?style=flat-square&color=blue" alt="npm version" /></a>
   <a href="https://www.npmjs.com/package/@kuldeep2822k/palee"><img src="https://img.shields.io/npm/dm/@kuldeep2822k/palee?style=flat-square&color=blue" alt="npm monthly downloads" /></a>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square" alt="License: MIT" /></a>
@@ -28,7 +28,7 @@
 
 ## Documentation
 
-Complete interactive documentation with architecture guides, interactive Mermaid diagrams, and CLI command references is available at [https://kuldeep2822k.github.io/cli/](https://kuldeep2822k.github.io/cli/).
+Complete interactive documentation with architecture guides, interactive Mermaid diagrams, and CLI command references is available at [https://kuldeep2822k.github.io/PALEE/](https://kuldeep2822k.github.io/PALEE/).
 
 ## Overview
 

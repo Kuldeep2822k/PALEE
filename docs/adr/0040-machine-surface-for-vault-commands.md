@@ -2,7 +2,7 @@
 description: "Five vault commands still emit only prose: review, assess, adopt (with --undo), migrate and roadmap. This ADR decides the machine document each one emits, why JSON mode may never prompt, and that no exit code moves to get it."
 ---
 
-# ADR-0039: A Machine Surface for the Five Vault Commands
+# ADR-0040: A Machine Surface for the Five Vault Commands
 
 ## Status
 

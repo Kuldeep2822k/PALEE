@@ -5,7 +5,7 @@ const require = createRequire(import.meta.url)
 const pkg = require('../../package.json')
 
 const config = defineConfig({
-    base: '/cli/',
+    base: '/PALEE/',
     title: 'PALEE CLI',
     description: 'Personal Active Learning & Evaluation Engine — Smart, AI-powered study tracker for Obsidian vaults.',
     lastUpdated: true,
@@ -16,7 +16,7 @@ const config = defineConfig({
       transformItems(items) {
         return items.map((item) => ({
           ...item,
-          url: item.url === '' ? '/cli/' : `/cli/${item.url.replace(/^\//, '')}`
+          url: item.url === '' ? '/PALEE/' : `/PALEE/${item.url.replace(/^\//, '')}`
         }))
       }
     },
@@ -41,11 +41,11 @@ const config = defineConfig({
     transformHead({ pageData }) {
       const url =
         pageData.relativePath === 'index.md'
-          ? 'https://kuldeep2822k.github.io/cli/'
-          : `https://kuldeep2822k.github.io/cli/${pageData.relativePath.replace(/\.md$/, '').replace(/\/index$/, '/')}`
+          ? 'https://kuldeep2822k.github.io/PALEE/'
+          : `https://kuldeep2822k.github.io/PALEE/${pageData.relativePath.replace(/\.md$/, '').replace(/\/index$/, '/')}`
       const title = pageData.title ? `${pageData.title} | PALEE CLI` : 'PALEE CLI'
       const description = pageData.description || 'Personal Active Learning & Evaluation Engine for Obsidian vaults.'
-      const image = 'https://kuldeep2822k.github.io/cli/palee-logo.png'
+      const image = 'https://kuldeep2822k.github.io/PALEE/palee-logo.png'
       return [
         ['link', { rel: 'canonical', href: url }],
         ['meta', { property: 'og:type', content: 'website' }],
