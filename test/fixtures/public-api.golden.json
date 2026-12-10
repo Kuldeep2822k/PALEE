@@ -28,6 +28,7 @@
     "countWords",
     "deleteSessionNote",
     "deleteTopicDrafts",
+    "deriveHotState",
     "deriveTocEnumeration",
     "detectCycle",
     "detectCycles",
