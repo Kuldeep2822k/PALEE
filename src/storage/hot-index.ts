@@ -24,6 +24,7 @@ import fs from 'fs';
 import path from 'path';
 import { parseFrontmatter, updateFrontmatter, computeFingerprint } from './frontmatter';
 import { atomicWrite, isConflictError } from './atomic-write';
+import { assertContainedInVault } from './containment';
 import { Lock } from './lock';
 import { getPaleeDir, getSessionsDir } from './palee-dirs';
 import { SUPPORTED_SCHEMA_VERSION } from '../engine/topic-id';
@@ -586,7 +587,8 @@ interface SessionScan {
  * same confirmed-session predicate here, schema gate included, so a session the
  * index skips is never `hot.md`'s `last_session` (#542).
  */
-function scanSessions(sessionsDir: string): SessionScan {
+function scanSessions(vaultPath: string): SessionScan {
+  const sessionsDir = getSessionsDir(vaultPath);
   const sessions: (SessionRecord & { fileStem: string })[] = [];
   let skippedCount = 0;
   let newest: SessionScan['newest'] = null;
@@ -601,6 +603,9 @@ function scanSessions(sessionsDir: string): SessionScan {
     if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
     const filePath = path.join(sessionsDir, file);
     try {
+      // Guard the read: a linked entry would otherwise be parsed and its body
+      // copied into hot.md by the rebuild.
+      assertContainedInVault(vaultPath, filePath);
       const stat = fs.statSync(filePath);
       if (stat.size === 0) continue;
       const content = fs.readFileSync(filePath, 'utf8');
@@ -664,7 +669,7 @@ function scanSessions(sessionsDir: string): SessionScan {
 export async function regenerateIndex(vaultPath: string, scanned?: SessionScan): Promise<string> {
   const paleeDir = getPaleeDir(vaultPath);
   const indexPath = path.join(paleeDir, 'index.md');
-  const { sessions, skippedCount } = scanned ?? scanSessions(getSessionsDir(vaultPath));
+  const { sessions, skippedCount } = scanned ?? scanSessions(vaultPath);
 
   // Sort a copy newest first with NaN protection: `scanned` is shared with the
   // hot-memory view, and the scan's own contract is ascending filename order.
@@ -845,7 +850,7 @@ function deriveHotFromScan(vaultPath: string, scanned: SessionScan): DerivedHotS
  * ```
  */
 export function deriveHotState(vaultPath: string): DerivedHotState {
-  return deriveHotFromScan(vaultPath, scanSessions(getSessionsDir(vaultPath)));
+  return deriveHotFromScan(vaultPath, scanSessions(vaultPath));
 }
 
 /**
@@ -896,7 +901,7 @@ export async function rebuildHotAndIndex(
     }
   }
 
-  const scanned = scanSessions(getSessionsDir(vaultPath));
+  const scanned = scanSessions(vaultPath);
   const derived = deriveHotFromScan(vaultPath, scanned);
 
   // The caller's event is the authority on these two fields; everything else

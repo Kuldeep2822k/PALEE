@@ -717,6 +717,40 @@ describe('Session canonical-marker semantics', () => {
     assert.strictEqual(fs.existsSync(draftPath), true, 'nothing is retired by the refusal');
   });
 
+  test('an older completion is acknowledged while a marker for another topic survives', async () => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const draftPath = path.join(sessionsDir, 'DRAFT-S-marker-b.md');
+    fs.writeFileSync(
+      draftPath,
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-marker-b\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nRetained by the older note\n',
+      'utf8'
+    );
+    const fingerprint = computeFingerprint(fs.readFileSync(draftPath, 'utf8'));
+    const oldStart = new Date(Date.now() - 120_000).toISOString();
+    await seedCompleted(
+      'S-ack-old',
+      'T-A',
+      oldStart,
+      `Completed learning session for T-A.\nDuration: 1 min.\n${formatCheckpointMarker('DRAFT-S-marker-b.md', fingerprint)}`
+    );
+    await seedMarker('S-marker-b', 'T-B', oldStart);
+    await updateHotMemory(vaultDir, 'S-ack-old', 'T-A', 'Hot still names the old topic', oldStart);
+    fs.unlinkSync(path.join(vaultDir, 'T-A.md'));
+
+    try {
+      await sessionCommand('end', { topic: 'T-A' });
+      assert.strictEqual(process.exitCode, undefined);
+      assert.match(capturedLogs.join('\n'), /Session already recorded: S-ack-old/);
+      assert.strictEqual(fs.existsSync(draftPath), false, 'the checkpoint is retired');
+      const marker = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'active-session.md'), 'utf8'));
+      assert.strictEqual(marker.frontmatter?.session_id, 'S-marker-b');
+      assert.strictEqual(marker.frontmatter?.topic_id, 'T-B');
+    } finally {
+      seedTopic('T-A');
+    }
+  });
+
   test('a topic-only ending rebuild leaves a marker that names another topic alone', async () => {
     const started = new Date(Date.now() - 60_000).toISOString();
     await seedMarker('S-other-owner', 'T-B', started);
