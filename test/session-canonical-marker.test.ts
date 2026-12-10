@@ -751,6 +751,51 @@ describe('Session canonical-marker semantics', () => {
     }
   });
 
+  test('a linked session note is not read into hot.md or the index', async (t) => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-outside-note-'));
+    const outsidePath = path.join(outsideDir, 'S-20260102T000000-outside.md');
+    fs.writeFileSync(
+      outsidePath,
+      '---\npalee_schema: 1\nsession_id: S-20260102T000000-outside\ntopic_id: T-outside\nstarted_at: "2026-01-02T00:00:00.000Z"\nended_at: "2026-01-02T01:00:00.000Z"\nstatus: completed\n---\n# Session\n\nOUTSIDE-SECRET-BODY\n',
+      'utf8'
+    );
+    const linkPath = path.join(sessionsDir, 'S-20260102T000000-outside.md');
+    try {
+      fs.symlinkSync(outsidePath, linkPath, 'file');
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+      if (code === 'EPERM' || code === 'EACCES' || code === 'ENOTSUP') {
+        t.skip('file symlinks are not available on this platform');
+        return;
+      }
+      throw err;
+    }
+    const controlPath = path.join(sessionsDir, 'S-20260101T000000-control.md');
+    fs.writeFileSync(
+      controlPath,
+      '---\npalee_schema: 1\nsession_id: S-20260101T000000-control\ntopic_id: T-control\nstarted_at: "2026-01-01T00:00:00.000Z"\nended_at: "2026-01-01T01:00:00.000Z"\nstatus: completed\n---\n# Session\n\nCONTROL-BODY\n',
+      'utf8'
+    );
+
+    try {
+      await rebuildHotAndIndex(vaultDir, {});
+
+      const hot = fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8');
+      assert.match(hot, /CONTROL-BODY/, 'the contained note supplies the projection');
+      assert.ok(!hot.includes('OUTSIDE-SECRET-BODY'), 'the linked note is never opened');
+      const index = fs.readFileSync(path.join(vaultDir, '.palee', 'index.md'), 'utf8');
+      assert.match(index, /S-20260101T000000-control/);
+      assert.ok(!index.includes('S-20260102T000000-outside'), 'the linked note is not indexed');
+    } finally {
+      fs.rmSync(linkPath, { force: true });
+      fs.rmSync(controlPath, { force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
   test('a topic-only ending rebuild leaves a marker that names another topic alone', async () => {
     const started = new Date(Date.now() - 60_000).toISOString();
     await seedMarker('S-other-owner', 'T-B', started);

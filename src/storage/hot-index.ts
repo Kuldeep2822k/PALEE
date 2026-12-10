@@ -311,6 +311,9 @@ export async function updateHotMemory(
 export function readActiveSession(vaultPath: string): ActiveSessionData | null {
   const statePath = path.join(vaultPath, '.palee', 'active-session.md');
   try {
+    // Guard the read itself: a linked marker would otherwise be opened and its
+    // topic/start time could steer a checkpoint written inside the vault.
+    assertContainedInVault(vaultPath, statePath);
     const { frontmatter } = parseFrontmatter(fs.readFileSync(statePath, 'utf8'));
     if (!frontmatter || frontmatter.palee_schema !== 1) return null;
     if (
