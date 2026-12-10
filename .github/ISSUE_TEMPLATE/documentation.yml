@@ -9,7 +9,7 @@ body:
       attributes:
           value: |
               By opening an issue, you agree to help keep PALEE's documentation accurate and helpful.
-              Docs include the README, VitePress site (https://kuldeep2822k.github.io/cli/),
+              Docs include the README, VitePress site (https://kuldeep2822k.github.io/PALEE/),
               inline JSDoc, and planning docs.
     - type: textarea
       id: doc-area
@@ -18,7 +18,7 @@ body:
           description: |
               Where does this change belong?
           value: |
-              https://kuldeep2822k.github.io/cli/...
+              https://kuldeep2822k.github.io/PALEE/...
           placeholder: |
               e.g. README.md "Data Model" section, or docs/api/cli.md
       validations:

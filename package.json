@@ -2,7 +2,7 @@
   "name": "@kuldeep2822k/palee",
   "version": "1.2.1",
   "description": "A smart, AI-powered study tracker that optimizes learning with spaced repetition and dependency-aware recommendations.",
-  "homepage": "https://kuldeep2822k.github.io/cli/",
+  "homepage": "https://kuldeep2822k.github.io/PALEE/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Kuldeep2822k/cli.git"
@@ -30,17 +30,19 @@
     "docs:dev": "npm run dev --workspace=@kuldeep2822k/cli-docs",
     "docs:build": "npm run build --workspace=@kuldeep2822k/cli-docs",
     "docs:preview": "npm run preview --workspace=@kuldeep2822k/cli-docs",
-    "pretest": "npm run build",
+    "pretest": "node scripts/ensure-dist.mjs",
     "test": "node --import tsx --test --test-concurrency=4 \"test/**/*.test.ts\"",
-    "test:unit": "node --import tsx --test \"test/storage-*.test.ts\" \"test/engine-*.test.ts\" \"test/types-*.test.ts\" \"test/ai-*.test.ts\" \"test/application-*.test.ts\" \"test/validation-*.test.ts\" \"test/smoke.test.ts\"",
-    "pretest:fast": "npm run build",
-    "test:fast": "node --import tsx --test \"test/ai-*.test.ts\" \"test/application-*.test.ts\" \"test/cli-*.test.ts\" \"test/engine-*.test.ts\" \"test/fault-injection.test.ts\" \"test/property-fuzz.test.ts\" \"test/session-*.test.ts\" \"test/smoke.test.ts\" \"test/storage-*.test.ts\" \"test/stress-concurrency.test.ts\" \"test/timezone-matrix.test.ts\" \"test/types-*.test.ts\" \"test/validation-*.test.ts\"",
-    "pretest:e2e": "npm run build",
-    "test:e2e": "node --import tsx --test \"test/e2e/*.test.ts\"",
-    "pretest:fuzz": "npm run build",
-    "test:fuzz": "node --import tsx --test \"test/property-fuzz.test.ts\" \"test/stress-concurrency.test.ts\" \"test/challenger1-*.test.ts\"",
-    "pretest:coverage": "npm run build",
-    "test:coverage": "node --max-old-space-size=8192 ./node_modules/c8/bin/c8.js node --import tsx --test --test-concurrency=4 \"test/**/*.test.ts\""
+    "test:unit": "node --import tsx --test --test-concurrency=4 \"test/storage-*.test.ts\" \"test/engine-*.test.ts\" \"test/types-*.test.ts\" \"test/ai-*.test.ts\" \"test/application-*.test.ts\" \"test/validation-*.test.ts\" \"test/smoke.test.ts\"",
+    "pretest:fast": "node scripts/ensure-dist.mjs",
+    "test:fast": "node --import tsx --test --test-concurrency=4 \"test/ai-*.test.ts\" \"test/application-*.test.ts\" \"test/engine-*.test.ts\" \"test/smoke.test.ts\" \"test/storage-*.test.ts\" \"test/types-*.test.ts\" \"test/validation-*.test.ts\"",
+    "pretest:e2e": "node scripts/ensure-dist.mjs",
+    "test:e2e": "node --import tsx --test --test-concurrency=4 \"test/e2e/*.test.ts\"",
+    "pretest:fuzz": "node scripts/ensure-dist.mjs",
+    "test:fuzz": "node --import tsx --test --test-concurrency=4 \"test/property-fuzz.test.ts\" \"test/stress-concurrency.test.ts\" \"test/challenger1-*.test.ts\"",
+    "pretest:coverage": "node scripts/ensure-dist.mjs",
+    "test:coverage": "node --max-old-space-size=8192 ./node_modules/c8/bin/c8.js node --import tsx --test --test-concurrency=4 \"test/**/*.test.ts\" && node scripts/check-coverage-floors.mjs",
+    "pretest:lock-conflicts": "node scripts/ensure-dist.mjs",
+    "test:lock-conflicts": "node --import tsx --test --test-concurrency=4 \"test/*.slowtest.ts\""
   },
   "keywords": [
     "spaced-repetition",
@@ -73,7 +75,7 @@
   },
   "overrides": {
     "glob": "^14.0.7",
-    "minimatch": "11.0.9",
+    "minimatch": "11.0.10",
     "vite": "^6.4.3",
     "mermaid": {
       "katex": "0.19.1",

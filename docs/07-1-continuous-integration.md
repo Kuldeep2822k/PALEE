@@ -46,14 +46,14 @@ The matrix is **one list for every event** — a pull request, a push to `main`,
 | Windows | 22.x, 24.x | Always |
 | macOS | 22.x, 24.x | Always |
 
-- Coverage: Tests are executed via `npm run test:coverage`[.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
-- PR Coverage Guard: On every pull-request leg of the matrix, the `diff-cover` tool ensures that new or changed code maintains at least 50% coverage relative to `origin/main`[.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
+- Coverage: Tests are executed via `npm run test:coverage` [.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
+- PR Coverage Guard: On every pull-request leg of the matrix, the `diff-cover` tool ensures that new or changed code maintains at least 50% coverage relative to `origin/main` [.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
 
 ### 3. Global Smoke Test
 
 The `smoke-install` job verifies the integrity of the NPM package by simulating a global installation on ubuntu, windows and macOS alike, on a pull request rather than only after the merge [.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
 
-1. Pack: Creates a `.tgz` tarball using `npm pack`[.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
+1. Pack: Creates a `.tgz` tarball using `npm pack` [.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
 2. Verify: Runs `scripts/verify-tarball.js` to assert the contents of the package [.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
 3. Install: Installs the CLI globally from the local tarball [.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
 4. Version Match: Compares `palee --version` output against the `package.json` version [.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
@@ -141,7 +141,6 @@ flowchart TD
     Matrix --> SI
 ```
 
-Sources:[.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/ci.yml)
 
 ## PR Automation and Hygiene
 
@@ -150,12 +149,12 @@ Sources:[.github/workflows/ci.yml](https://github.com/Kuldeep2822k/cli/blob/main
 The repository uses automated labeling to categorize changes and enforce contribution standards.
 
 - PR Sanitizer: Validates that PR titles follow the Conventional Commits specification (e.g., `feat:`, `fix:`, `chore:`) [.github/workflows/pr-sanitizer.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/pr-sanitizer.yml)
-- PR Labeler: Automatically assigns labels based on the file paths modified (e.g., `core` for `src/**/*`, `tests` for `test/**/*`) [.github/workflows/pr-labeler.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/pr-labeler.yml)[.github/labeler.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/labeler.yml)
-- Label Sync: The `sync-labels.yml` workflow ensures the repository's label set matches the definitions in `.github/labels.yml`[.github/workflows/sync-labels.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/sync-labels.yml)
+- PR Labeler: Automatically assigns labels based on the file paths modified (e.g., `core` for `src/**/*`, `tests` for `test/**/*`) [.github/workflows/pr-labeling.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/pr-labeling.yml) [.github/labeler.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/labeler.yml)
+- Label Sync: The `sync-labels.yml` workflow ensures the repository's label set matches the definitions in `.github/labels.yml` [.github/workflows/sync-labels.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/sync-labels.yml)
 
 ### Renovate Configuration
 
-Renovate performs the automated dependency updates via the free Mend-hosted Renovate App: a weekly Monday run in the `Asia/Kolkata` timezone covers both `npm` dependencies and `github-actions`[renovate.json](https://github.com/Kuldeep2822k/cli/blob/main/renovate.json) It replaces Dependabot and preserves its tuning in Renovate primitives:
+Renovate performs the automated dependency updates via the free Mend-hosted Renovate App: a weekly Monday run in the `Asia/Kolkata` timezone covers both `npm` dependencies and `github-actions` [renovate.json](https://github.com/Kuldeep2822k/cli/blob/main/renovate.json) It replaces Dependabot and preserves its tuning in Renovate primitives:
 
 - Release Age Gates: `minimumReleaseAge` holds updates for 5 days after a release reaches npm (30 days for majors), the equivalent of the previous Dependabot `cooldown` — a release has to prove itself before an update PR is even opened.
 - Grouping: production and development `minor`/`patch` updates each land as a single grouped PR to minimize noise; GitHub Actions updates form their own group with the `ci` and `actions` labels.
@@ -164,7 +163,6 @@ Renovate performs the automated dependency updates via the free Mend-hosted Reno
 - Lockfile Maintenance: a separate weekly PR refreshes `package-lock.json` without changing any declared version.
 - Commit Messages: semantic commits with the `chore(deps):` prefix, satisfying the PR sanitizer's Conventional Commits requirement.
 
-Sources:[.github/workflows/pr-sanitizer.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/pr-sanitizer.yml)[.github/workflows/pr-labeler.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/pr-labeler.yml)[.github/labeler.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/labeler.yml)[.github/labels.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/labels.yml)[renovate.json](https://github.com/Kuldeep2822k/cli/blob/main/renovate.json)
 
 ## Security and Invariants
 
@@ -204,15 +202,14 @@ Renovate scans the `github-actions` ecosystem on the same weekly Monday run (`ma
 
 A critical security invariant in PALEE is the exclusion of native binaries from the production dependency tree to ensure cross-platform portability and reduce attack surface. The `security.yml` workflow enforces this via a custom script [.github/workflows/security.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/security.yml)
 
-- Banned Toolchains: Detects packages like `node-gyp`, `napi-rs`, or `prebuild-install`[.github/workflows/security.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/security.yml)
+- Banned Toolchains: Detects packages like `node-gyp`, `napi-rs`, or `prebuild-install` [.github/workflows/security.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/security.yml)
 - Banned Extensions: Scans `node_modules` for `.node`, `.so`, `.dylib`, `.dll`, and `.exe` files [.github/workflows/security.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/security.yml)
 
 ### Vulnerability Auditing
 
-- Production Audit: Triggered on every PR to check for high-severity vulnerabilities in production dependencies using `npm audit --omit=dev`[.github/workflows/security.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/security.yml)
+- Production Audit: Triggered on every PR to check for high-severity vulnerabilities in production dependencies using `npm audit --omit=dev` [.github/workflows/security.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/security.yml)
 - Full Audit: A weekly scheduled scan covering both production and development dependencies [.github/workflows/security.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/security.yml)
 
-Sources:[.github/workflows/security.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/security.yml)
 
 ## Toolchain Setup
 
@@ -222,11 +219,11 @@ The project uses `typescript-eslint` for static analysis. The configuration in `
 
 - Global Variables: Defines `process`, `require`, and `setTimeout` as available globals for the Node.js runtime [eslint.config.mjs](https://github.com/Kuldeep2822k/cli/blob/main/eslint.config.mjs)
 - Repo-Wide Options: Hygiene rules are armed with surgical options rather than switched off — `no-empty` allows empty `catch` blocks, `eqeqeq` exempts the `x != null` idiom, `no-unused-vars` checks every catch binding and ignores `^_`-prefixed names, and `prefer-const`, `@typescript-eslint/no-useless-empty-export`, and `array-callback-return` are enforced everywhere; stale disable directives are errors [eslint.config.mjs](https://github.com/Kuldeep2822k/cli/blob/main/eslint.config.mjs)
-- Shipped-Code Gates: `src/**` and `bin/**` additionally arm `@typescript-eslint/no-explicit-any` (the zero `any` casts in `src/` the PR template encourages), `@typescript-eslint/no-floating-promises`, `@typescript-eslint/no-misused-promises`, `@typescript-eslint/no-misused-spread`, `@typescript-eslint/unbound-method`, `@typescript-eslint/only-throw-error`, `@typescript-eslint/prefer-promise-reject-errors`, `@typescript-eslint/switch-exhaustiveness-check`, `no-promise-executor-return`, and a `no-restricted-syntax` guard that fails numeric `process.exitCode` writes in direct, cast, negated, and bracket forms, so handlers import `ExitCode` or route through `exitCodeFor()` — the discipline `src/cli/exit-codes.ts` states in its own header. The type-aware rules share the block's `projectService`; scoping the block to shipped code keeps `test/**` from being checked by them, deliberately, because a fixture may fire-and-forget and asserts numeric exit codes as contract values rather than as source. Non-CLI `src/**` also bans `console` so a library layer cannot corrupt `--json` output [eslint.config.mjs](https://github.com/Kuldeep2822k/cli/blob/main/eslint.config.mjs)[.github/PULL_REQUEST_TEMPLATE.md](https://github.com/Kuldeep2822k/cli/blob/main/.github/PULL_REQUEST_TEMPLATE.md?plain=1)
+- Shipped-Code Gates: `src/**` and `bin/**` additionally arm `@typescript-eslint/no-explicit-any` (the zero `any` casts in `src/` the PR template encourages), `@typescript-eslint/no-floating-promises`, `@typescript-eslint/no-misused-promises`, `@typescript-eslint/no-misused-spread`, `@typescript-eslint/unbound-method`, `@typescript-eslint/only-throw-error`, `@typescript-eslint/prefer-promise-reject-errors`, `@typescript-eslint/switch-exhaustiveness-check`, `no-promise-executor-return`, and a `no-restricted-syntax` guard that fails numeric `process.exitCode` writes in direct, cast, negated, and bracket forms, so handlers import `ExitCode` or route through `exitCodeFor()` — the discipline `src/cli/exit-codes.ts` states in its own header. The type-aware rules share the block's `projectService`; scoping the block to shipped code keeps `test/**` from being checked by them, deliberately, because a fixture may fire-and-forget and asserts numeric exit codes as contract values rather than as source. Non-CLI `src/**` also bans `console` so a library layer cannot corrupt `--json` output [eslint.config.mjs](https://github.com/Kuldeep2822k/cli/blob/main/eslint.config.mjs) [.github/PULL_REQUEST_TEMPLATE.md](https://github.com/Kuldeep2822k/cli/blob/main/.github/PULL_REQUEST_TEMPLATE.md?plain=1)
 
 ### Coverage Configuration
 
-Code coverage is managed by `c8` with thresholds defined in `.c8rc.json`[.c8rc.json](https://github.com/Kuldeep2822k/cli/blob/main/.c8rc.json)
+Code coverage is managed by `c8` with thresholds defined in `.c8rc.json` [.c8rc.json](https://github.com/Kuldeep2822k/cli/blob/main/.c8rc.json)
 
 - Inclusions: Targets all `.ts` files within the `src` directory [.c8rc.json](https://github.com/Kuldeep2822k/cli/blob/main/.c8rc.json)
 - Thresholds: Enforces a minimum of 96% line/statement coverage, 93% function coverage, and 88% branch coverage [.c8rc.json](https://github.com/Kuldeep2822k/cli/blob/main/.c8rc.json)
@@ -256,4 +253,3 @@ classDiagram
     Toolchain_Config --> Source_Code
 ```
 
-Sources:[eslint.config.mjs](https://github.com/Kuldeep2822k/cli/blob/main/eslint.config.mjs)[.c8rc.json](https://github.com/Kuldeep2822k/cli/blob/main/.c8rc.json)[.github/PULL_REQUEST_TEMPLATE.md](https://github.com/Kuldeep2822k/cli/blob/main/.github/PULL_REQUEST_TEMPLATE.md?plain=1)

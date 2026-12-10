@@ -7,12 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Next release is **1.3.0 (minor)**. Nothing here removes a supported interface or flips a default:
-`review` and `assess` gain a read path they did not have, no persisted format changes, and no command
-that succeeded before fails. Two surfaces narrow rather than break — an undocumented
-`loadSelectedTopic` third parameter and its backing field are gone, and one permanent failure moves
-from exit `4` to exit `3` toward what ADR-0024 already promised. Both are called out below because a
-script could be relying on either. See ADR-0040.
+### Changed
+
+- **Lock and containment refusals exit on their documented classes** (`4` and `3`): an exhausted transient-handle budget is a lock conflict, and every containment refusal is built by one constructor. See ADR-0039.
 
 ### Added
 

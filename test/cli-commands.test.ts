@@ -3,10 +3,8 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
-import { PALEE_ARGV } from './palee-cli';
+import { runCLI } from './harness';
 import { parseFrontmatter, computeFingerprint, updateFrontmatter } from '../src/storage/frontmatter';
-import { Lock } from '../src/storage/lock';
 import { atomicWrite, isConflictError } from '../src/storage/atomic-write';
 import { reviewCommand } from '../src/cli/review';
 
@@ -36,20 +34,6 @@ describe('CLI Commands', () => {
     }
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
-
-  function runCLI(args: string[], extraEnv: NodeJS.ProcessEnv = {}): { status: number | null, stdout: string, stderr: string } {
-    const result = spawnSync(process.execPath, [...PALEE_ARGV, ...args], {
-      cwd: path.resolve(__dirname, '..'),
-      env: { ...process.env, PALEE_CONFIG_DIR: tempDir, ...extraEnv },
-      encoding: 'utf8',
-      stdio: 'pipe',
-    });
-    return {
-      status: result.status,
-      stdout: result.stdout || '',
-      stderr: result.stderr || '',
-    };
-  }
 
   test('config set-vault points to directory', () => {
     const result = runCLI(['config', 'set-vault', vaultDir]);
@@ -482,7 +466,7 @@ last_reviewed_at: "2026-08-24"
       // differ by one: this is the zone where `toISOString().split('T')[0]`
       // reported yesterday's assessment as today's, and where round-tripping the
       // date-only field would move the reviewed day back.
-      const result = runCLI(['progress', '--topic', 'T-local-date'], { TZ: 'America/Los_Angeles' });
+      const result = runCLI(['progress', '--topic', 'T-local-date'], { env: { TZ: 'America/Los_Angeles' } });
       assert.strictEqual(result.status, 0, result.stdout + result.stderr);
       assert.match(
         result.stdout,
@@ -513,7 +497,7 @@ assessed_at: "2026-9-1Z"
 `,
         'utf8'
       );
-      const legacy = runCLI(['progress', '--topic', 'T-local-date-legacy'], { TZ: 'America/Los_Angeles' });
+      const legacy = runCLI(['progress', '--topic', 'T-local-date-legacy'], { env: { TZ: 'America/Los_Angeles' } });
       assert.strictEqual(legacy.status, 0, legacy.stdout + legacy.stderr);
       assert.match(
         legacy.stdout,
@@ -700,100 +684,6 @@ assessed_at: "2026-9-1Z"
 
     // Restore vaultDir
     runCLI(['config', 'set-vault', vaultDir]);
-  });
-
-  test('review command exits with code 4 on concurrent lock conflict', async () => {
-    const lockNotePath = path.join(vaultDir, 'lock-conflict-review.md');
-    try {
-      fs.writeFileSync(
-        lockNotePath,
-        `---
-palee_id: T-lock-review
-palee_schema: 1
-title: Lock Conflict Review
-difficulty: beginner
-depends_on: []
-topic_mastery: 0.5
----
-# Lock Conflict Review
-`,
-        'utf8'
-      );
-
-      const lock = new Lock(vaultDir, lockNotePath);
-      await lock.acquire();
-
-      try {
-        const result = runCLI(['review', 'T-lock-review', '4']);
-        assert.strictEqual(result.status, 4, `Expected exit code 4 on lock conflict, got ${result.status}. Stderr: ${result.stderr}`);
-        assert.match(result.stderr, /Lock conflict|conflict/i);
-      } finally {
-        lock.release();
-      }
-    } finally {
-      if (fs.existsSync(lockNotePath)) {
-        fs.unlinkSync(lockNotePath);
-      }
-    }
-  });
-
-  test('adopt command exits with code 4 on concurrent lock conflict', async () => {
-    const lockAdoptPath = path.join(vaultDir, 'lock-conflict-adopt.md');
-    try {
-      fs.writeFileSync(
-        lockAdoptPath,
-        `# Unadopted Note
-This note is undergoing concurrent modification.
-`,
-        'utf8'
-      );
-
-      const lock = new Lock(vaultDir, lockAdoptPath);
-      await lock.acquire();
-
-      try {
-        const result = runCLI(['adopt', lockAdoptPath, '--yes']);
-        assert.strictEqual(result.status, 4, `Expected exit code 4 on lock conflict, got ${result.status}. Stderr: ${result.stderr}`);
-        assert.match(result.stderr, /Lock conflict|conflict/i);
-      } finally {
-        lock.release();
-      }
-    } finally {
-      if (fs.existsSync(lockAdoptPath)) {
-        fs.unlinkSync(lockAdoptPath);
-      }
-    }
-  });
-
-  test('roadmap command exits with code 4 on concurrent lock conflict', async () => {
-    const roadmapFile = path.join(tempDir, 'conflict-roadmap.yaml');
-    const targetNote = path.join(vaultDir, 'roadmap-conflict-target.md');
-    try {
-      fs.writeFileSync(
-        roadmapFile,
-        `topics:
-  - id: T-roadmap-lock
-    title: Roadmap Lock Test
-    path: roadmap-conflict-target.md
-    difficulty: beginner
-`,
-        'utf8'
-      );
-
-      const lock = new Lock(vaultDir, targetNote);
-      await lock.acquire();
-
-      try {
-        const result = runCLI(['roadmap', '--from', roadmapFile, '--yes']);
-        assert.strictEqual(result.status, 4, `Expected exit code 4 on roadmap lock conflict, got ${result.status}. Stderr: ${result.stderr}`);
-        assert.match(result.stderr, /Lock conflict|conflict/i);
-      } finally {
-        lock.release();
-      }
-    } finally {
-      if (fs.existsSync(roadmapFile)) fs.unlinkSync(roadmapFile);
-      if (fs.existsSync(targetNote)) fs.unlinkSync(targetNote);
-    }
   });
 
   test('atomicWrite OCC conflict produces ECONFLICT error recognized by isConflictError', async () => {

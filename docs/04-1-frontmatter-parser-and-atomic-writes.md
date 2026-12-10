@@ -32,8 +32,8 @@ The `updateFrontmatter` function ensures that only PALEE-owned keys are modified
 
 | Feature | Implementation Detail | Source |
 | --- | --- | --- |
-| Body Integrity | The Markdown body is preserved byte-for-byte during updates. | [src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts)[test/storage-frontmatter.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/storage-frontmatter.test.ts) |
-| Key Preservation | Unknown keys and reordering are prevented by mutating the CST `doc` directly. | [src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts)[test/storage-frontmatter.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/storage-frontmatter.test.ts) |
+| Body Integrity | The Markdown body is preserved byte-for-byte during updates. | [src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts) [test/storage-frontmatter.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/storage-frontmatter.test.ts) |
+| Key Preservation | Unknown keys and reordering are prevented by mutating the CST `doc` directly. | [src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts) [test/storage-frontmatter.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/storage-frontmatter.test.ts) |
 | Comment Safety | YAML comments are retained in the raw output. | [test/storage-frontmatter.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/storage-frontmatter.test.ts) |
 | Validation | Rejects malformed frontmatter to prevent note corruption. | [src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts) |
 
@@ -41,7 +41,6 @@ The `updateFrontmatter` function ensures that only PALEE-owned keys are modified
 
 To support Optimistic Concurrency Control (OCC), PALEE generates a SHA-256 fingerprint of the entire file content using the `computeFingerprint` utility [src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts)
 
-Sources: [src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts)[test/storage-frontmatter.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/storage-frontmatter.test.ts)[planning/storage_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/storage_design.md?plain=1)
 
 ---
 
@@ -58,11 +57,11 @@ PALEE implements an Optimistic Concurrency Control (OCC) protocol to guard again
    - If the file exists, `atomicWrite` reads the current file content (`fs.readFileSync(targetPath, 'utf8')`) and computes `computeFingerprint(currentContent)`.
 2. **Conflict Abort**: If `currentFingerprint !== expectedFingerprint`, the target file has been modified externally since it was last read. `atomicWrite` aborts the operation and throws an error with `code = 'ECONFLICT'` (`OCC conflict: <targetPath> was modified by another process`).
 3. **Disk Safety Guarantee**: On conflict detection, the lock is cleanly released in the `finally` block, and the write operation terminates immediately without creating, writing to, or renaming temporary files over the target path. The file on disk remains completely untouched.
-4. **CLI Exit Code 4 Contract**: Concurrency errors are trapped across CLI command handlers (`src/cli/adopt.ts`, `src/cli/review.ts`, `src/cli/roadmap.ts`, `src/cli/session.ts`) using the `isConflictError(e)` utility:
+4. **CLI Exit Code Contract**: Concurrency and containment refusals are classified in one place, `exitCodeFor()` (`src/cli/exit-codes.ts`), rather than by an inline ternary in each handler:
    ```typescript
-   process.exitCode = isConflictError(e) ? 4 : 5;
+   process.exitCode = exitCodeFor(e);
    ```
-   An OCC mismatch or lock acquisition contention maps directly to exit code `4` (Concurrency / Conflict Error), allowing scripts and orchestrators to safely distinguish transient concurrent collisions from syntax errors (exit code 2), graph/cycle errors (exit code 3), or unhandled fatal exceptions (exit code 5).
+   `exitCodeFor` maps an `ECONFLICT` OCC/lock collision to exit `4`, an `ECONTAINMENT` refusal to exit `3`, provider errors by kind, and everything else to exit `5`. That keeps transient concurrent collisions distinguishable from syntax errors (exit `2`), graph/cycle and vault-integrity errors (exit `3`), and unhandled fatal exceptions (exit `5`).
 
 ### Atomic Replacement
 
@@ -125,7 +124,6 @@ sequenceDiagram
     end
 ```
 
-Sources: [src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/atomic-write.ts)[test/storage-atomic-write.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/storage-atomic-write.test.ts)[planning/storage_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/storage_design.md?plain=1)
 
 ---
 
@@ -162,7 +160,6 @@ flowchart LR
     D --> D1
 ```
 
-Sources: [src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts)[src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/atomic-write.ts)[src/storage/lock.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/lock.ts)
 
 ### Atomic Write Logic Association
 
@@ -176,4 +173,3 @@ Sources: [src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/m
 | Backoff Strategy | `WINDOWS_RETRY_MULTIPLIER` | Factor for exponential delay between Windows retries [src/storage/retry-policy.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/retry-policy.ts) |
 | Integrity Hash | `computeFingerprint()` | SHA-256 digest used for fingerprints and lock verification [src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts) |
 
-Sources: [src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts)[src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/atomic-write.ts)

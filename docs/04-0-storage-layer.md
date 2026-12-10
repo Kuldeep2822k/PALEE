@@ -18,13 +18,13 @@ description: "The Storage Layer treats the Obsidian vault as the canonical sourc
 
 :::
 
-The Storage Layer is responsible for managing the Obsidian vault as the canonical source of truth[planning/storage_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/storage_design.md?plain=1) It ensures that all modifications to Markdown notes are safe, non-destructive, and conflict-aware. By treating the vault as a filesystem-based database, PALEE allows users to use their own editors (like Obsidian) while providing a robust interface for the engine core.
+The Storage Layer is responsible for managing the Obsidian vault as the canonical source of truth [planning/storage_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/storage_design.md?plain=1) It ensures that all modifications to Markdown notes are safe, non-destructive, and conflict-aware. By treating the vault as a filesystem-based database, PALEE allows users to use their own editors (like Obsidian) while providing a robust interface for the engine core.
 
 ## The File-Safety Contract & Storage Isolation Layer
 
 PALEE operates under a strict file-safety and storage isolation contract to prevent data loss or corruption in a multi-process environment:
 
-1. **Storage Isolation Boundary & Unified Facade**: All persistence operations across PALEE are encapsulated behind `src/storage/index.ts`. CLI command handlers are strictly forbidden from performing raw filesystem mutations (`fs.unlinkSync`, `fs.mkdirSync`, `fs.rmSync`). Instead, all mutations route through dedicated storage helper functions (`ensureVaultDirectory`, `resetHotMemory`, `deleteTopicDrafts`, `deleteSessionNote`, `writeSessionNote`, `atomicWrite`).
+1. **Storage Isolation Boundary & Unified Facade**: All vault persistence operations are encapsulated behind `src/storage/index.ts`. CLI command handlers must not mutate vault files directly (`fs.unlinkSync`, `fs.mkdirSync`, `fs.rmSync` on a note or `.palee`); vault mutations route through dedicated storage helpers (`ensureVaultDirectory`, `resetHotMemory`, `deleteTopicDrafts`, `deleteSessionNote`, `writeSessionNote`, `atomicWrite`). Handlers may still perform read-only `fs` calls and mutate their own non-vault stores (`config.ts`, `update-check.ts`).
 2. **CST-Preserving Updates**: Modifications only touch PALEE-owned frontmatter keys, preserving user comments, ordering, and unknown plugin metadata byte-for-byte [planning/storage_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/storage_design.md?plain=1).
 3. **Optimistic Concurrency Control (OCC)**: Before modifying a note, PALEE validates the SHA-256 content fingerprint against disk state (`computeFingerprint(currentContent)`). Any mismatch aborts the write with `ECONFLICT` (mapped to CLI exit code `4`), preventing the overwriting of external changes made in Obsidian or sync daemons [src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/atomic-write.ts).
 4. **Atomic Replacement**: Files are written to an isolated temporary file (`<target>.tmp.<pid>.<entropy>`), flushed to non-volatile media with `fsyncSync`, and atomically renamed over the target path to prevent torn or partial writes [src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/atomic-write.ts). A process killed by a signal between that write and the rename reaches no cleanup path and leaves the file behind; the next write of the same target reclaims it, but only when the name is exactly the spelling this primitive writes, the owner process is gone from the host's process table, and the file is older than the 30-second floor — from inside the lock and after the fingerprint check, so a write that goes on to refuse reclaims nothing (ADR-0034).
@@ -78,7 +78,6 @@ flowchart LR
     SS --> SessionsDir
 ```
 
-Sources:[src/storage/vault-walker.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/vault-walker.ts)[src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts)[src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/atomic-write.ts)[src/storage/lock.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/lock.ts)[src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts)
 
 ---
 
@@ -88,7 +87,6 @@ This component handles the low-level manipulation of Markdown files. It uses a Y
 
 For details, see [Frontmatter Parser and Atomic Writes](./04-1-frontmatter-parser-and-atomic-writes.md).
 
-Sources:[src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts)[src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/atomic-write.ts)
 
 ### 4.2 File Locking
 
@@ -96,7 +94,6 @@ PALEE implements a cooperative locking mechanism using directory creation (`mkdi
 
 For details, see [File Locking](./04-2-file-locking.md).
 
-Sources:[src/storage/lock.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/lock.ts)[planning/storage_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/storage_design.md?plain=1)
 
 ### 4.3 Vault Walker and File Cache
 
@@ -104,7 +101,6 @@ The `walkVault` function recursively discovers Markdown files while strictly ign
 
 For details, see [Vault Walker and File Cache](./04-3-vault-walker-and-file-cache.md).
 
-Sources:[src/storage/vault-walker.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/vault-walker.ts)[src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts)
 
 ### 4.4 Session Memory Storage
 
@@ -112,7 +108,6 @@ The `.palee/` directory acts as the engine's working memory. It stores canonical
 
 For details, see [Session Memory Storage](./04-4-session-memory-storage.md).
 
-Sources:[src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts)[src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts)[src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts)
 
 ---
 
@@ -142,4 +137,3 @@ sequenceDiagram
     AW-->>CLI: Success
 ```
 
-Sources:[src/storage/vault-walker.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/vault-walker.ts)[src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts)[src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts)[src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/atomic-write.ts)

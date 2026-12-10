@@ -3,8 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
-import { PALEE_ARGV } from './palee-cli';
+import { runCLI } from './harness';
 import { parseFrontmatter } from '../src/storage/frontmatter';
 
 /**
@@ -38,20 +37,6 @@ describe('CLI review early-warning and pillar-absence behaviour', () => {
     }
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
-
-  function runCLI(args: string[]): { status: number | null, stdout: string, stderr: string } {
-    const result = spawnSync(process.execPath, [...PALEE_ARGV, ...args], {
-      cwd: path.resolve(__dirname, '..'),
-      env: { ...process.env, PALEE_CONFIG_DIR: tempDir },
-      encoding: 'utf8',
-      stdio: 'pipe',
-    });
-    return {
-      status: result.status,
-      stdout: result.stdout || '',
-      stderr: result.stderr || '',
-    };
-  }
 
   /**
    * Writes a flat-frontmatter topic note (the on-disk shape) carrying the SM-2

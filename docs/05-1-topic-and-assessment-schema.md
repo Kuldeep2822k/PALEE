@@ -27,7 +27,7 @@ The `Topic` interface is the central entity in the system, representing a single
 ### Key Attributes
 
 - `palee_schema`: An integer versioning the metadata structure (currently `1`) [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
-- `palee_id`: A unique identifier generated during adoption, typically following the pattern `T-YYYYMMDDTHHMMSS-xxxx`[src/cli/adopt.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/adopt.ts)
+- `palee_id`: A unique identifier generated during adoption, typically following the pattern `T-YYYYMMDDTHHMMSS-xxxx` [src/cli/adopt.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/adopt.ts)
 - `status`: Tracks the learning lifecycle (`not_started`, `learning`, `paused`, `archived`) [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 - `difficulty`: A normalized categorization of the topic's complexity [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 - `dependencies`: An array of `palee_id` strings representing prerequisite topics [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
@@ -58,7 +58,6 @@ flowchart LR
     F --> D
 ```
 
-Sources:[src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)[src/cli/adopt.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/adopt.ts)[src/cli/adopt.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/adopt.ts)
 
 ---
 
@@ -78,7 +77,6 @@ Feynman technique evaluation carries double weighting (40%) to prioritize true c
 | `feynman` | `number` | Ability to explain the topic simply to others (0.0 to 1.0, 40% weight). |
 | `assessed_at` | `string \| null` | ISO timestamp of the last assessment update. |
 
-Sources:[src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)[planning/invariants.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)[examples/Docker Fundamentals.md](https://github.com/Kuldeep2822k/cli/blob/main/examples/Docker%20Fundamentals.md?plain=1)
 
 ---
 
@@ -117,7 +115,6 @@ flowchart TD
     D --> E
 ```
 
-Sources:[src/cli/review.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/review.ts)[src/engine/sm2.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/sm2.ts)[src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 
 ---
 
@@ -135,7 +132,6 @@ The system provides a robust `normalizeDifficulty` function to handle varied use
 | Number | `>= 4` | `advanced` |
 | Unknown | `null`, `undefined`, "expert" | `intermediate` (Fallback) |
 
-Sources:[src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)[test/types-difficulty.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/types-difficulty.test.ts)
 
 ---
 
@@ -166,6 +162,5 @@ const paleeData: Record<string, unknown> = {
 };
 ```
 
-Sources:[src/cli/adopt.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/adopt.ts)[examples/Docker Fundamentals.md](https://github.com/Kuldeep2822k/cli/blob/main/examples/Docker%20Fundamentals.md?plain=1)
 
 `depends_on_source` is absent from that initial record because adoption stamps a label only when it has an author to name: an adoption that keeps prerequisites the note already declared — frontmatter in single-note mode, or either source in batch mode — writes `declared`, while `adopt --auto-chain` writes the tier that placed the note (`numbered`, `tie`, `toc`, or `declared` when the note's own list replaced the inferred edge). `roadmap` import is the exception: it writes no label, and an entry that declares `depends_on` removes any existing one so the imported list gates, whereas an entry that omits it leaves the note's label untouched. `migrate --relabel-ties` rewrites a `numbered` label to `tie` without touching `depends_on`. A note carrying no label at all is the fail-closed spelling, which is why `--relabel-ties` treats it as a separate population behind `--include-unlabeled-ties`.

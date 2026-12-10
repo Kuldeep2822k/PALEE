@@ -29,13 +29,16 @@ const LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 describe('relativeVaultPath: symlinked vault root (macOS temp-dir shape)', () => {
   test('symlinked root yields the same clean relative path as the direct root', () => {
     const realRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-real-root-'));
-    fs.mkdirSync(path.join(realRoot, 'sub'));
-    fs.writeFileSync(path.join(realRoot, 'topic.md'), '# T');
-    fs.writeFileSync(path.join(realRoot, 'sub', 'note.md'), '# N');
-    const linkRoot = path.join(os.tmpdir(), 'palee-link-root-' + Date.now());
-    fs.symlinkSync(realRoot, linkRoot, LINK_TYPE);
-
+    // The link lives in its own unique directory: a name shared with a concurrent
+    // run would make the second `symlinkSync` throw EEXIST, and the cleanup below
+    // would then unlink the first run's link out from under it.
+    const linkHome = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-link-root-'));
+    const linkRoot = path.join(linkHome, 'link');
     try {
+      fs.mkdirSync(path.join(realRoot, 'sub'));
+      fs.writeFileSync(path.join(realRoot, 'topic.md'), '# T');
+      fs.writeFileSync(path.join(realRoot, 'sub', 'note.md'), '# N');
+      fs.symlinkSync(realRoot, linkRoot, LINK_TYPE);
       // Walked through the symlink: the root is realpath'd by walkVault
       // (#122), so walked paths may sit under the resolved prefix. The
       // relative path must still be vault-relative, not `../<target>/x.md`.
@@ -57,16 +60,17 @@ describe('relativeVaultPath: symlinked vault root (macOS temp-dir shape)', () =>
       // Agreement with the direct (non-symlinked) root's answer.
       assert.strictEqual(relativeVaultPath(realRoot, path.join(realRoot, 'sub', 'note.md')), 'sub/note.md');
     } finally {
-      fs.rmSync(linkRoot, { force: true });
+      fs.rmSync(linkHome, { recursive: true, force: true });
       fs.rmSync(realRoot, { recursive: true, force: true });
     }
   });
 
   test('symlinked root does not corrupt scanner, loader, or collector paths', () => {
     const real = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-real-scan-'));
-    const link = path.join(os.tmpdir(), 'palee-link-scan-' + Date.now());
-    fs.symlinkSync(real, link, LINK_TYPE);
+    const linkHome = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-link-scan-'));
+    const link = path.join(linkHome, 'link');
     try {
+      fs.symlinkSync(real, link, LINK_TYPE);
       fs.writeFileSync(
         path.join(real, 'topic.md'),
         '---\npalee_schema: 1\npalee_id: T-sym\ntitle: Sym\n---\n# S\n',
@@ -85,7 +89,7 @@ describe('relativeVaultPath: symlinked vault root (macOS temp-dir shape)', () =>
       assert.deepStrictEqual(ctx.topics.map((t) => t.path), ['topic.md']);
       assert.deepStrictEqual(ctx.notes.map((n) => n.relativePath), ['topic.md']);
     } finally {
-      fs.rmSync(link, { force: true });
+      fs.rmSync(linkHome, { recursive: true, force: true });
       fs.rmSync(real, { recursive: true, force: true });
     }
   });
@@ -109,9 +113,10 @@ describe('relativeVaultPath: symlinked vault root (macOS temp-dir shape)', () =>
     // check must accept it and return the clean canonical relative path,
     // not mistake it for `..`/`../` and keep the escaping lexical garbage.
     const real = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-real-dotdot-'));
-    const link = path.join(os.tmpdir(), 'palee-link-dotdot-' + Date.now());
-    fs.symlinkSync(real, link, LINK_TYPE);
+    const linkHome = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-link-dotdot-'));
+    const link = path.join(linkHome, 'link');
     try {
+      fs.symlinkSync(real, link, LINK_TYPE);
       fs.writeFileSync(path.join(real, '..notes.md'), '# double-dot name\n', 'utf8');
       fs.mkdirSync(path.join(real, 'sub'));
       fs.writeFileSync(path.join(real, 'sub', '..nested.md'), '# nested\n', 'utf8');
@@ -127,7 +132,7 @@ describe('relativeVaultPath: symlinked vault root (macOS temp-dir shape)', () =>
       });
       assert.deepStrictEqual(notes.map((n) => n.relativePath), ['..notes.md', 'sub/..nested.md']);
     } finally {
-      fs.rmSync(link, { force: true });
+      fs.rmSync(linkHome, { recursive: true, force: true });
       fs.rmSync(real, { recursive: true, force: true });
     }
   });
