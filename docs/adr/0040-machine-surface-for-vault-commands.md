@@ -19,7 +19,9 @@ This decision is the contract to build, not a description of current behaviour. 
 - `ReviewOptions`, `AssessOptions`, `AdoptOptions`, `MigrateOptions` and `RoadmapOptions` in `src/types.ts` carry no `json?: boolean`, and no document type or payload builder exists for them.
 - No conformance test asserts the shapes this record specifies, and `README.md` still lists the five commands as human-only, which is accurate for the current code.
 
-The implementation rows for this track delete this section when the flag, the document and its conformance test land in the same change. Until then, the documents specified in this record are a target, not a description of current output.
+This section is dated history and stays in place. When the flag, the document and its conformance
+test land in the same change, record that in an amendment; until then, the documents specified in
+this record are a target, not a description of current output.
 
 ## Context
 
@@ -241,10 +243,11 @@ document is that no note the run declined goes unaccounted — the same standard
 auto-chain report. A new skip bucket adds its token in the same change that adds the bucket; adding
 a bucket with no token is how a document silently starts lying about coverage.
 
-`chain_edges` is `null` when `--auto-chain` was not passed, and otherwise counts only the edges
-actually written — a note dropped for crossing the read cap never carried its edges (`INV-46`,
-`INV-47`). A scan with no order signal is not a skip: every note in scope is still adopted and
-`chain_edges` is `0`, which is the machine form of the honest-refusal line.
+`chain_edges` is `null` when `--auto-chain` was not passed. A `preview` document reports the edges
+the plan would write; a committed document counts only the edges actually written — a note dropped
+for crossing the read cap never carried its edges (`INV-46`, `INV-47`). A scan with no order signal
+is not a skip: every note in scope is still adopted and `chain_edges` is `0`, which is the machine
+form of the honest-refusal line.
 
 There is no `partial` status and no `failed` list in a success document, because the batch has no
 "some of it landed" outcome: a run either writes every note or starts an unwind and emits no
@@ -271,7 +274,8 @@ restore is refused by a collision (ADR-0022).
 ```json
 { "status": "migrated", "vault_path": "…", "config_path": "…",
   "relabel": { "relabelled": 4, "skipped_stale": 0, "skipped_vanished": 1,
-               "locked": 0, "failed": 0, "unresolved": 0, "declined": 0 },
+               "locked": 0, "failed": 0, "unresolved": 0, "declined": 0,
+               "candidates": [] },
   "schema": { "v1": 12, "migrated": 3, "missing": [], "unrecognized": [],
               "conflicts": [], "write_failures": [], "unreadable": [], "vanished": [] } }
 ```
@@ -282,6 +286,9 @@ present, because the label audit runs on every `migrate` — the flag decides wh
 holds) and `declined` (an edge the numbered plan does not produce) are the audit's own populations,
 printed by the human path on every run; the write counters stay `0` unless `--relabel-ties` ran the
 pass, and `locked`/`failed` are the two ways that write pass can leave a note still gated.
+`candidates` is the preview's plan: on `migrate --relabel-ties --dry-run` it lists each note the
+pass would rewrite as `{ path, predecessor }`, with `relabelled` still `0`; on any other run it is
+empty. The array is the relabel pass's own plan, not `schema`'s path lists.
 
 `schema.migrated` is notes this run wrote; `v1` is the post-run total. The remaining four keys are
 the human report's headings as complete path lists rather than counts with a sample, so no note the
@@ -335,8 +342,8 @@ That one field is the entire flag surface; no command gains a `--format`, a `--q
 ### Positive
 
 - A script can learn what a mutating command did from one document and one exit code, without
-  matching English. `palee adopt --all --json | jq '.adopted[].topic_id'` becomes the way to hand a
-  batch of freshly adopted ids to the next step.
+  matching English. `palee adopt --all --yes --json | jq '.adopted[].topic_id'` becomes the way to
+  hand a batch of freshly adopted ids to the next step.
 - The five commands stop being a second, quieter error contract. Their refusals now reach a
   consumer in the same `{ "status": "error", "error": … }` envelope and the same exit codes as every
   command that already declared `--json`, which is what ADR-0024 asked for in the first place.

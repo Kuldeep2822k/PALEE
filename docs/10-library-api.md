@@ -66,13 +66,13 @@ A topic-level score is emitted as `mastery`. `topic_mastery` is kept alongside i
 
 ### One `due_at` type
 
-At the JSON boundary, `due_at` is an ISO 8601 timestamp or `null`:
+For normalized topic documents, `due_at` is an ISO 8601 timestamp or `null`:
 
 ```json
 {"due_at":"2026-12-04T00:00:00.000Z"}
 ```
 
-A vault note may spell `due_at` as a date-only `YYYY-MM-DD` or as a full ISO timestamp. Both are accepted on read through the shared due-date reader, so a hand-edited or older note still schedules correctly; the boundary always emits the ISO form so a consumer has one type to parse.
+A vault note stores `due_at` as a date-only `YYYY-MM-DD`. The loader also accepts a full ISO timestamp on read through the shared due-date reader, so a hand-edited or older note still schedules correctly, but `palee validate` reports a full ISO timestamp as a `valid-review-dates` error (exit 3). The boundary always emits the ISO form so a consumer has one type to parse, and validation diagnostics echo the stored value, so `errors[].details.due_at` may be date-only.
 
 ## Stability
 
@@ -81,7 +81,7 @@ A vault note may spell `due_at` as a date-only `YYYY-MM-DD` or as a full ISO tim
 | Root exports (`@kuldeep2822k/palee`) | Supported. Additive in minor releases; removal or rename is breaking. |
 | JSON success documents | Additive fields are safe; documented keys keep their meaning. |
 | Error envelope | `status` + `error` are stable; extra fields are additive. |
-| `due_at` | ISO 8601 string or `null`. |
+| `due_at` (normalized topic documents) | ISO 8601 string or `null`. |
 | Exit codes | `0` ok, `1` partial completion (some work already succeeded), `2` usage/config, `3` validation, `4` conflict, `5` unexpected. |
 | `dist/**` deep imports | Kept working for v1.x, but not part of the supported facade. |
 | `src/**`, `test/**` | Not exported. |

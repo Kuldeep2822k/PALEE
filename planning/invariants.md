@@ -129,7 +129,7 @@ with no implementation in this release.
 | INV-35 | implemented | `test/cli-exit-codes.test.ts` | Roadmap refuses without explicit confirmation. |
 | INV-36 | deferred | `—` | Phase 2 proposal generator does not exist; the importer validates its own formats. |
 | INV-37 | implemented | `test/ai-provider.test.ts` | Tool schemas carry no mutation. |
-| INV-38 | implemented | `test/ai-provider.test.ts` | Invalid candidate assessments are rejected. |
+| INV-38 | deferred | `—` | Phase 2 candidate assessment schema and score-range validation; no implementation. |
 | INV-39 | implemented | `test/ai-provider.test.ts` | At most one retry for unsupported structured output. |
 | INV-40 | implemented | `test/ai-provider.test.ts` | Fenced/repaired/extracted JSON is never executed. |
 | INV-41 | deferred | `—` | Phase 2 anomalous-score flag; no implementation (WS4-009). |
