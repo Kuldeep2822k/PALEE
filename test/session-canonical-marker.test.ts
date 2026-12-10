@@ -8,7 +8,9 @@ import { saveConfig } from '../src/cli/config';
 import {
   computeFingerprint,
   formatCheckpointMarker,
+  Lock,
   parseFrontmatter,
+  rebuildHotAndIndex,
   updateHotMemory,
   clearActiveSession,
   writeActiveSession,
@@ -276,5 +278,129 @@ describe('Session canonical-marker semantics', () => {
       !capturedWarnings.join('\n').includes('\u202E'),
       'a bidi override from the marker must not reach the terminal raw'
     );
+  });
+
+  test('a rebuild clears the projection only for the ending session instance', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedCompleted('S-old-projection', 'T-A', started, 'Completed learning session for T-A.');
+    await seedMarker('S-new-projection', 'T-A', started);
+    await updateHotMemory(vaultDir, 'S-new-projection', 'T-A', 'Notes', started);
+    const hotPath = path.join(vaultDir, '.palee', 'hot.md');
+
+    await rebuildHotAndIndex(vaultDir, { endingTopicId: 'T-A', endingSessionId: 'S-old-projection' });
+    let hot = parseFrontmatter(fs.readFileSync(hotPath, 'utf8'));
+    assert.strictEqual(
+      hot.frontmatter?.active_topic,
+      'T-A',
+      'an older end must not blank the newer same-topic session from the derived view'
+    );
+
+    await rebuildHotAndIndex(vaultDir, { endingTopicId: 'T-A', endingSessionId: 'S-new-projection' });
+    hot = parseFrontmatter(fs.readFileSync(hotPath, 'utf8'));
+    assert.strictEqual(hot.frontmatter?.active_topic, null);
+  });
+
+  test('a start continuing the marker keeps that marker start after an interrupted switch', async () => {
+    const originalStart = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    await seedMarker('S-continued-time', 'T-A', originalStart);
+    // The state a switch to T-B leaves when it stopped after its hot.md write.
+    await updateHotMemory(vaultDir, null, 'T-B', 'Partial switch notes', new Date().toISOString());
+
+    await sessionCommand('start', {});
+    assert.strictEqual(process.exitCode, undefined);
+
+    const marker = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'active-session.md'), 'utf8'));
+    assert.strictEqual(marker.frontmatter?.session_id, 'S-continued-time', 'the marker session is continued, not replaced');
+    assert.strictEqual(
+      marker.frontmatter?.started_at,
+      originalStart,
+      'the continued session keeps its own start, not the interrupted switch time from hot.md'
+    );
+  });
+
+  test('an end retry resolves a recorded session whose topic note was deleted', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedCompleted('S-deleted-note', 'T-A', started, 'Completed learning session for T-A.');
+    await seedMarker('S-successor', 'T-B', started);
+    await updateHotMemory(vaultDir, 'S-deleted-note', 'T-B', 'Notes', started);
+    const topicNote = path.join(vaultDir, 'T-A.md');
+    fs.unlinkSync(topicNote);
+
+    try {
+      await sessionCommand('end', { topic: 'T-A' });
+      assert.strictEqual(process.exitCode, undefined, 'the retry names a recorded session, not a live topic lookup');
+      assert.match(capturedLogs.join('\n'), /Session already recorded: S-deleted-note/);
+      assert.strictEqual(onlySessionNote().name, 'S-deleted-note.md');
+    } finally {
+      seedTopic('T-A');
+    }
+  });
+
+  test('an end retry acknowledges the recorded session when its consumed draft is still on disk', async () => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const draftPath = path.join(sessionsDir, 'DRAFT-S-left0001.md');
+    fs.writeFileSync(
+      draftPath,
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-left0001\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nLeft by the interrupted end\n',
+      'utf8'
+    );
+    const fingerprint = computeFingerprint(fs.readFileSync(draftPath, 'utf8'));
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedCompleted(
+      'S-left0001',
+      'T-A',
+      started,
+      `Completed learning session for T-A.\nDuration: 1 min.\n${formatCheckpointMarker('DRAFT-S-left0001.md', fingerprint)}`
+    );
+    await seedMarker('S-left-successor', 'T-B', started);
+    await updateHotMemory(vaultDir, 'S-left0001', 'T-B', 'Notes', started);
+
+    await sessionCommand('end', { topic: 'T-A' });
+
+    assert.strictEqual(process.exitCode, undefined, 'a consumed draft must not hide the recorded completion');
+    assert.match(capturedLogs.join('\n'), /Session already recorded: S-left0001/);
+    assert.strictEqual(fs.existsSync(draftPath), false, 'the acknowledgement retires the recorded revision');
+  });
+
+  test('a locked checkpoint keeps the marker retryable until retirement succeeds', async () => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const draftPath = path.join(sessionsDir, 'DRAFT-S-lock0001.md');
+    fs.writeFileSync(
+      draftPath,
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-lock0001\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nLocked revision\n',
+      'utf8'
+    );
+    const fingerprint = computeFingerprint(fs.readFileSync(draftPath, 'utf8'));
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedCompleted(
+      'S-lock0001',
+      'T-A',
+      started,
+      `Completed learning session for T-A.\nDuration: 1 min.\n${formatCheckpointMarker('DRAFT-S-lock0001.md', fingerprint)}`
+    );
+    await seedMarker('S-lock0001', 'T-A', started);
+    const markerPath = path.join(vaultDir, '.palee', 'active-session.md');
+
+    const lock = new Lock(vaultDir, fs.realpathSync(draftPath));
+    await lock.acquire();
+    try {
+      await sessionCommand('end', {});
+      assert.strictEqual(process.exitCode, undefined);
+      assert.strictEqual(fs.existsSync(markerPath), true, 'the marker is the retry token while retirement is pending');
+      assert.match(
+        capturedWarnings.join('\n'),
+        /left in place/,
+        'the blocked retirement is reported with its real cause'
+      );
+    } finally {
+      lock.release();
+    }
+
+    await sessionCommand('end', {});
+    assert.strictEqual(process.exitCode, undefined);
+    assert.strictEqual(fs.existsSync(draftPath), false, 'the retry finishes the retirement');
+    assert.strictEqual(fs.existsSync(markerPath), false, 'and only then clears the marker');
   });
 });

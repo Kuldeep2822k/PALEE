@@ -123,14 +123,16 @@ describe('Empirical Challenger 1: Deep Verification & Stress Test Suite', () => 
         // fingerprint the destination; that read could fail with EACCES and a
         // downgrade to "absent" would mint a note over a file it could not read.
         // The writer is now create-only and never reads the target, so the
-        // create claim meets the existing note and conflicts instead.
+        // create claim meets the existing note and conflicts instead. Match by
+        // basename: macOS realpaths the temp directory, so the resolved target
+        // is not the string this test built.
         (fs as any).existsSync = (filePath: string) => {
-          if (filePath === targetPath) return true;
+          if (path.basename(String(filePath)) === 'S-test-eacces.md') return true;
           return originalExistsSync(filePath);
         };
 
         (fs as any).readFileSync = (filePath: string, options: any) => {
-          if (filePath === targetPath) {
+          if (path.basename(String(filePath)) === 'S-test-eacces.md') {
             const err = new Error('Permission denied') as NodeJS.ErrnoException;
             err.code = 'EACCES';
             throw err;

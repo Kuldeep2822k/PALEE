@@ -355,8 +355,17 @@ export async function clearActiveSession(
       await lock.acquire();
       lockAcquired = true;
     } catch (err: unknown) {
-      if (isConflictError(err)) return 'locked';
-      throw err;
+      if (!isConflictError(err)) throw err;
+      if ((err as { repairNeeded?: boolean }).repairNeeded === true) {
+        // The lock tree, not a writer, is the problem: an invalid directory, an
+        // unremovable entry, or residue that will not clear. There is no holder
+        // to yield to, so reporting "another process is writing" would be false
+        // and would hide a lock directory that needs repair — propagate it with
+        // its own diagnostic instead of a deferred clear.
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new Error(`Lock repair needed: ${detail}`, { cause: err });
+      }
+      return 'locked';
     }
     // Re-read under the lock. When the caller names the session it read, the
     // marker must still be that session: `readActiveSession` returning null is
@@ -686,6 +695,14 @@ export interface RebuildHotAndIndexOptions {
    */
   endingTopicId?: string;
   /**
+   * The session instance the caller is ending. When supplied, the projection is
+   * cleared only while the marker still names this session, so an older end that
+   * lost a race to a newer same-topic start cannot blank that successor's active
+   * topic in `hot.md`. Omitted keeps the topic-only behaviour for callers that
+   * have no instance (a repair path, not a session end).
+   */
+  endingSessionId?: string;
+  /**
    * `last_session` to record instead of the newest scanned session's stem: the
    * session this `session end` has just written. The scan is still the source of
    * the body and the index rows, so the two views keep one snapshot.
@@ -784,7 +801,14 @@ export async function rebuildHotAndIndex(
   // (body, `started_at`) still comes from the one snapshot above, so hot.md and
   // index.md keep describing the same set of sessions.
   if (options.endingTopicId !== undefined && derived.activeTopicId === options.endingTopicId) {
-    derived.activeTopicId = null;
+    // Clearing is per session instance, not per topic: a newer same-topic start
+    // may already own the marker, and blanking the projection then would hide a
+    // session that is still active from every hot.md reader while the marker
+    // still authorizes it.
+    const ownsMarker =
+      options.endingSessionId === undefined ||
+      readActiveSession(vaultPath)?.session_id === options.endingSessionId;
+    if (ownsMarker) derived.activeTopicId = null;
   }
   if (options.lastSessionId !== undefined) {
     derived.lastSessionId = options.lastSessionId;
