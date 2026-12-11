@@ -539,12 +539,20 @@ describe('provider reply handling (#24)', () => {
         controller.enqueue(new Uint8Array(1).fill(0x61));
       },
     });
-    const { p } = providerFor(() => new Response(stream, { status: 200 }), { timeoutMs: 40 });
+    let transportSignal: AbortSignal | undefined;
+    const { p } = providerFor(
+      (_url, init) => {
+        transportSignal = init.signal ?? undefined;
+        return new Response(stream, { status: 200 });
+      },
+      { timeoutMs: 40 }
+    );
 
     await assert.rejects(
       () => p.complete({ messages: [{ role: 'user', content: 'x' }] }),
       /within 40 ms/
     );
+    assert.strictEqual(transportSignal?.aborted, true, 'the expired deadline must abort the request');
   });
 
   test('a multi-byte character split across chunks survives the read', async () => {

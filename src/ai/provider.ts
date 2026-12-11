@@ -220,9 +220,11 @@ function refusedField(body: string): string | undefined {
   let isJson = false;
   try {
     const parsed: unknown = JSON.parse(body);
-    // Any parseable body is JSON, arrays included: the raw text is only evidence for a body
-    // that is not JSON at all.
+    // Any parseable body is JSON, arrays and bare strings included: the raw text is only
+    // evidence for a body that is not JSON at all.
     isJson = true;
+    // `"response_format is not supported"` — a JSON string body carries its message itself.
+    if (typeof parsed === 'string') parsedMessage = parsed;
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
       const record = parsed as Record<string, unknown>;
       const nested =
@@ -1361,7 +1363,8 @@ async function readCapped(
         throw afterRead;
       }
       if (done) break;
-      if (!value) continue;
+      // A zero-length chunk carries nothing and must not sit in the collected buffers.
+      if (!value || value.byteLength === 0) continue;
       received += value.byteLength;
       if (received > MAX_RESPONSE_BYTES) {
         overflow = true;

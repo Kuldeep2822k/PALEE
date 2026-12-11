@@ -924,6 +924,7 @@ describe('transient failure retries (#636 AC#4)', () => {
     const nextGate = new Promise<void>((resolve) => { releaseNext = resolve; });
     let nextStarted!: () => void;
     const nextReached = new Promise<void>((resolve) => { nextStarted = resolve; });
+    let postCooldown = false;
     const { p, calls } = providerFor(
       (call) => {
         if (call <= 3) return jsonResponse({ error: 'down' }, 503);
@@ -940,7 +941,9 @@ describe('transient failure retries (#636 AC#4)', () => {
           });
           return new Response(stalled, { status: 200 });
         }
-        if (call === 5) {
+        // Parked only once the test expects the post-cooldown trial; an earlier send answers
+        // at once, so a missing cooldown fails the assertion instead of hanging.
+        if (call === 5 && postCooldown) {
           nextStarted();
           return nextGate.then(() => completion('OK'));
         }
@@ -991,6 +994,7 @@ describe('transient failure retries (#636 AC#4)', () => {
     // The call after the cooldown is another trial, so a concurrent one is refused while it
     // runs. A wrongly closed breaker would admit both.
     clock += 1_001;
+    postCooldown = true;
     const next = p.complete(request); // call 5, parked
     try {
       await untilStarted(nextReached, next);
