@@ -243,7 +243,7 @@ function refusedField(body: string): string | undefined {
   // other fields (a capability table, say) are not a refusal, so they are never scanned.
   const evidence = isJson ? parsedMessage : body;
   if (evidence === undefined || !/response_format/i.test(evidence)) return undefined;
-  const rejection = '(?:not supported|unsupported|unrecognized|invalid|not allowed)';
+  const rejection = '(?:not supported|not support|unsupported|unrecognized|invalid|not allowed)';
   const sameClause = new RegExp(
     `response_format[^;.]{0,40}${rejection}|${rejection}[^;.]{0,40}response_format`,
     'i'
@@ -882,13 +882,20 @@ export class OpenAICompatibleProvider {
           // streak is deliberately left alone: the compatibility resend that follows may
           // still fail, and erasing the evidence of earlier outages would let the next call
           // through. Only a successful trial closes the breaker.
-          const refusedTheField = err instanceof ProviderError && err.refusedField === 'response_format';
+          const refusedTheField =
+            err instanceof ProviderError && err.refusedField === 'response_format' && isRetryable400(err);
           if (request.expectJson && !omitResponseFormat && refusedTheField) {
             // The endpoint answered: it refused the JSON field, not the request. When this
             // call owns the trial, that answer establishes recovery, so the opening closes
             // and the streak it was opened for resets — the resend this call gets is then an
             // ordinary request, not a second claim on the trial. An ordinary call's refusal
             // leaves the streak alone: it says nothing about the outage the breaker tracks.
+            //
+            // Deliberately, the claim is released here rather than carried into that resend:
+            // the refusal proved the endpoint answers, so a caller admitted in the window
+            // between them is ordinary traffic against a healthy endpoint, not a second
+            // probe of a resting one. Carrying the claim across would need the trial handle
+            // threaded through complete(), for no containment the 400 has not already given.
             if (trial !== undefined && trial === this.breakerGeneration) {
               this.trialRequired = false;
               this.breakerOpenUntil = 0;

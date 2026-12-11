@@ -855,12 +855,12 @@ describe('transient failure retries (#636 AC#4)', () => {
     const { p, calls } = providerFor(
       (call) => {
         if (call <= 3) return jsonResponse({ error: 'down' }, 503);
-        // The trial's 400 mentions the field only in a capability table: it refuses nothing,
-        // so it must not close the opening.
+        // The trial's 400 mentions the field only in a capability table and carries no error
+        // message: it refuses nothing, so it must not close the opening.
         if (call === 4) {
           return jsonResponse(
             {
-              error: { type: 'bad_request', message: 'the request was rejected' },
+              error: { type: 'bad_request' },
               capabilities: { response_format: 'supported', max_tokens: 'unsupported' },
             },
             400
@@ -893,9 +893,13 @@ describe('transient failure retries (#636 AC#4)', () => {
     await assert.rejects(() => p.complete(jsonRequest)); // the trial 400, then the fallback 503
     assert.strictEqual(calls.length, 5);
 
-    // The opening is still armed — and the fallback's 503 reopened the cooldown — so the
-    // next call after it expires is another trial, and a concurrent one is refused. A
-    // wrongly closed breaker would admit both.
+    // The fallback's 503 reopened the cooldown, so before that cooldown expires a plain call
+    // is refused without reaching the transport.
+    await assert.rejects(() => p.complete(plainRequest), /not sending another request/);
+    assert.strictEqual(calls.length, 5, 'the reopened cooldown blocks sends');
+
+    // The opening is still armed, so the next call after the cooldown is another trial and a
+    // concurrent one is refused while it runs. A wrongly closed breaker would admit both.
     clock += 1_001;
     const next = p.complete(plainRequest); // call 6, parked
     try {
