@@ -205,7 +205,11 @@ function resolvePathShaped<T extends TopicMetadata>(
   rawQuery: string,
   query: string
 ): TopicQueryResolution<T> {
-  const byPath = resolveByPath(loaded, rawQuery);
+  // The verbatim spelling is the paste; the trimmed one is the same query with the shell's
+  // padding removed. Either may name the path, but a padded spelling must reach the same
+  // verdict as its unpadded form, or padding would bypass the collision refusal below.
+  const verbatim = resolveByPath(loaded, rawQuery);
+  const byPath = verbatim.kind === 'none' ? resolveByPath(loaded, query) : verbatim;
   if (byPath.kind === 'none') {
     const spellings = new Set([rawQuery, query]);
     return resolveById(loaded.filter((t) => spellings.has(t.palee_id)));

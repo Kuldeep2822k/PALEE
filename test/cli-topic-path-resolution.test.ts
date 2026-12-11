@@ -255,6 +255,12 @@ describe('topic path resolution (#313)', () => {
       fs.writeFileSync(path.join(vaultPath, 'T-keep.md'), note('Collide', 'T-other'));
       const collided = resolveTopicQuery(loadTopics(vaultPath), 'T-keep.md');
       assert.strictEqual(collided.kind, 'ambiguous', 'an id/path collision must be reported, not guessed');
+      // Padding must not bypass that refusal: the padded form reaches the same verdict.
+      assert.strictEqual(
+        resolveTopicQuery(loadTopics(vaultPath), 'T-keep.md', ' T-keep.md ').kind,
+        'ambiguous',
+        'a padded collision must be reported too'
+      );
     });
   });
 
