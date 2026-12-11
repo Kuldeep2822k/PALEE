@@ -783,6 +783,49 @@ describe('Session canonical-marker semantics', () => {
     assert.strictEqual(fs.existsSync(draftPath), true, 'the pending checkpoint stays for Save recovery');
   });
 
+  test('the late repair fails instead of overwriting a concurrent projection', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedMarker('S-late-exp', 'T-A', started);
+    await updateHotMemory(vaultDir, null, 'T-A', 'Notes', started);
+    const completedNote = `---\npalee_schema: 1\nsession_id: S-late-exp\ntopic_id: T-A\nstatus: completed\nstarted_at: "${started}"\nended_at: "${started}"\nduration_minutes: 0\n---\n# Completed\n`;
+    const concurrentHot = `---\npalee_schema: 1\nmemory_id: H-active\nlast_session: null\nactive_topic: T-B\nstarted_at: "${started}"\nupdated_at: 2026-01-01\n---\n# Active\n\nOther projection\n`;
+    const originalRead = fs.readFileSync;
+    const originalRename = fs.renameSync;
+    let noteReads = 0;
+    let replacedHot = false;
+    fs.readFileSync = ((filePath: any, options?: any) => {
+      if (String(filePath).endsWith('S-late-exp.md')) {
+        noteReads += 1;
+        if (noteReads === 1) {
+          const err = new Error('ENOENT: no such file or directory') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          throw err;
+        }
+        return completedNote;
+      }
+      return originalRead(filePath, options);
+    }) as typeof fs.readFileSync;
+    fs.renameSync = ((from: any, to: any) => {
+      const result = originalRename(from, to);
+      if (!replacedHot && String(to).endsWith('hot.md')) {
+        // Another start's projection lands before the late repair writes.
+        fs.writeFileSync(path.join(vaultDir, '.palee', 'hot.md'), concurrentHot, 'utf8');
+        replacedHot = true;
+      }
+      return result;
+    }) as typeof fs.renameSync;
+    try {
+      await sessionCommand('start', { topic: 'T-A' });
+    } finally {
+      fs.readFileSync = originalRead;
+      fs.renameSync = originalRename;
+    }
+
+    assert.strictEqual(process.exitCode, 4, 'the late repair reports the conflict');
+    const hotText = fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8');
+    assert.strictEqual(hotText, concurrentHot, 'the concurrent projection is unchanged byte for byte');
+  });
+
   test('a continuation that completes after publication gets its own marker', async () => {
     const started = new Date(Date.now() - 60_000).toISOString();
     await seedMarker('S-post-publish', 'T-A', started);
