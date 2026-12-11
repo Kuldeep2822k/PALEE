@@ -220,8 +220,10 @@ function refusedField(body: string): string | undefined {
   let isJson = false;
   try {
     const parsed: unknown = JSON.parse(body);
+    // Any parseable body is JSON, arrays included: the raw text is only evidence for a body
+    // that is not JSON at all.
+    isJson = true;
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      isJson = true;
       const record = parsed as Record<string, unknown>;
       const nested =
         record.error !== null && typeof record.error === 'object'
@@ -894,7 +896,20 @@ export class OpenAICompatibleProvider {
             }
             throw err;
           }
-          if (!isTransientFailure(err)) throw err;
+          if (!isTransientFailure(err)) {
+            // A trial that never got an answer — a timeout or a transport failure — leaves
+            // the endpoint unproven, so it rests again before the next caller probes. A
+            // caller's own cancellation is not evidence about the endpoint and does not.
+            if (
+              trial !== undefined &&
+              err instanceof ProviderError &&
+              err.kind === 'network' &&
+              this.callerSignal?.aborted !== true
+            ) {
+              this.openBreaker();
+            }
+            throw err;
+          }
           this.consecutiveTransientFailures += 1;
           if (trial !== undefined) {
             // The trial is one probe of one cooldown, not a request with a retry budget:

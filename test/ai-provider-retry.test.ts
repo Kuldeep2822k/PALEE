@@ -974,9 +974,10 @@ describe('transient failure retries (#636 AC#4)', () => {
     }
     assert.ok(cancelled, 'the deadline must cancel the stalled reader, not just walk away');
 
-    // The timeout released the trial but did not report recovery: the next call is another
-    // trial, so a concurrent one is refused while it runs. A wrongly closed breaker would
-    // admit both.
+    // The timeout released the trial but did not report recovery: it rests the endpoint for
+    // another cooldown, and the call after it is another trial, so a concurrent one is
+    // refused while it runs. A wrongly closed breaker would admit both.
+    clock += 1_001;
     const next = p.complete(request); // call 5, parked
     try {
       await untilStarted(nextReached, next);

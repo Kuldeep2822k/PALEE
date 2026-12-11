@@ -238,6 +238,26 @@ describe('topic path resolution (#313)', () => {
     );
   });
 
+  test('a path-shaped exact id still resolves, and a path collision is refused', async () => {
+    // A `palee_id` may end in `.md`, and the CLI prints it, so it has to resolve. When that
+    // spelling also names another note's vault path, neither reading may win silently.
+    await runInTempVault({ 'a.md': note('Alpha', 'T-keep.md') }, async (vaultPath) => {
+      const loaded = loadTopics(vaultPath);
+      assert.strictEqual(loaded[0]?.palee_id, 'T-keep.md', 'the fixture id must load as such');
+      const byId = resolveTopicQuery(loaded, 'T-keep.md');
+      assert.strictEqual(
+        byId.kind === 'single' ? byId.topic.palee_id : byId.kind,
+        'T-keep.md',
+        'an exact id that spells a path still names its topic'
+      );
+
+      // Now the same spelling is also a real vault path, held by a different note.
+      fs.writeFileSync(path.join(vaultPath, 'T-keep.md'), note('Collide', 'T-other'));
+      const collided = resolveTopicQuery(loadTopics(vaultPath), 'T-keep.md');
+      assert.strictEqual(collided.kind, 'ambiguous', 'an id/path collision must be reported, not guessed');
+    });
+  });
+
   test('a stale padded path is refused, not retargeted onto a note whose title carries it', async () => {
     // The learner pastes the path a previous run printed and that note has since moved. Each
     // note below carries the queried text in its *title*, so a resolution would write to it;

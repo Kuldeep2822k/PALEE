@@ -176,12 +176,60 @@ function resolveTopicQuery<T extends TopicMetadata>(
   // `adopt` print a vault path, so the learner pasting one means that note; a note whose
   // title merely contains the same text is not the note they named, and a path whose note
   // is gone must stay a refusal rather than be revived by trimming it.
-  if (isPathShaped(rawQuery)) return resolveByPath(loaded, rawQuery);
+  if (isPathShaped(rawQuery)) return resolvePathShaped(loaded, rawQuery, query);
   const typed = resolveOneSpelling(loaded, rawQuery, true);
   if (typed.kind !== 'none' || rawQuery === query) return typed;
   // The trimmed fallback exists for a shell that padded a real id or title. It never
   // matches a path: that spelling was already refused above.
   return resolveOneSpelling(loaded, query, false);
+}
+
+/**
+ * Resolves a path-shaped query to the note at that path, or to the topic whose id spells
+ * it, refusing when both readings name different notes.
+ *
+ * @param loaded - Topics from `loadTopics` or `loadTopicMetadata`, in load order.
+ * @param rawQuery - The spelling the learner typed.
+ * @param query - The same spelling trimmed.
+ * @returns The one note the query names, or `ambiguous` when the two readings disagree.
+ *
+ * @remarks
+ * The path reading comes first because a pasted path is the common case and a title guess
+ * is exactly the retarget #548 A13 reported. An exact `palee_id` is an explicit identifier
+ * the CLI hands back in its own output, so an id that happens to spell a path (`T-x.md`)
+ * still resolves — but if that spelling also names a different note's path, nothing may
+ * win silently and the caller is told to disambiguate.
+ */
+function resolvePathShaped<T extends TopicMetadata>(
+  loaded: T[],
+  rawQuery: string,
+  query: string
+): TopicQueryResolution<T> {
+  const byPath = resolveByPath(loaded, rawQuery);
+  const spellings = new Set([rawQuery, query]);
+  const byId = loaded.filter((t) => spellings.has(t.palee_id));
+  if (byPath.kind === 'none') return resolveById(byId);
+  if (byId.length === 0) return byPath;
+  const pathTopic = byPath.kind === 'single' ? byPath.topic : undefined;
+  if (byId.length === 1 && pathTopic !== undefined && byId[0]?.palee_id === pathTopic.palee_id) {
+    return byPath;
+  }
+  const candidates = [...byId, ...(pathTopic !== undefined ? [pathTopic] : [])];
+  return { kind: 'ambiguous', candidates: candidates.filter((topic, index) => candidates.indexOf(topic) === index) };
+}
+
+/**
+ * Resolves a set of exact-id candidates, if any.
+ *
+ * @param candidates - Topics whose `palee_id` equals the query
+ * @returns The single match, every candidate when several share the id, or `none`
+ */
+function resolveById<T extends TopicMetadata>(candidates: T[]): TopicQueryResolution<T> {
+  if (candidates.length === 0) return { kind: 'none' };
+  if (candidates.length > 1) return { kind: 'ambiguous', candidates };
+  const only = candidates[0];
+  if (only === undefined) return { kind: 'none' };
+  return { kind: 'single', topic: only };
 }
 
 /**
