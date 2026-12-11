@@ -697,8 +697,13 @@ describe('transient failure retries (#636 AC#4)', () => {
     const { p, calls } = providerFor(
       async (call) => {
         if (call <= 3) return jsonResponse({ error: 'down' }, 503);
-        if (call === 4) return jsonResponse({ error: 'response_format is not supported' }, 400);
-        if (call === 5) {
+        // Call 4 is the trial, carrying `response_format`; call 5 is the automatic fallback
+        // that omits it. Both are refused, so the refusal is the only thing that can close
+        // the opening.
+        if (call === 4 || call === 5) {
+          return jsonResponse({ error: 'response_format is not supported' }, 400);
+        }
+        if (call === 6) {
           inFlight();
           await gate;
         }
@@ -716,20 +721,24 @@ describe('transient failure retries (#636 AC#4)', () => {
       }
     );
 
-    const request = { messages: [{ role: 'user' as const, content: 'ping' }] };
-    for (let i = 0; i < 3; i += 1) await assert.rejects(() => p.complete(request));
+    const jsonRequest = { messages: [{ role: 'user' as const, content: 'ping' }], expectJson: true };
+    const plainRequest = { messages: [{ role: 'user' as const, content: 'ping' }] };
+    for (let i = 0; i < 3; i += 1) await assert.rejects(() => p.complete(plainRequest));
     clock += 1_001;
 
-    // Call 4 is the half-open trial and is refused with 400. A 400 is an answer, not an
-    // outage: that opening is over, so the breaker closes and the refusal does not leave
-    // a trial armed for the next caller to re-claim.
-    await assert.rejects(() => p.complete(request));
+    // The trial is refused the JSON field. That refusal is an answer, not an outage: the
+    // opening is over, so the breaker closes and the refusal does not leave a trial armed
+    // for the next caller to re-claim.
+    await assert.rejects(() => p.complete(jsonRequest));
+    assert.match(String(calls[3]?.init.body), /response_format/, 'the trial must carry the field it was refused');
+    assert.doesNotMatch(String(calls[4]?.init.body), /response_format/, 'the fallback omits it');
+    assert.strictEqual(calls.length, 5, 'one trial refusal plus the automatic fallback');
 
-    const first = p.complete(request); // call 5, parked
+    const first = p.complete(plainRequest); // call 6, parked
     try {
       await untilStarted(started, first);
-      assert.strictEqual((await p.complete(request)).text, 'OK'); // call 6 must be admitted
-      assert.strictEqual(calls.length, 6, 'the closed breaker admits concurrent calls');
+      assert.strictEqual((await p.complete(plainRequest)).text, 'OK'); // call 7 must be admitted
+      assert.strictEqual(calls.length, 7, 'the closed breaker admits concurrent calls');
       release();
       assert.strictEqual((await first).text, 'OK');
     } finally {

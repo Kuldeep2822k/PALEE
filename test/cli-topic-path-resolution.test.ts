@@ -241,9 +241,9 @@ describe('topic path resolution (#313)', () => {
 
   test('a stale padded path is refused, not retargeted onto the trimmed note', async () => {
     // The learner pastes the path a previous run printed, that note has since moved, and
-    // the trimmed spelling happens to be a real note. Trimming decides padding, not which
-    // file a pasted path means, so the miss stays a refusal and the other note is untouched.
-    await runInTempVault({ 'notes/alpha.md': note('Plain Alpha', 'T-plain') }, async (vaultPath) => {
+    // the trimmed spelling names another note's vault path *and* its title. Trimming
+    // decides padding, not which file a pasted path means, so the miss stays a refusal.
+    await runInTempVault({ 'notes/alpha.md': note('notes/alpha.md reference', 'T-plain') }, async (vaultPath) => {
       const loaded = loadTopics(vaultPath);
       assert.strictEqual(
         resolveTopicQuery(loaded, 'notes/alpha.md', ' notes/alpha.md').kind,
