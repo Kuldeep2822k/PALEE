@@ -427,7 +427,7 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       // would claim a deletion that never happened.
       assert.deepStrictEqual(
         endWarnings,
-        [`⚠ Draft ${draftName} is locked by another process and was left in place.`],
+        [`⚠ Draft ${draftName} is locked by another process and was left in place. Run "palee session start -i" to Save or Discard it.`],
         'the retained draft is named, with its real reason'
       );
       assert.deepStrictEqual(endConsumed, [], 'a retained draft was not consumed');
@@ -652,14 +652,15 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       // 5. Release lock and run session end for T.
       const endRes = env.run(['session', 'end', '--json', '--topic', topicId]);
 
-      // 6. Verify no second completed note is created for the unchanged checkpoint.
-      assert.strictEqual(endRes.status, 2, `${endRes.stdout}${endRes.stderr}`);
-      assert.strictEqual(endRes.stdout, '', 'refused end must emit no recorded session payload');
-      assert.match(endRes.stderr, /no active session/);
+      // 6. The retry acknowledges the saved note and retires the checkpoint that
+      // note records; no second completed note is created.
+      assert.strictEqual(endRes.status, 0, `${endRes.stdout}${endRes.stderr}`);
+      assert.match(endRes.stdout, /"status":"already_recorded"/);
+      assert.strictEqual(endRes.stderr, '', 'acknowledgement reports no refusal');
 
       const afterEndSessions = env.listSessions();
       assert.deepStrictEqual(afterEndSessions.confirmed, afterStartSessions.confirmed, 'session end must not create a second completed note');
-      assert.deepStrictEqual(afterEndSessions.drafts, [draftName]);
+      assert.deepStrictEqual(afterEndSessions.drafts, afterStartSessions.drafts, 'the checkpoint is left for Save recovery');
       assert.strictEqual(fs.existsSync(activeMarkerPath), false);
       const index = env.readSessionIndex();
       assert.ok(index !== null);

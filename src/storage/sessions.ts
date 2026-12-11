@@ -30,9 +30,9 @@ import { parseFrontmatter, updateFrontmatter, computeFingerprint } from './front
 import { atomicWrite, isConflictError } from './atomic-write';
 import { Lock } from './lock';
 import { relativeVaultPath } from './vault-walker';
-import { assertWithinDirectory, containmentError } from './containment';
+import { assertWithinDirectory, assertContainedInVault, containmentError } from './containment';
 import { getSessionsDir } from './palee-dirs';
-import { readHotMemory } from './hot-index';
+import { isConfirmedSession, readHotMemory } from './hot-index';
 import { CompletedSessionRecord } from '../types';
 
 /**
@@ -162,12 +162,15 @@ function loadSessions(
     // filenames are session notes; the stem is the ID signal.
     if (!isDraft && !isConfirmed) continue;
 
-    const filePath = path.join(sessionsDir, file);
+    const filePath = path.resolve(sessionsDir, file);
     const sessionId = file.slice(0, -'.md'.length);
     const relPath = relativeVaultPath(vaultPath, filePath);
 
     let content: string;
     try {
+      // The loader also reads drafts; a linked entry must surface as a read
+      // error, not be opened outside the vault.
+      assertContainedInVault(vaultPath, filePath);
       content = fs.readFileSync(filePath, 'utf8');
     } catch (err: unknown) {
       // Unreadable (locked mid-scan, deleted concurrently): the note
@@ -357,22 +360,14 @@ export async function writeSessionNote(
     frontmatterObj.duration_minutes = fullData.duration_minutes;
   }
   const content = updateFrontmatter(`# Session: ${fullData.session_id}\n\n${bodyContent.trim()}`, frontmatterObj);
-  let expectedFingerprint: string | null = null;
-  // Absence is an expectation the write carries, not a null fingerprint: a null
-  // fingerprint skipped `atomicWrite`'s whole OCC block, so a concurrent creator's
-  // fresh file was overwritten with no conflict (#327).
-  let expectExists = true;
-  try {
-    expectedFingerprint = computeFingerprint(fs.readFileSync(filePath, 'utf8'));
-  } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      expectExists = false;
-    } else {
-      throw err;
-    }
-  }
-
-  await atomicWrite(vaultPath, filePath, content, expectedFingerprint, { expectExists });
+  // A session ID is a write-once completion record. The note is only ever
+  // created, never replaced: taking the target's own fingerprint (as this writer
+  // used to) let a second `session end` that passed the early completion check
+  // snapshot the already-written note and overwrite it, so the OCC check
+  // protected the second writer's snapshot but not the completion itself. A
+  // create-only claim makes that writer fail with ECONFLICT instead, which the
+  // caller can acknowledge as an already-recorded end.
+  await atomicWrite(vaultPath, filePath, content, null, { expectExists: false });
   return filePath;
 }
 
@@ -380,9 +375,12 @@ export async function writeSessionNote(
 export function hasCompletedSession(vaultPath: string, sessionId: string): boolean {
   if (!/^S-[\w-]+$/.test(sessionId)) return false;
   const sessionPath = path.join(getSessionsDir(vaultPath), `${sessionId}.md`);
+  // Guard the read itself: a linked note would otherwise be opened and parsed
+  // out of the vault before any later identity check runs.
+  assertContainedInVault(vaultPath, sessionPath);
   try {
     const { frontmatter } = parseFrontmatter(fs.readFileSync(sessionPath, 'utf8'));
-    return frontmatter?.session_id === sessionId && frontmatter.status === 'completed';
+    return frontmatter?.session_id === sessionId && frontmatter.status === 'completed' && isConfirmedSession(frontmatter);
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw err;

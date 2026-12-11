@@ -691,10 +691,15 @@ describe('Session CLI Coverage', () => {
 
     process.exitCode = undefined;
     await sessionCommand('end', { topic: 'T-ongoing-topic' });
-    assert.strictEqual(process.exitCode, 2);
+    assert.strictEqual(process.exitCode, undefined, 'the retry finishes the pending retirement');
     const confirmed = fs.readdirSync(path.join(vaultDir, '.palee', 'sessions'))
       .filter((file) => file.startsWith('S-') && file.endsWith('.md'));
     assert.strictEqual(confirmed.length, 1);
+    assert.strictEqual(
+      fs.existsSync(path.join(vaultDir, '.palee', 'sessions', 'DRAFT-S-retry.md')),
+      true,
+      'the acknowledgement leaves the checkpoint for Save recovery'
+    );
   });
 
   test('session end retry on already-recorded session emits visible success and clears active marker', async () => {

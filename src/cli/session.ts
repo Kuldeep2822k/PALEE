@@ -1,8 +1,10 @@
 import readline from 'readline';
 import { loadConfig } from './config';
 import { isJsonOutput, emitError } from './onboarding';
+import { assertContainedInVault } from '../storage/containment';
 import { resolveVaultTarget, vaultTargetFields } from './vault-echo';
-import { sanitizeForDisplay, sanitizeMultilineForDisplay } from './display-safety';
+import type { VaultTarget } from './vault-echo';
+import {  sanitizeForDisplay, sanitizeMultilineForDisplay , stringifyMachineOutput } from './display-safety';
 import { ExitCode, exitCodeFor } from './exit-codes';
 /**
  * Session Command Handler
@@ -20,8 +22,10 @@ import {
   rebuildHotAndIndex,
   updateHotMemory,
   readHotMemory,
+  captureHotMemoryExpectation,
   deriveHotState,
   resolveActiveTopic,
+  computeFingerprint,
   writeSessionNote,
   writeDraftCheckpoint,
   generateSessionId,
@@ -31,11 +35,13 @@ import {
   writeActiveSession,
   clearActiveSession,
   getConsumedDraftPaths,
+  getRecordedDraftCheckpoints,
   hasCompletedSession,
   formatCheckpointMarker,
+  parseFrontmatter,
 } from '../storage';
 import type { DerivedHotState, LoadedTopic } from '../storage';
-import { resolveTopicQuery } from './topic-query';
+import { resolveTopicQuery, normalizeTopicPath } from './topic-query';
 import { DraftRecoveryAction, SessionOptions } from '../types';
 
 /**
@@ -47,7 +53,7 @@ import { DraftRecoveryAction, SessionOptions } from '../types';
  * topics share has to be narrowed to one of the listed candidates.
  */
 export type SessionTopicOutcome =
-  | { kind: 'topic'; topicId: string }
+  | { kind: 'topic'; topicId: string; recorded?: boolean }
   | { kind: 'none' }
   | { kind: 'not-found'; query: string }
   | { kind: 'ambiguous'; query: string; candidates: LoadedTopic[] };
@@ -80,11 +86,12 @@ function isSessionTopicFailure(outcome: SessionTopicOutcome): outcome is Session
  * A query matching one topic exactly also matches a title, so
  * `session start --topic "Recursion"` records whatever ID that title resolves to.
  *
- * When `--topic` is omitted, the fallback stays hot memory's `active_topic` and is
- * *not* re-resolved: `hot.md` is canonical, and refusing to end a session because
- * the note was deleted or renamed since the session started would destroy real
- * work. That fallback is only reachable through a value the learner was allowed to
- * store, which is exactly what the explicit path above now guarantees.
+ * When `--topic` is omitted, the canonical `active-session.md` marker decides and
+ * `hot.md` is the fallback for vaults that predate it. The marker's topic is *not*
+ * re-resolved: `active-session.md` is canonical, and refusing to end a session
+ * because the note was deleted or renamed since the session started would destroy
+ * real work. That value is only reachable through a value the learner was allowed
+ * to store, which is exactly what the explicit path above now guarantees.
  * @example
  * ```typescript
  * const outcome = resolveSessionTopicResolution('/vault', 'topic-linear-algebra');
@@ -94,12 +101,38 @@ function isSessionTopicFailure(outcome: SessionTopicOutcome): outcome is Session
 function resolveSessionTopicResolution(
   vaultPath: string,
   explicitTopic?: string,
-  options: { tolerateActiveTopic?: boolean } = {}
+  options: { tolerateActiveTopic?: boolean; allowRecordedSessionRetry?: boolean } = {}
 ): SessionTopicOutcome {
   const trimmed = typeof explicitTopic === 'string' ? explicitTopic.trim() : '';
   if (trimmed.length > 0) {
     if (trimmed.toLowerCase() === '(none)') return { kind: 'none' };
     const resolution = resolveTopicQuery(loadTopics(vaultPath), trimmed);
+    // A recorded completion outranks a *fuzzy* live match. A deleted topic's ID
+    // can be the unique substring of a live successor, and binding the retry to
+    // that successor would end it and delete its draft instead of acknowledging
+    // the old note. Exact live identity — an ID, or a title — still wins: that
+    // topic exists, and an ambiguous exact title stays ambiguous rather than
+    // being resolved through history.
+    const titleMatches = (candidate: LoadedTopic): boolean =>
+      typeof candidate.title === 'string' && candidate.title.trim().toLowerCase() === trimmed.toLowerCase();
+    const exactLiveId = resolution.kind === 'single' && resolution.topic.palee_id === trimmed;
+    const exactLiveTitle =
+      resolution.kind === 'single' ? titleMatches(resolution.topic) : false;
+    const ambiguousExactTitle =
+      resolution.kind === 'ambiguous' ? resolution.candidates.some(titleMatches) : false;
+    // An exact live path is identity too: the identifier `next`/`plan` print must
+    // not be shadowed by a historical note whose stored ID happens to look like
+    // that path.
+    const exactLivePath = resolution.kind === 'single'
+      && typeof resolution.topic.path === 'string'
+      && normalizeTopicPath(resolution.topic.path) === normalizeTopicPath(trimmed);
+    if (
+      options.allowRecordedSessionRetry &&
+      !exactLiveId && !exactLiveTitle && !ambiguousExactTitle && !exactLivePath
+    ) {
+      const recorded = recordedRetryTopic(vaultPath, trimmed);
+      if (recorded) return { kind: 'topic', topicId: recorded, recorded: true };
+    }
     if (resolution.kind === 'none') {
       // #313: an explicit `--topic` that names the in-flight session's stored
       // `active_topic` is tolerated for end/draft even when the note was
@@ -108,6 +141,15 @@ function resolveSessionTopicResolution(
       // verbatim — and the match is only against a value the learner was
       // already allowed to store, so it cannot resurrect a phantom `start`.
       if (options.tolerateActiveTopic) {
+        try {
+          // The marker is the canonical in-progress state; hot.md is its derived
+          // view and can already name a topic a partial `start` only began to
+          // publish. A renamed/deleted note therefore still matches the marker.
+          const markerTopic = readActiveSession(vaultPath)?.topic_id.trim();
+          if (markerTopic && markerTopic === trimmed) return { kind: 'topic', topicId: markerTopic };
+        } catch {
+          // fall through to hot.md
+        }
         try {
           const active = resolveActiveTopic(readHotMemory(vaultPath));
           if (active && active === trimmed) return { kind: 'topic', topicId: active };
@@ -123,7 +165,18 @@ function resolveSessionTopicResolution(
     return { kind: 'topic', topicId: resolution.topic.palee_id };
   }
 
-  // Check .palee/hot.md for active_topic; read/parse failures mean no active topic
+  // No flag: the active-session marker is the canonical in-progress state, so it
+  // decides before the derived hot.md view. A start interrupted between its two
+  // writes leaves hot.md naming the new topic while the marker still names the
+  // session that is actually in progress; binding an unqualified draft/end to
+  // hot.md there would attach a checkpoint to the wrong topic or end the wrong
+  // session. hot.md remains the fallback for vaults that predate the marker.
+  try {
+    const markerTopic = readActiveSession(vaultPath)?.topic_id.trim();
+    if (markerTopic) return { kind: 'topic', topicId: markerTopic };
+  } catch {
+    // fall through to hot.md
+  }
   try {
     const active = resolveActiveTopic(readHotMemory(vaultPath));
     return active ? { kind: 'topic', topicId: active } : { kind: 'none' };
@@ -176,7 +229,7 @@ function reportUnresolvedSessionTopic(outcome: SessionTopicFailure, jsonMode: bo
   if (outcome.kind === 'ambiguous') {
     const matches = outcome.candidates.map((c) => c.palee_id);
     if (jsonMode) {
-      console.error(JSON.stringify({
+      console.error(stringifyMachineOutput({
         error: `Multiple topics match: ${outcome.query}`,
         matches,
       }));
@@ -192,7 +245,7 @@ function reportUnresolvedSessionTopic(outcome: SessionTopicFailure, jsonMode: bo
   }
 
   if (jsonMode) {
-    console.error(JSON.stringify({ error: `No topic found matching "${outcome.query}"` }));
+    console.error(stringifyMachineOutput({ error: `No topic found matching "${outcome.query}"` }));
   } else {
     console.error(`Error: No topic found matching "${outcome.query}"`);
   }
@@ -213,7 +266,7 @@ function reportUnresolvedSessionTopic(outcome: SessionTopicFailure, jsonMode: bo
  */
 function reportNoActiveSession(jsonMode: boolean): void {
   if (jsonMode) {
-    console.error(JSON.stringify({ error: 'no active session' }));
+    console.error(stringifyMachineOutput({ error: 'no active session' }));
   } else {
     console.error('Error: no active session. Run "palee session start" before "palee session end".');
   }
@@ -221,11 +274,12 @@ function reportNoActiveSession(jsonMode: boolean): void {
 }
 
 /**
- * Whether a start may reuse the active marker's session ID.
+ * Classifies the session note behind the active marker's ID.
  *
  * @param vaultPath - Absolute path to Obsidian vault root
  * @param sessionId - Session ID carried by the active-session marker
- * @returns `true` only when the ID's session note proves it is not completed
+ * @returns `in-progress` when the ID's note proves it is not completed,
+ *   `completed` when it does, `unreadable` when the note cannot be read
  * @remarks
  * {@link hasCompletedSession} rethrows every read failure except ENOENT so `session end`
  * never mistakes an unreadable note for an unrecorded one. A start has nothing to protect,
@@ -233,13 +287,373 @@ function reportNoActiveSession(jsonMode: boolean): void {
  * session whose reuse would revive the silent-loss collision #565 fixed, so an unreadable
  * ID is treated as spent and the start mints a fresh one instead of failing.
  */
-function markerIdReusable(vaultPath: string, sessionId: string): boolean {
+function markerSessionState(
+  vaultPath: string,
+  sessionId: string
+): 'in-progress' | 'completed' | 'unreadable' {
   try {
-    return !hasCompletedSession(vaultPath, sessionId);
+    return hasCompletedSession(vaultPath, sessionId) ? 'completed' : 'in-progress';
   } catch {
     // The marker's note cannot be read, so reuse is unprovable.
-    return false;
+    return 'unreadable';
   }
+}
+
+/**
+ * Reports draft cleanup failures and retained checkpoints in the current mode.
+ *
+ * @param errors - Unlink/read/parse failures from `deleteTopicDrafts`
+ * @param retained - Checkpoints deliberately kept on disk, with the reason
+ * @param warn - Collects or prints a warning for the current output mode
+ * @remarks
+ * One line per draft, naming the real cause: a learner told "locked" must not go
+ * hunting for a process that does not exist, and a summary count alone never
+ * says which checkpoint is still there. Both the filename and the diagnostic can
+ * come from the vault, so both are sanitised before they reach a terminal.
+ */
+function reportDraftCleanup(
+  errors: ReadonlyArray<{ path: string; error: Error }>,
+  retained: ReadonlyArray<{ path: string; reason: 'locked' | 'fingerprint_mismatch' | 'not_a_draft' | 'unverified' }>,
+  warn: (text: string) => void
+): void {
+  if (errors.length > 0) {
+    warn(`⚠ Warning: Failed to clean up ${errors.length} draft(s) — manual cleanup may be needed.`);
+    for (const entry of errors) {
+      const failedName = sanitizeForDisplay(path.basename(entry.path));
+      const diagnostic = sanitizeMultilineForDisplay(entry.error.message);
+      warn(`⚠ Draft ${failedName} could not be cleaned up: ${diagnostic}`);
+    }
+  }
+  for (const entry of retained) {
+    const name = sanitizeForDisplay(path.basename(entry.path));
+    if (entry.reason === 'locked') {
+      warn(`⚠ Draft ${name} is locked by another process and was left in place. Run "palee session start -i" to Save or Discard it.`);
+    } else if (entry.reason === 'fingerprint_mismatch') {
+      warn(`⚠ Draft ${name} changed after this session recorded it and was left in place.`);
+    } else if (entry.reason === 'unverified') {
+      warn(`⚠ Draft ${name} could not be verified against this session's scan and was left in place.`);
+    } else {
+      warn(`⚠ Draft ${name} is no longer a checkpoint of this topic and was left in place.`);
+    }
+  }
+}
+
+/**
+ * Acknowledges a session whose completion note is already on disk.
+ *
+ * @param vaultPath - Absolute path to the Obsidian vault root
+ * @param topicId - Topic the completed note belongs to
+ * @param sessionId - The completed session's canonical ID
+ * @param jsonMode - Whether to emit the machine-readable document
+ * @param warn - Collects or prints a warning for the current output mode
+ * @param warnings - The run's warning list, surfaced in the JSON document
+ * @param target - Resolved vault target, for the JSON payload's vault fields
+ * @remarks
+ * This is the one path a retried `session end` takes once its note exists: the
+ * working memory is rebuilt with the ended topic cleared, and the marker is
+ * removed only if it still names this session. The checkpoints the note names
+ * are reported but never unlinked — the note records their markers, not their
+ * notes, so they stay for `session start --interactive` to Save or Discard.
+ */
+async function acknowledgeRecordedSession(
+  vaultPath: string,
+  topicId: string,
+  sessionId: string,
+  jsonMode: boolean,
+  warn: (text: string) => void,
+  warnings: string[],
+  target: VaultTarget
+): Promise<void> {
+  // A markerless vault keeps its active topic only in hot.md. Acknowledging an
+  // unrelated completed topic must not erase it: the rebuild derives
+  // active_topic from the absent marker, so capture the legacy state first and
+  // restore it once the acknowledgement is done.
+  let legacyActive: { topic: string; startedAt: string | null } | null = null;
+  try {
+    if (readActiveSession(vaultPath) === null) {
+      const before = readHotMemory(vaultPath);
+      const active = before.frontmatter && typeof before.frontmatter.active_topic === 'string'
+        ? before.frontmatter.active_topic.trim()
+        : '';
+      if (active.length > 0 && active !== topicId) {
+        legacyActive = {
+          topic: active,
+          startedAt: before.frontmatter && typeof before.frontmatter.started_at === 'string'
+            ? before.frontmatter.started_at
+            : null,
+        };
+      }
+    }
+  } catch {
+    // Nothing provable to preserve.
+  }
+
+  // One rebuild writes the post-end state, bound to this session instance: a
+  // newer same-topic start may already own the marker, and its projection must
+  // survive an older end that lost that race. `last_session` is re-derived from
+  // the scan (the completed note is the newest session).
+  await rebuildHotAndIndex(vaultPath, {
+    endingTopicId: topicId,
+    endingSessionId: sessionId,
+    ...(legacyActive
+      ? { preserveActiveTopicId: legacyActive.topic, preserveStartedAt: legacyActive.startedAt }
+      : {}),
+  });
+
+  // Acknowledging a recorded end must not retire the checkpoints its note
+  // names. The note records each checkpoint's marker, not its notes, so an
+  // unchanged checkpoint may be the only copy of the learner's text; the old
+  // acknowledgment left it in place for Save recovery. Report them and clear
+  // only the marker; a read failure is the same partial-import signal the
+  // normal end raises.
+  const consumedDraftNames: string[] = [];
+  try {
+    const recorded = getRecordedDraftCheckpoints(vaultPath, sessionId);
+    for (const entry of recorded) {
+      // The note can name a checkpoint that was already removed (a completed
+      // Save); only still-existing checkpoints are reported.
+      if (!fs.existsSync(entry.path)) continue;
+      const name = sanitizeForDisplay(path.basename(entry.path));
+      warn(
+        `⚠ Draft ${name} was left in place: the completion note records only its checkpoint marker, not its notes.`
+      );
+    }
+  } catch (err: unknown) {
+    process.exitCode = ExitCode.PartialImport;
+    warn(
+      `⚠ Warning: the completed session's note could not be read to list its checkpoints ` +
+        `(${sanitizeMultilineForDisplay((err as Error).message)}).`
+    );
+  }
+
+  {
+    const clearResult = await clearActiveSession(vaultPath, sessionId);
+    if (clearResult === 'locked') {
+      warn(
+        '⚠ Warning: the active-session marker is locked by another process and was left in place; a later "session end" will clear it.'
+      );
+    }
+  }
+
+  const sessionPath = path.join(vaultPath, '.palee', 'sessions', `${sessionId}.md`);
+  if (jsonMode) {
+    console.log(stringifyMachineOutput({
+      status: 'already_recorded',
+      session_id: sessionId,
+      topic_id: topicId,
+      session_path: path.relative(vaultPath, sessionPath),
+      consumed_drafts: consumedDraftNames,
+      warnings,
+      ...vaultTargetFields(target),
+      message: `Session already recorded: ${sessionId}`,
+    }));
+    return;
+  }
+
+  console.log(`✓ Session already recorded: ${sessionId}`);
+  console.log(`  Path: ${path.relative(vaultPath, sessionPath)}`);
+  for (const name of consumedDraftNames) {
+    console.log(`✓ Consumed draft ${sanitizeForDisplay(name)}`);
+  }
+  console.log('✓ Working memory (hot.md) and index (index.md) updated.');
+}
+
+/**
+ * Finds the completed note behind a hot.md's `last_session` when that view no
+ * longer describes a live session for `topicId`.
+ *
+ * @param vaultPath - Absolute path to the Obsidian vault root
+ * @param topicId - Topic the caller is trying to end
+ * @returns The completed session ID, or `null` when hot.md does not link one
+ * @remarks
+ * After an interrupted `session end` retired its marker, or after a later
+ * `session start` replaced it, `hot.md` can still name the completed session as
+ * `last_session` while `active_topic` names something else. That is a durable
+ * note whose end was never acknowledged, not a live session, so the caller can
+ * report it instead of minting a second note. A hot.md whose `active_topic` is
+ * null is not evidence of anything: that is the state a finished end leaves, and
+ * a repeated end there must still refuse.
+ */
+function findRecordedSessionBehindHot(vaultPath: string, topicId: string): string | null {
+  try {
+    const hot = readHotMemory(vaultPath);
+    const fm = hot.frontmatter;
+    if (!fm) return null;
+    const activeTopic = typeof fm.active_topic === 'string' ? fm.active_topic.trim() : '';
+    // The link only means "displaced" while hot.md points at another topic; a
+    // cleared active_topic is the normal post-end state and must not turn every
+    // repeated end into a success.
+    if (activeTopic.length === 0 || activeTopic === topicId) return null;
+    const lastSessionId = typeof fm.last_session === 'string' ? fm.last_session.trim() : '';
+    if (!lastSessionId || !hasCompletedSession(vaultPath, lastSessionId)) return null;
+    const notePath = path.join(vaultPath, '.palee', 'sessions', `${lastSessionId}.md`);
+    assertContainedInVault(vaultPath, notePath);
+    const { frontmatter } = parseFrontmatter(fs.readFileSync(notePath, 'utf8'));
+    return frontmatter?.topic_id === topicId ? lastSessionId : null;
+  } catch {
+    // An unreadable hot.md or note is not proof of a completed session.
+    return null;
+  }
+}
+
+/** Returns `.palee/sessions`, refusing a linked directory before enumeration. */
+function containedSessionsDir(vaultPath: string): string {
+  const sessionsDir = path.join(vaultPath, '.palee', 'sessions');
+  assertContainedInVault(vaultPath, sessionsDir);
+  return sessionsDir;
+}
+
+/** Returns hot.md's active topic, trimmed, or `''` when it names none. */
+function hotActiveTopic(vaultPath: string): string {
+  try {
+    const frontmatter = readHotMemory(vaultPath).frontmatter;
+    return frontmatter && typeof frontmatter.active_topic === 'string'
+      ? frontmatter.active_topic.trim()
+      : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Returns true when a completed note recorded a checkpoint revision that is
+ * still the file on disk, for the named topic.
+ *
+ * @remarks
+ * The revision is the identity: a checkpoint refreshed since the note names a
+ * newer session's work, and a same-path rewrite must not resurrect the old link.
+ * A checkpoint left in place because a live writer held its lock is unchanged,
+ * so it still matches.
+ */
+function hasRetainedCheckpointRevision(vaultPath: string, sessionId: string, topicId: string): boolean {
+  const recorded = getRecordedDraftCheckpoints(vaultPath, sessionId);
+  return recorded.some((entry) => {
+    try {
+      const name = path.basename(entry.path);
+      if (!name.startsWith('DRAFT-S-') || !name.endsWith('.md')) return false;
+      assertContainedInVault(vaultPath, entry.path);
+      const content = fs.readFileSync(entry.path, 'utf8');
+      const { frontmatter } = parseFrontmatter(content);
+      // A completed note is not a checkpoint, whatever its filename says.
+      if (frontmatter?.status === 'completed') return false;
+      return frontmatter?.topic_id === topicId && computeFingerprint(content) === entry.fingerprint;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * Returns the topic of a completed session note, or `null` when the ID is not one.
+ *
+ * @param vaultPath - Absolute path to the Obsidian vault root
+ * @param sessionId - Canonical session ID to read
+ * @returns The note's `topic_id` when it is a completed session
+ */
+function completedSessionTopic(vaultPath: string, sessionId: string): string | null {
+  if (!/^S-[\w-]+$/.test(sessionId)) return null;
+  try {
+    const notePath = path.join(vaultPath, '.palee', 'sessions', `${sessionId}.md`);
+    assertContainedInVault(vaultPath, notePath);
+    const { frontmatter } = parseFrontmatter(fs.readFileSync(notePath, 'utf8'));
+    return frontmatter?.status === 'completed' && typeof frontmatter.topic_id === 'string'
+      ? frontmatter.topic_id
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves an `end` retry against the recorded completion its query names.
+ *
+ * @param vaultPath - Absolute path to the Obsidian vault root
+ * @param query - The explicit `--topic` argument, trimmed
+ * @returns The topic ID when hot.md's `last_session` is a completed note for it
+ * @remarks
+ * The recorded identity is an exact topic-ID match, not a fuzzy live lookup: a
+ * deleted topic's ID can otherwise be a unique substring of a live successor and
+ * bind the retry to the wrong session.
+ */
+function recordedRetryTopic(vaultPath: string, query: string): string | null {
+  try {
+    // An unreadable hot.md must not skip the retained-checkpoint evidence: that
+    // history is what keeps a fuzzy live match from taking the retry.
+    let lastSessionId = '';
+    try {
+      const hot = readHotMemory(vaultPath);
+      lastSessionId = hot.frontmatter && typeof hot.frontmatter.last_session === 'string'
+        ? hot.frontmatter.last_session.trim()
+        : '';
+      if (completedSessionTopic(vaultPath, lastSessionId) === query) return query;
+    } catch {
+      // Fall through to the retained-checkpoint scan.
+    }
+    // A newer save can move last_session off the pending note. The old note is
+    // still identifiable by an exact completed topic-ID match plus a checkpoint
+    // revision it recorded that remains on disk — the same fallback the retry
+    // itself uses, consulted here so a fuzzy live successor cannot take the
+    // query first.
+    const sessionsDir = containedSessionsDir(vaultPath);
+    for (const file of fs.readdirSync(sessionsDir)) {
+      if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
+      const sessionId = file.slice(0, -3);
+      let frontmatter: Record<string, unknown> | null = null;
+      try {
+        const notePath = path.join(sessionsDir, file);
+        assertContainedInVault(vaultPath, notePath);
+        frontmatter = parseFrontmatter(fs.readFileSync(notePath, 'utf8')).frontmatter;
+      } catch {
+        continue;
+      }
+      if (
+        frontmatter?.status === 'completed' &&
+        frontmatter.topic_id === query &&
+        hasRetainedCheckpointRevision(vaultPath, sessionId, query)
+      ) {
+        return query;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Finds a completed note for `topicId` whose recorded checkpoints are still on disk.
+ *
+ * @param vaultPath - Absolute path to the Obsidian vault root
+ * @param topicId - Topic whose pending completion should be found
+ * @returns The newest such session ID, or `null`
+ * @remarks
+ * This is the retry link that survives `last_session` moving on: saving a newer
+ * draft note re-derives `hot.md` and points `last_session` at the newer session,
+ * so an older completion whose checkpoints were retained can only be recognized
+ * by the files its own note records.
+ */
+function findPendingCompletion(vaultPath: string, topicId: string): string | null {
+  const sessionsDir = containedSessionsDir(vaultPath);
+  if (!fs.existsSync(sessionsDir)) return null;
+  let best: { id: string; started: number } | null = null;
+  for (const file of fs.readdirSync(sessionsDir)) {
+    if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
+    const sessionId = file.slice(0, -'.md'.length);
+    try {
+      const notePath = path.join(sessionsDir, file);
+      assertContainedInVault(vaultPath, notePath);
+      const { frontmatter } = parseFrontmatter(fs.readFileSync(notePath, 'utf8'));
+      if (frontmatter?.status !== 'completed' || frontmatter.topic_id !== topicId) continue;
+      const pending = hasRetainedCheckpointRevision(vaultPath, sessionId, topicId);
+      if (!pending) continue;
+      const startedMs = Date.parse(typeof frontmatter.started_at === 'string' ? frontmatter.started_at : '');
+      const rank = Number.isNaN(startedMs) ? 0 : startedMs;
+      if (best === null || rank > best.started) best = { id: sessionId, started: rank };
+    } catch {
+      // An unreadable note cannot prove a pending completion.
+    }
+  }
+  return best === null ? null : best.id;
 }
 
 /**
@@ -284,7 +698,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
 
       if (drafts.length > 0) {
         if (jsonMode && !options.interactive) {
-          console.log(JSON.stringify({
+          console.log(stringifyMachineOutput({
             status: 'drafts_pending',
             draft_count: drafts.length,
             drafts: drafts.map((d) => path.basename(d)),
@@ -413,7 +827,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           if (stdinInterrupted) reasons.push('stdin closed');
           const why = `Draft recovery was not completed${reasons.length > 0 ? ` (${reasons.join('; ')})` : ''}.`;
           if (jsonMode) {
-            console.error(JSON.stringify({
+            console.error(stringifyMachineOutput({
               error: why,
               unresolved_drafts: unresolvedDrafts,
               remedy: 'Run "palee session start --interactive" at a terminal to resolve them.',
@@ -476,8 +890,12 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         derived = deriveHotState(vaultPath);
       }
 
+      // The snapshot that supplies `last_session` also owns the first write.
+      let initialHotExpectation = hotRead.expectation ?? captureHotMemoryExpectation(vaultPath);
       let { frontmatter, body } = hotRead;
       if (derived) {
+        // The rebuild/reset replaced the file; bind the write to that state.
+        initialHotExpectation = captureHotMemoryExpectation(vaultPath);
         // The file on disk is being replaced by the single write below; these are
         // exactly the fields the rebuild would have derived into it, so the
         // resolution, the already-active warning and the started_at preservation
@@ -503,7 +921,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // rebuilt hot.md would have resolved (#302 fallback).
       const derivedTopic = derived === null
         ? null
-        : resolveActiveTopic({ state: 'ok', frontmatter: { palee_schema: 1, active_topic: derived.activeTopicId }, body: '' });
+        : resolveActiveTopic({ state: 'ok', frontmatter: { palee_schema: 1, active_topic: derived.activeTopicId }, body: '', expectation: initialHotExpectation });
 
       const resolvedTopic = explicitOutcome
         ? explicitOutcome.kind === 'topic'
@@ -542,12 +960,27 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // session was easy to clobber. Warn, and name which: the same topic is continued,
       // a different one replaces the active topic. The start still proceeds and the exit
       // code is unchanged — this is a heads-up, not a refusal.
+      //
+      // The canonical marker decides what is actually active. hot.md may already name
+      // the topic of a start that was interrupted after its write but before the
+      // marker's, so reading the warning off hot.md there would announce "continues
+      // it" for a retry that is about to replace a different, still-active session.
+      const activeSession = readActiveSession(vaultPath);
+      const canonicalActive = activeSession && typeof activeSession.topic_id === 'string'
+        ? activeSession.topic_id.trim()
+        : '';
+      const canonicalStarted = activeSession && typeof activeSession.started_at === 'string'
+        ? activeSession.started_at.trim()
+        : '';
+      const replaceTopic = canonicalActive.length > 0 ? canonicalActive : existingActive;
+      const replaceStarted = canonicalActive.length > 0 ? canonicalStarted : existingStarted;
       if (
-        existingActive.length > 0 && existingActive.toLowerCase() !== '(none)' && existingStarted.length > 0
+        replaceTopic.length > 0 && replaceTopic.toLowerCase() !== '(none)' && replaceStarted.length > 0
       ) {
-        const sameTopic = resolvedTopic === existingActive;
+        const sameTopic = resolvedTopic === replaceTopic;
         warn(
-          `⚠ Warning: a session is already active for ${sanitizeForDisplay(existingActive)} (started ${existingStarted}). ` +
+          `⚠ Warning: a session is already active for ${sanitizeForDisplay(replaceTopic)} ` +
+            `(started ${sanitizeForDisplay(replaceStarted)}). ` +
             (sameTopic
               ? 'Starting again continues it.'
               : `Starting "${sanitizeForDisplay(resolvedTopic)}" will replace that active topic; run "palee session end" first to keep the two separate.`)
@@ -562,33 +995,224 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         const rawStarted = frontmatter && typeof frontmatter.started_at === 'string' ? frontmatter.started_at.trim() : '';
         const parsedStart = rawStarted && !Number.isNaN(new Date(rawStarted).getTime()) ? new Date(rawStarted).getTime() : 0;
 
-        // If already active on the same topic and not in future (with 60s skew tolerance), preserve started_at
-        if (activeTopic === resolvedTopic && parsedStart > 0 && parsedStart <= nowTime + 60000) {
+        // Reuse is decided once, from the canonical marker: an unreadable note at
+        // the marker's ID proves nothing and is treated as spent, exactly as the
+        // write below must treat it.
+        const markerState = activeSession
+          ? markerSessionState(vaultPath, activeSession.session_id)
+          : 'in-progress';
+        const markerContinuation = Boolean(
+          activeSession && activeSession.topic_id === resolvedTopic && markerState === 'in-progress'
+        );
+
+        // The start instant belongs to the session being continued. When the
+        // marker owns the continued ID, its own `started_at` is the only valid
+        // source — hot.md may still name the topic of a switch that was
+        // interrupted before the marker was replaced (or vice versa), so reading
+        // the time from hot.md there would shorten the session's duration.
+        if (markerContinuation && activeSession) {
+          const markerStartMs = Date.parse(activeSession.started_at.trim());
+          if (!Number.isNaN(markerStartMs) && markerStartMs <= nowTime + 60000) {
+            startedAtToPersist = new Date(Math.min(markerStartMs, nowTime)).toISOString();
+          }
+        } else if (activeTopic === resolvedTopic && parsedStart > 0 && parsedStart <= nowTime + 60000) {
           startedAtToPersist = new Date(Math.min(parsedStart, nowTime)).toISOString();
         }
 
-        const activeSession = readActiveSession(vaultPath);
+        // A marker whose session note is completed but was never acknowledged is
+        // the only link a retried `session end` has to that note. Replacing the
+        // marker must not break the link, so its session ID is carried into
+        // hot.md's `last_session` — the field the retry reads to find the durable
+        // completion. A marker that is still in progress keeps the scan's value.
+        let lastSessionToPersist = (frontmatter?.last_session as string) || null;
+        if (activeSession && markerState === 'completed') {
+          lastSessionToPersist = activeSession.session_id;
+        }
+
+        let publishedHotExpectation: ReturnType<typeof captureHotMemoryExpectation> | undefined;
         await updateHotMemory(
           vaultPath,
-          (frontmatter?.last_session as string) || null,
+          lastSessionToPersist,
           resolvedTopic,
           body || '',
-          startedAtToPersist
+          startedAtToPersist,
+          initialHotExpectation,
+          (committed) => { publishedHotExpectation = committed; }
         );
-        const refreshed = readHotMemory(vaultPath);
+        let refreshed = readHotMemory(vaultPath);
         if (refreshed.state === 'missing') {
           // hot.md existed for the write above; missing immediately after means an
           // external removal in that window. The pre-refactor code hit this via an
           // unguarded readFileSync (exit 5) — preserve that outcome.
           throw new Error('.palee/hot.md disappeared after session start write');
         }
-        await writeActiveSession(vaultPath, {
-          session_id: (activeSession?.topic_id === resolvedTopic && markerIdReusable(vaultPath, activeSession.session_id))
-            ? activeSession.session_id
-            : generateSessionId(),
+        // `publishedHotExpectation` is the exact projection this start's write
+        // committed; repair writes are bound to it, never to a later re-read.
+        // Re-check reuse after publishing hot.md: an overlapping end can commit
+        // the marker's note while this start waits on the hot.md lock. Reuse was
+        // decided before that write, so publishing a now-completed ID would make
+        // the next end acknowledge the old note instead of recording the session
+        // this start just announced.
+        let sessionIdToPersist = generateSessionId();
+        let lateCompleted = false;
+        if (activeSession) {
+          try {
+            const markerNow = readActiveSession(vaultPath);
+            if (markerNow?.session_id === activeSession.session_id) {
+              const stateNow = markerSessionState(vaultPath, activeSession.session_id);
+              if (markerContinuation && stateNow === 'in-progress') sessionIdToPersist = activeSession.session_id;
+              else if (stateNow === 'completed') lateCompleted = true;
+            }
+          } catch {
+            // Unreadable marker/note at the final check: mint a fresh ID rather
+            // than publish one this start cannot prove is unspent.
+            if (markerContinuation) sessionIdToPersist = generateSessionId();
+          }
+        }
+        if (lateCompleted && activeSession) {
+          // The end committed while this start waited on the hot.md lock. Even a
+          // displaced marker (hot.md was already on another topic) must hand its
+          // completed note over as last_session: the old end's retry has no other
+          // link when it retained no checkpoints. The continuation ID is fresh,
+          // so it starts now rather than inheriting the spent session's clock.
+          startedAtToPersist = new Date().toISOString();
+          // Bound to this start's own write: a concurrent start's projection
+          // must conflict rather than be overwritten by the late repair.
+          await updateHotMemory(
+            vaultPath,
+            activeSession.session_id,
+            resolvedTopic,
+            refreshed.body || '',
+            startedAtToPersist,
+            publishedHotExpectation
+          );
+          refreshed = readHotMemory(vaultPath);
+        }
+        const markerPayload = () => ({
           topic_id: resolvedTopic,
           started_at: startedAtToPersist,
         });
+        const assertUnspent = (id: string): (() => void) => () => {
+          let completed = true;
+          try {
+            completed = hasCompletedSession(vaultPath, id);
+          } catch {
+            // Unreadable proves nothing: keep the spent default.
+          }
+          if (completed) {
+            const err = new Error(
+              'OCC conflict: session completed while its marker was being published'
+            ) as NodeJS.ErrnoException & { code: string };
+            err.code = 'ECONFLICT';
+            throw err;
+          }
+        };
+        const assertMarkerStill = (expected: string): (() => void) => () => {
+          const markerNow = readActiveSession(vaultPath);
+          if (markerNow?.session_id !== expected) {
+            const err = new Error(
+              'OCC conflict: marker replaced by another start'
+            ) as NodeJS.ErrnoException & { code: string };
+            err.code = 'ECONFLICT';
+            throw err;
+          }
+        };
+        try {
+          await writeActiveSession(
+            vaultPath,
+            { session_id: sessionIdToPersist, ...markerPayload() },
+            { beforeCommit: assertUnspent(sessionIdToPersist) }
+          );
+        } catch (err: unknown) {
+          let completed = false;
+          if ((err as { code?: string }).code === 'ECONFLICT') {
+            try {
+              completed = hasCompletedSession(vaultPath, sessionIdToPersist);
+            } catch {
+              completed = true;
+            }
+          }
+          if (!completed) throw err;
+          // A marker conflict can also mean another start replaced the marker;
+          // only a marker that still names this attempt's ID is a spent-ID
+          // retry. A lost marker fails the start instead of overwriting it.
+          const markerNow = readActiveSession(vaultPath);
+          if (markerNow?.session_id !== sessionIdToPersist) {
+            const conflict = new Error(
+              'OCC conflict: marker replaced by another start'
+            ) as NodeJS.ErrnoException & { code: string };
+            conflict.code = 'ECONFLICT';
+            throw conflict;
+          }
+          // The ID completed between the final note check and the marker lock:
+          // publishing it would recreate a completed session's marker, so mint a
+          // fresh one and publish that instead. Re-point last_session at the note
+          // first: this path bypassed the lateCompleted repair, and a retry with
+          // no retained checkpoints needs the link. The fresh ID starts now.
+          startedAtToPersist = new Date().toISOString();
+          await updateHotMemory(
+            vaultPath,
+            sessionIdToPersist,
+            resolvedTopic,
+            refreshed.body || '',
+            startedAtToPersist,
+            publishedHotExpectation
+          );
+          refreshed = readHotMemory(vaultPath);
+          const spentAttemptId = sessionIdToPersist;
+          sessionIdToPersist = generateSessionId();
+          await writeActiveSession(
+            vaultPath,
+            { session_id: sessionIdToPersist, ...markerPayload() },
+            { beforeCommit: assertMarkerStill(spentAttemptId) }
+          );
+        }
+        // The in-lock guard and this rename are not atomic with `end`'s note
+        // write (a separate lock): the note can commit in between. Publishing a
+        // freshness check after the rename gives the continuation its own ID
+        // instead of leaving the marker on a spent session.
+        if (sessionIdToPersist === activeSession?.session_id) {
+          let spentAfterPublish = false;
+          try {
+            spentAfterPublish = hasCompletedSession(vaultPath, sessionIdToPersist);
+          } catch {
+            spentAfterPublish = true;
+          }
+          if (spentAfterPublish) {
+            const spentId = sessionIdToPersist;
+            const markerNow = readActiveSession(vaultPath);
+            if (markerNow?.session_id !== spentId) {
+              // A concurrent start already owns the marker; this start did not
+              // take effect. Fail instead of reporting a live continuation.
+              const conflict = new Error(
+                'OCC conflict: session start marker was replaced'
+              ) as NodeJS.ErrnoException & { code: string };
+              conflict.code = 'ECONFLICT';
+              throw conflict;
+            }
+            startedAtToPersist = new Date().toISOString();
+            // Bound to the projection this start wrote before the end could
+            // clear it. A conflict means the session is over: do not repair.
+            await updateHotMemory(
+              vaultPath,
+              spentId,
+              resolvedTopic,
+              refreshed.body || '',
+              startedAtToPersist,
+              publishedHotExpectation
+            );
+            refreshed = readHotMemory(vaultPath);
+            const freshId = generateSessionId();
+            // Fails (rather than overwriting) if another start took the marker
+            // after this write; the start must not claim success then.
+            await writeActiveSession(
+              vaultPath,
+              { session_id: freshId, ...markerPayload() },
+              { beforeCommit: assertMarkerStill(spentId) }
+            );
+            sessionIdToPersist = freshId;
+          }
+        }
         frontmatter = refreshed.frontmatter;
         body = refreshed.body;
       }
@@ -596,7 +1220,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       if (jsonMode) {
         // The same facts the banner prints, as one document: a caller that asked
         // for JSON gets the started state, not a paragraph.
-        console.log(JSON.stringify({
+        console.log(stringifyMachineOutput({
           status: 'started',
           active_topic: frontmatter?.active_topic ?? null,
           last_session: frontmatter?.last_session ?? null,
@@ -642,19 +1266,25 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
 
       let draftStart = new Date().toISOString();
       try {
+        // The start instant comes from the state that owns the topic. The
+        // canonical marker wins when it names this session; hot.md is the
+        // fallback for a vault with no marker, and is ignored when it names a
+        // different topic (a start that only published its hot.md write).
         const hot = readHotMemory(vaultPath);
         const fm = hot.frontmatter;
-        if (
-          fm &&
-          fm.active_topic === topicId &&
-          typeof fm.started_at === 'string' &&
-          fm.started_at.trim().length > 0 &&
-          !Number.isNaN(new Date(fm.started_at).getTime())
-        ) {
-          const parsedCandidate = new Date(fm.started_at.trim()).getTime();
+        const marker = readActiveSession(vaultPath);
+        const markerStart = marker?.topic_id === topicId ? marker.started_at : undefined;
+        const hotStart = fm && fm.active_topic === topicId && typeof fm.started_at === 'string'
+          ? fm.started_at.trim()
+          : '';
+        const candidate = typeof markerStart === 'string' && markerStart.trim().length > 0
+          ? markerStart.trim()
+          : hotStart;
+        if (candidate.length > 0 && !Number.isNaN(new Date(candidate).getTime())) {
+          const parsedCandidate = new Date(candidate).getTime();
           const nowMs = Date.now();
           if ((nowMs - parsedCandidate) <= 24 * 60 * 60 * 1000 && parsedCandidate <= nowMs) {
-            draftStart = fm.started_at.trim();
+            draftStart = candidate;
           }
         }
       } catch {
@@ -674,7 +1304,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
 
       const draftRelPath = path.relative(vaultPath, draftPath);
       if (jsonMode) {
-        console.log(JSON.stringify({
+        console.log(stringifyMachineOutput({
           status: 'drafted',
           draft_id: draftId,
           topic_id: topicId,
@@ -704,10 +1334,10 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       const topicOutcome: SessionTopicOutcome = explicitTopic
         ? explicitTopic === activeSession?.topic_id
           ? { kind: 'topic', topicId: activeSession.topic_id }
-          : resolveSessionTopicResolution(vaultPath, explicitTopic, { tolerateActiveTopic: true })
+          : resolveSessionTopicResolution(vaultPath, explicitTopic, { tolerateActiveTopic: true, allowRecordedSessionRetry: true })
         : activeSession?.topic_id
           ? { kind: 'topic', topicId: activeSession.topic_id }
-          : resolveSessionTopicResolution(vaultPath, undefined, { tolerateActiveTopic: true });
+          : resolveSessionTopicResolution(vaultPath, undefined, { tolerateActiveTopic: true, allowRecordedSessionRetry: true });
       if (isSessionTopicFailure(topicOutcome)) {
         reportUnresolvedSessionTopic(topicOutcome, jsonMode);
         return;
@@ -724,27 +1354,18 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       const nowIso = new Date().toISOString();
       const nowTime = new Date(nowIso).getTime();
       if (activeSession?.topic_id === topicId && hasCompletedSession(vaultPath, activeSession.session_id)) {
-        // One rebuild writes the post-end derived views (WS7-004): `endingTopicId`
-        // records the cleared active topic in the same `hot.md` write that goes
-        // with the regenerated `index.md`, instead of a second `updateHotMemory`
-        // rewriting the file moments later.
-        await rebuildHotAndIndex(vaultPath, { endingTopicId: topicId });
-        await clearActiveSession(vaultPath);
-        const sessionPath = path.join(vaultPath, '.palee', 'sessions', `${activeSession.session_id}.md`);
-        if (jsonMode) {
-          console.log(JSON.stringify({
-            status: 'already_recorded',
-            session_id: activeSession.session_id,
-            topic_id: topicId,
-            session_path: path.relative(vaultPath, sessionPath),
-            ...vaultTargetFields(target),
-            message: `Session already recorded: ${activeSession.session_id}`,
-          }));
-        } else {
-          console.log(`✓ Session already recorded: ${activeSession.session_id}`);
-          console.log(`  Path: ${path.relative(vaultPath, sessionPath)}`);
-          console.log('✓ Working memory (hot.md) and index (index.md) updated.');
-        }
+        // The note is already on disk; this run only has to acknowledge it. The
+        // shared path reports the checkpoints the note names and leaves them in
+        // place for Save recovery instead of deleting the only copy of notes.
+        await acknowledgeRecordedSession(
+          vaultPath,
+          topicId,
+          activeSession.session_id,
+          jsonMode,
+          warn,
+          warnings,
+          target
+        );
         return;
       }
 
@@ -765,6 +1386,63 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // active-session marker names this topic, that new session is real and
       // must be allowed to end — consuming the draft into its own note.
       const unconsumedDrafts = topicDrafts.filter((draft) => !consumedDrafts.has(draft.path));
+
+      // A retry resolved from recorded history must not turn an unsaved newer
+      // checkpoint into a draft-only end: that would record the marker and
+      // delete the only copy of the notes. The learner must Save or Discard it.
+      // Markerless-vault state can prove the requested topic owns the live
+      // session; that legacy session may still end even if history identifies an
+      // older completion. The refusal only protects a historical retry.
+      let legacyOwnsTopic = false;
+      if (topicOutcome.kind === 'topic' && !activeSession) {
+        try {
+          const legacyHot = readHotMemory(vaultPath);
+          const legacyTopic = legacyHot.frontmatter && typeof legacyHot.frontmatter.active_topic === 'string'
+            ? legacyHot.frontmatter.active_topic.trim()
+            : '';
+          legacyOwnsTopic = legacyTopic.length > 0 && legacyTopic === topicId;
+        } catch {
+          legacyOwnsTopic = false;
+        }
+      }
+      if (
+        topicOutcome.kind === 'topic' &&
+        topicOutcome.recorded &&
+        unconsumedDrafts.length > 0 &&
+        !legacyOwnsTopic
+      ) {
+        emitError(
+          'The recorded completion still has an unsaved checkpoint. Run "palee session start --interactive" to Save or Discard it before retrying.',
+          options
+        );
+        process.exitCode = ExitCode.Usage;
+        return;
+      }
+
+      // A completed end that was interrupted before its marker was cleared can
+      // lose that marker to a later `session start` on another topic. hot.md
+      // still links the durable note as `last_session`; report that record so a
+      // retry naming the old topic acknowledges its completion instead of
+      // refusing with "no active session". Consumed checkpoints do not block
+      // this: the acknowledgement reports them and leaves them on disk. A newer
+      // *unconsumed* checkpoint is evidence of a different, draft-only session.
+      if (unconsumedDrafts.length === 0 && activeSession?.topic_id !== topicId) {
+        // `last_session` is the direct link; if a newer draft save moved it, the
+        // retained checkpoint files are the remaining proof of the older note.
+        // Prefer the completion that still has a retained checkpoint: that is
+        // the end the user is retrying, even when a newer save for the same
+        // topic has since moved `last_session` onto a clean note.
+        const recordedId =
+          (activeSession === null && hotActiveTopic(vaultPath) === topicId
+            ? null
+            : findPendingCompletion(vaultPath, topicId)) ??
+          findRecordedSessionBehindHot(vaultPath, topicId);
+        if (recordedId) {
+          await acknowledgeRecordedSession(vaultPath, topicId, recordedId, jsonMode, warn, warnings, target);
+          return;
+        }
+      }
+
       // A consumed checkpoint alone is evidence of an already-ended session, but
       // a newer unconsumed checkpoint is evidence of a new draft-only session.
       if (consumedDrafts.size > 0 && unconsumedDrafts.length === 0 && activeSession?.topic_id !== topicId) {
@@ -843,13 +1521,33 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       const consumedDraftMarkers = topicDrafts
         .map((draft) => formatCheckpointMarker(path.basename(draft.path), draft.fingerprint))
         .join('\n');
-      const sessionPath = await writeSessionNote(vaultPath, {
-        session_id: sessionId,
-        topic_id: topicId,
-        started_at: startedAt,
-        ended_at: endedAt,
-        duration_minutes: durationMinutes,
-      }, `Completed learning session for ${topicId}.\nDuration: ${durationMinutes} min.${consumedDraftMarkers ? `\n${consumedDraftMarkers}` : ''}`);
+      let sessionPath: string;
+      try {
+        sessionPath = await writeSessionNote(vaultPath, {
+          session_id: sessionId,
+          topic_id: topicId,
+          started_at: startedAt,
+          ended_at: endedAt,
+          duration_minutes: durationMinutes,
+        }, `Completed learning session for ${topicId}.\nDuration: ${durationMinutes} min.${consumedDraftMarkers ? `\n${consumedDraftMarkers}` : ''}`);
+      } catch (err: unknown) {
+        // Session notes are write-once. Two ends can both pass the early
+        // completion check; the loser's create-only write then conflicts. If the
+        // winner's note is a completed session at this ID, acknowledge it
+        // instead of replacing it — the fingerprint check protected a snapshot,
+        // not the completion.
+        let alreadyCompleted = false;
+        if ((err as { code?: string }).code === 'ECONFLICT') {
+          try {
+            alreadyCompleted = hasCompletedSession(vaultPath, sessionId);
+          } catch {
+            alreadyCompleted = false;
+          }
+        }
+        if (!alreadyCompleted) throw err;
+        await acknowledgeRecordedSession(vaultPath, topicId, sessionId, jsonMode, warn, warnings, target);
+        return;
+      }
 
       // Clean up exactly the drafts this session consumed: the checkpoints recorded
       // in the note above are the same set `topicDrafts` held at scan time, so the
@@ -875,57 +1573,58 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         }
       }
 
+      reportDraftCleanup(cleanupResult.errors, cleanupResult.retained, warn);
       if (cleanupResult.errors.length > 0) {
-        warn(`⚠ Warning: Failed to clean up ${cleanupResult.errors.length} draft(s) — manual cleanup may be needed.`);
-        // Name each one: the summary says how many, never which. The diagnostic comes
-        // from the failure itself (a parser message, an fs code, or the lock repair
-        // text), and both halves are sanitized because a draft filename and an error
-        // message can carry terminal control sequences.
-        for (const entry of cleanupResult.errors) {
-          const failedName = sanitizeForDisplay(path.basename(entry.path));
-          const diagnostic = sanitizeMultilineForDisplay(entry.error.message);
-          warn(`⚠ Draft ${failedName} could not be cleaned up: ${diagnostic}`);
-        }
         process.exitCode = ExitCode.PartialImport;
       }
 
-      // A listed draft that is neither deleted nor errored was skipped, and the
-      // storage helper reports which reason applies: its target lock is held by a
-      // live writer, its bytes changed after this session scanned it, or it is no
-      // longer a checkpoint of this topic. Naming the wrong cause would be worse
-      // than saying nothing — a learner told "locked" would go hunting for a process
-      // that does not exist. All three are notices, not failures: the session itself
-      // is recorded, so the exit code is untouched and a later pass can retire it.
-      for (const entry of cleanupResult.retained) {
-        // A draft filename comes from the vault, so it is sanitized before it reaches
-        // a terminal — the same guard every other learner-facing string uses.
-        const name = sanitizeForDisplay(path.basename(entry.path));
-        if (entry.reason === 'locked') {
-          warn(`⚠ Draft ${name} is locked by another process and was left in place.`);
-        } else if (entry.reason === 'fingerprint_mismatch') {
-          warn(`⚠ Draft ${name} changed after this session recorded it and was left in place.`);
-        } else if (entry.reason === 'unverified') {
-          warn(`⚠ Draft ${name} could not be verified against this session's scan and was left in place.`);
-        } else {
-          warn(`⚠ Draft ${name} is no longer a checkpoint of this topic and was left in place.`);
-        }
-      }
+      // A retirement blocked by a live lock (or an unlink error) must stay
+      // reachable after this run reports success: keep the marker until the
+      // checkpoints are gone, so the next `session end` resolves this session and
+      // runs the acknowledgement path again. A changed or foreign checkpoint is
+      // not pending work — it belongs to a newer session and the marker may go.
+      const retirementPending =
+        cleanupResult.errors.length > 0 ||
+        cleanupResult.retained.some((entry) => entry.reason === 'locked');
 
       // Regenerate derived views. One rebuild writes the post-end state in one
       // pass (WS7-004): `endingTopicId` clears the active topic this end just
-      // recorded, and `lastSessionId` pins the note written above as
-      // `last_session` — so `hot.md` is written once, beside `index.md`, instead
-      // of a second `updateHotMemory` rewriting it under a second lock. The
-      // marker is cleared after the rebuild, as before: a failed rebuild leaves
-      // it intact so a retry finds the same session ID and reports
-      // `already_recorded` rather than minting a duplicate.
-      await rebuildHotAndIndex(vaultPath, { endingTopicId: topicId, lastSessionId: sessionId });
+      // recorded, `endingSessionId` keeps that clear scoped to this very session
+      // (a newer same-topic start owns the projection now), and `lastSessionId`
+      // pins the note written above as `last_session` — so `hot.md` is written
+      // once, beside `index.md`, instead of a second `updateHotMemory` rewriting
+      // it under a second lock. A failed rebuild leaves the marker intact so a
+      // retry finds the same session ID and reports `already_recorded` rather
+      // than minting a duplicate.
+      await rebuildHotAndIndex(vaultPath, {
+        endingTopicId: topicId,
+        endingSessionId: sessionId,
+        lastSessionId: sessionId,
+      });
       if (activeSession?.topic_id === topicId) {
-        await clearActiveSession(vaultPath);
+        if (retirementPending) {
+          warn(
+            '⚠ Warning: a draft checkpoint could not be cleaned up; the session was recorded and the marker stays. A later "session end" acknowledges the note and clears the marker but keeps the checkpoint — run "palee session start --interactive" to Save or Discard it.'
+          );
+        } else {
+          // Compare-and-delete: a concurrent `session start` may have installed a
+          // replacement marker after this end read the old one. The lock serializes
+          // the unlink but does not prove ownership, so pass the ID this end
+          // recorded — a marker owned by a newer session is left untouched.
+          const clearResult = await clearActiveSession(vaultPath, activeSession.session_id);
+          if (clearResult === 'locked') {
+            // Deferred cleanup: the session is recorded and hot.md is already
+            // cleared, so a later `session end` reaches `already_recorded` through
+            // the surviving marker and retries this clear.
+            warn(
+              '⚠ Warning: the active-session marker is locked by another process and was left in place; a later "session end" will clear it.'
+            );
+          }
+        }
       }
 
       if (jsonMode) {
-        console.log(JSON.stringify({
+        console.log(stringifyMachineOutput({
           status: 'recorded',
           session_id: sessionId,
           topic_id: topicId,
@@ -948,10 +1647,10 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
     }
 
     if (action === 'list') {
-      const sessionsDir = path.join(vaultPath, '.palee', 'sessions');
+      const sessionsDir = containedSessionsDir(vaultPath);
       if (!fs.existsSync(sessionsDir)) {
         if (jsonMode) {
-          console.log(JSON.stringify({
+          console.log(stringifyMachineOutput({
             confirmed: [],
             drafts: [],
             total_confirmed: 0,
@@ -968,7 +1667,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       const drafts = files.filter(f => f.startsWith('DRAFT-S-') && f.endsWith('.md')).sort().reverse();
 
       if (jsonMode) {
-        console.log(JSON.stringify({
+        console.log(stringifyMachineOutput({
           confirmed,
           drafts,
           total_confirmed: confirmed.length,
@@ -998,7 +1697,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
 
     const validActions = ['start', 'end', 'draft', 'list'];
     if (jsonMode) {
-      console.error(JSON.stringify({ error: `Unknown session action: '${action}'`, valid_actions: validActions }));
+      console.error(stringifyMachineOutput({ error: `Unknown session action: '${action}'`, valid_actions: validActions }));
     } else {
       console.error(`Error: Unknown session action: '${action}'`);
       console.error(`Valid actions: ${validActions.join(', ')}`);

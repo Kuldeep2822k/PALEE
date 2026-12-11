@@ -32,6 +32,7 @@ export type { HotMemoryRead, HotMemoryReadState, DerivedHotState, RebuildHotAndI
 export {
   MAX_HOT_WORDS,
   readHotMemory,
+  captureHotMemoryExpectation,
   resolveActiveTopic,
   truncateWords,
   countWords,
@@ -64,6 +65,7 @@ export {
   deleteTopicDrafts,
   recoverDraft,
   formatCheckpointMarker,
+  getRecordedDraftCheckpoints,
   checkpointMarkerPrefix,
   checkpointMarkerLine,
   isVersionedCheckpointMarker,
