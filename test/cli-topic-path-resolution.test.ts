@@ -213,6 +213,32 @@ describe('topic path resolution (#313)', () => {
     });
   });
 
+  test('a padded query that already matched keeps its note instead of switching to a trimmed id', async () => {
+    // ` T-math ` matched one note by title before #548 A20 trimmed anything. Trimming
+    // makes the same input the exact id of a different note, and an assessment or a
+    // review silently recorded there is the retarget this ordering prevents.
+    await runInTempVault(
+      { 'a.md': note('Intro T-math basics', 'T-intro'), 'b.md': note('Math', 'T-math') },
+      async (vaultPath) => {
+        const loaded = loadTopics(vaultPath);
+        const typed = resolveTopicQuery(loaded, 'T-math', ' T-math ');
+        assert.strictEqual(
+          typed.kind === 'single' ? typed.topic.palee_id : typed.kind,
+          'T-intro',
+          'the typed spelling is the title match, so it must win over the trimmed exact id'
+        );
+
+        // The fallback still does its job: a spelling that matches nothing at all
+        // resolves through the trimmed form, which is what A20 exists for.
+        const padded = resolveTopicQuery(loaded, 'T-math', '  T-math  ');
+        assert.strictEqual(
+          padded.kind === 'single' ? padded.topic.palee_id : padded.kind,
+          'T-math'
+        );
+      }
+    );
+  });
+
   test('a path whose name begins with a space resolves to that note, not to the trimmed spelling', async () => {
     // `walkVault` keeps the space; the CLI prints `LoadedTopic.path` verbatim, so the
     // lookup must not trim the path it is handed back. Two notes exist on purpose: the

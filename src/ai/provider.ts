@@ -764,12 +764,18 @@ export class OpenAICompatibleProvider {
    * two attempts, so one complete() is bounded at 6 tries.
    */
   private async attempt(request: ChatRequest, omitResponseFormat = false): Promise<ChatReply> {
-    const trial = this.claimTrial();
+    let trial = this.claimTrial();
     try {
       for (let tryIndex = 0; ; tryIndex += 1) {
-        // Re-checked before every try, not once per call: a shared instance can have its
-        // breaker opened by another call while this one waits between tries.
-        if (tryIndex > 0) this.assertBreakerClosed();
+        if (tryIndex > 0) {
+          // Re-checked before every try, not once per call: a shared instance can have
+          // its breaker opened, or its half-open trial taken, while this one waits.
+          this.assertBreakerClosed();
+          // A retry admitted while the breaker was closed can resume after the cooldown
+          // has already expired. It has to own the trial before it sends, or two parked
+          // retries both reach the endpoint the breaker was meant to rest.
+          if (!trial) trial = this.reserveTrial();
+        }
         try {
           const reply = await this.sendOnce(request, omitResponseFormat);
           this.consecutiveTransientFailures = 0;
@@ -807,19 +813,55 @@ export class OpenAICompatibleProvider {
    * immediately: ordinary calls are not serialised against each other. Only the
    * half-open state — the cooldown elapsed with the failure count still at the
    * threshold — is exclusive, and it is exclusive for exactly one request.
+   *
+   * The foreign-trial check runs before the count: a call admitted before the
+   * breaker opened can succeed and reset the count while the trial is still out,
+   * and a count-only gate would then admit the next caller straight past the owner.
    */
   private claimTrial(): boolean {
     this.assertBreakerClosed();
+    return this.reserveTrial();
+  }
+
+  /**
+   * Claims the half-open trial when the failure count has already opened the breaker.
+   *
+   * @returns True when this call now owns the trial and must release it
+   * @throws {ProviderError} `kind: 'network'` when another call already owns it
+   *
+   * @remarks
+   * Called on admission and again when a parked retry resumes. The second caller
+   * matters: a retry admitted while the breaker was closed can wait out a backoff
+   * longer than the cooldown, so it reaches the half-open state without having
+   * claimed anything, and sending there defeats the "one trial request" promise as
+   * surely as a fresh call would.
+   */
+  private reserveTrial(): boolean {
+    this.assertNoForeignTrial(false);
     if (this.consecutiveTransientFailures < this.breakerThreshold) return false;
-    if (this.trialInFlight) {
-      throw new ProviderError(
-        'network',
-        `The provider at ${this.host} failed ${this.breakerThreshold} times in a row and its trial request is ` +
-          'already in flight; not sending a concurrent one. Retry shortly, or use an offline command.'
-      );
-    }
     this.trialInFlight = true;
     return true;
+  }
+
+  /**
+   * Refuses a send while another call owns the half-open trial.
+   *
+   * @param owner - True when this call holds the trial itself
+   * @throws {ProviderError} `kind: 'network'` when a foreign trial is outstanding
+   *
+   * @remarks
+   * Called by {@link reserveTrial}, on admission and again when a parked retry
+   * resumes: a retry admitted while the breaker was closed parks for a backoff that
+   * can outlive the cooldown, and sending after it without this check would race the
+   * trial the policy promises is the only request against a recovering endpoint.
+   */
+  private assertNoForeignTrial(owner: boolean): void {
+    if (owner || !this.trialInFlight) return;
+    throw new ProviderError(
+      'network',
+      `The provider at ${this.host} failed ${this.breakerThreshold} times in a row and its trial request is ` +
+        'already in flight; not sending a concurrent one. Retry shortly, or use an offline command.'
+    );
   }
 
   /** Throws the documented cooldown failure while the breaker is open. */

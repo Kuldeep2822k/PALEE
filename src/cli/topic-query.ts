@@ -66,28 +66,17 @@ function normalizeTopicOption(value: string | undefined): string | undefined {
 }
 
 /**
- * Resolves a topic query — a `palee_id`, a title substring, or the exact vault
- * path the CLI itself printed for a topic — to the topic the learner meant.
+ * Resolves one spelling of a topic query: an exact `palee_id`, a title
+ * substring, or the exact vault path the CLI itself printed for a topic.
  *
  * @param loaded - Topics from `loadTopics` or `loadTopicMetadata`, in load order.
- * @param query - The raw user argument.
- * @param rawQuery - The value the learner actually typed, when `query` has already
- *   been trimmed. Only the exact-path branch reads it: a note's filename may begin
- *   with a space, `walkVault` keeps it, and the CLI prints that path verbatim — so
- *   comparing the trimmed spelling can resolve to a different note, or to none.
+ * @param query - The spelling to try, exactly as it should be compared.
  * @returns The single match, every candidate when more than one matches and none
  * is exact, or `none` when nothing matches.
- *
- * @example
- * ```typescript
- * const r = resolveTopicQuery(loadTopics(vaultPath), 'T-math');
- * if (r.kind === 'single') console.log(r.topic.title);
- * ```
  */
-function resolveTopicQuery<T extends TopicMetadata>(
+function resolveOneSpelling<T extends TopicMetadata>(
   loaded: T[],
-  query: string,
-  rawQuery: string = query
+  query: string
 ): TopicQueryResolution<T> {
   // An exact id wins outright: `T-math` is the learner naming a topic, and a
   // neighbour called `T-math-2` matching it by substring must not turn a
@@ -119,9 +108,9 @@ function resolveTopicQuery<T extends TopicMetadata>(
   // path: `#313` requires `one.md`/`w/one` to stay refused for a note at `w/one.md`
   // (a bare fragment turns every lookup into a candidate hunt, and a shared stem is
   // ambiguous). The CLI prints the full path, so `01-python-basics.md` already resolves.
-  // The exact-path branch reads `rawQuery`, not the trimmed `query`: the path the
-  // CLI printed is the path on disk, and a leading space is part of the name.
-  const wanted = normalizeTopicPath(rawQuery);
+  // The exact-path branch compares the spelling it was handed: the path the CLI
+  // printed is the path on disk, and a leading space is part of the name.
+  const wanted = normalizeTopicPath(query);
   const byPath = loaded.filter((t) => normalizeTopicPath(t.path) === wanted);
   if (byPath.length === 0) return { kind: 'none' };
   if (byPath.length > 1) return { kind: 'ambiguous', candidates: byPath };
@@ -131,6 +120,42 @@ function resolveTopicQuery<T extends TopicMetadata>(
     return { kind: 'none' };
   }
   return { kind: 'single', topic: found };
+}
+
+/**
+ * Resolves a topic query to the topic the learner meant, trying the spelling they
+ * typed before the trimmed one.
+ *
+ * @param loaded - Topics from `loadTopics` or `loadTopicMetadata`, in load order.
+ * @param query - The query with a shell's surrounding whitespace trimmed.
+ * @param rawQuery - The value the learner actually typed; defaults to `query`.
+ * @returns The single match, every candidate when more than one matches and none
+ * is exact, or `none` when nothing matches.
+ *
+ * @remarks
+ * #548 A20: a padded `--topic` should name the same topic as the unpadded one, so
+ * the trimmed spelling is a candidate. It is only ever a *fallback* — tried after
+ * the typed spelling matched nothing at all — because trimming can otherwise
+ * retarget a query that already worked: ` T-math ` is a title substring that
+ * matches one note, while `T-math` is the exact `palee_id` of a different one.
+ * An assessment or review silently recorded against the wrong note is the failure
+ * this ordering prevents, and it costs nothing: a query that matched before still
+ * matches, from the same branch, on the same note.
+ *
+ * @example
+ * ```typescript
+ * const r = resolveTopicQuery(loadTopics(vaultPath), 'T-math');
+ * if (r.kind === 'single') console.log(r.topic.title);
+ * ```
+ */
+function resolveTopicQuery<T extends TopicMetadata>(
+  loaded: T[],
+  query: string,
+  rawQuery: string = query
+): TopicQueryResolution<T> {
+  const typed = resolveOneSpelling(loaded, rawQuery);
+  if (typed.kind !== 'none' || rawQuery === query) return typed;
+  return resolveOneSpelling(loaded, query);
 }
 
 export { normalizeTopicOption, resolveTopicQuery };

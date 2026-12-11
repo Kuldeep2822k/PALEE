@@ -7,7 +7,7 @@ import { planCommand } from '../src/cli/plan';
 import { nextCommand } from '../src/cli/next';
 import { sessionCommand } from '../src/cli/session';
 import { saveConfig } from '../src/cli/config';
-import { sanitizeForDisplay, sanitizeMultilineForDisplay } from '../src/cli/display-safety';
+import { sanitizeForDisplay, sanitizeMultilineForDisplay, escapeForDisplay } from '../src/cli/display-safety';
 
 /**
  * A cloned or shared vault can carry ANSI/OSC escape sequences in a note's
@@ -250,6 +250,32 @@ Line two ${ESC}]52;c;cGF3bg==${BEL}
     assert.match(output, /Path: escpath\.md/);
   });
 
+  test('the path escaper keeps distinct names distinct instead of deleting the byte', () => {
+    // A path is the value an operator approves before a write, so two distinct names
+    // must not render as one. Deleting what the terminal acts on does exactly that.
+    assert.strictEqual(escapeForDisplay(`cfg-${ESC}[31m`), 'cfg-<U+001B>[31m');
+    assert.notStrictEqual(escapeForDisplay(`cfg-${ESC}[31m`), escapeForDisplay('cfg-[31m'));
+    // Line controls are escaped too: a filename must not be able to forge a line.
+    assert.strictEqual(escapeForDisplay('a\nb\tc\rd'), 'a<U+000A>b<U+0009>c<U+000D>d');
+    assert.strictEqual(escapeForDisplay('plain/path/here.md'), 'plain/path/here.md');
+    assert.strictEqual(escapeForDisplay(undefined), '');
+    // Unicode text and the joiners that shape it are not terminal commands.
+    assert.strictEqual(escapeForDisplay('Café/👨\u200d👩\u200d👧'), 'Café/👨\u200d👩\u200d👧');
+
+    // Neither spelling of an escape may be able to impersonate the other: the
+    // introducer is doubled, so the literal `\u001B`-style text the old format emitted
+    // and the byte it names stay apart. This holds on every platform, Windows included
+    // — a bidi override is a legal Windows name character.
+    assert.notStrictEqual(
+      escapeForDisplay('/a\u202Ex'),
+      escapeForDisplay('/a<U+202E>x'),
+      'a literal escape spelling must not impersonate the byte'
+    );
+    assert.strictEqual(escapeForDisplay('/a<U+202E>x'), '/a<<U+202E>x');
+    // Windows separators are untouched: a path users read every run keeps its shape.
+    assert.strictEqual(escapeForDisplay('C:\\vault\\sub'), 'C:\\vault\\sub');
+  });
+
   test('every human path print in the vault-facing commands is guarded', () => {
     // A census, because most of these lines cannot be driven to a
     // control-bearing filename on Windows and an unwrapped print re-opens the
@@ -262,7 +288,7 @@ Line two ${ESC}]52;c;cGF3bg==${BEL}
         if (!/console\.(log|error)\(/.test(line)) return;
         const printsPath = /\$\{[^}]*\b(?:[A-Za-z_$][\w$]*\.)?(?:relativePath|droppedPath|path|targetPath)\b/.test(line);
         if (!printsPath) return;
-        if (line.includes('sanitizeForDisplay') || line.includes('sanitizePathForDisplay') || line.includes('formatDiagnosticPath')) return;
+        if (line.includes('sanitizeForDisplay') || line.includes('sanitizePathForDisplay') || line.includes('escapeForDisplay') || line.includes('formatDiagnosticPath')) return;
         offenders.push(`${file}:${index + 1}: ${line.trim()}`);
       });
     }

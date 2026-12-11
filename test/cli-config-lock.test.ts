@@ -571,8 +571,11 @@ describe('config lock semantics (in process)', () => {
       await configCommand('set-vault', targetVault, {});
       assert.strictEqual(process.exitCode, ExitCode.Usage, 'a corrupt file must refuse, not overwrite');
       assert.ok(configReads >= 1, 'the locked read must have run');
+      // Read through the captured real function: the mock rewrites the file on every
+      // config read, so asserting through it could only compare `corruptBytes` with
+      // itself and would pass even if the command had replaced the file.
       assert.strictEqual(
-        fs.readFileSync(configPath, 'utf8'),
+        Reflect.apply(realReadFileSync, fs, [configPath, 'utf8']),
         corruptBytes,
         'the file another process is mid-rewrite on is left untouched'
       );

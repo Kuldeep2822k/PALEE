@@ -6,6 +6,7 @@
 import fs from 'fs';
 import path from 'path';
 import { programName } from './program-name';
+import { escapeForDisplay } from './display-safety';
 import { ExitCode } from './exit-code-values';
 import { isAffirmativeEnvFlag } from './env-flag';
 
@@ -117,26 +118,26 @@ export function validateVaultPath(vaultPath?: string, options: VaultValidationOp
 
   const resolved = path.resolve(vaultPath);
   if (!fs.existsSync(resolved)) {
-    reportError(`Vault path not found: ${resolved}`);
+    reportError(`Vault path not found: ${escapeForDisplay(resolved)}`);
     return null;
   }
 
   try {
     const stat = fs.statSync(resolved);
     if (!stat.isDirectory()) {
-      reportError(`Vault path is not a directory: ${resolved}`);
+      reportError(`Vault path is not a directory: ${escapeForDisplay(resolved)}`);
       return null;
     }
   } catch (err: unknown) {
     const error = err as Error;
-    reportError(`Cannot access vault path: ${error.message}`);
+    reportError(`Cannot access vault path: ${escapeForDisplay(error.message)}`);
     return null;
   }
 
   try {
     fs.accessSync(resolved, fs.constants.R_OK);
   } catch {
-    reportError(`Vault path is not readable (permission denied): ${resolved}`);
+    reportError(`Vault path is not readable (permission denied): ${escapeForDisplay(resolved)}`);
     return null;
   }
 

@@ -244,4 +244,198 @@ describe('transient failure retries (#636 AC#4)', () => {
       }
     );
   });
+
+  test('a retry parked before the breaker opened does not race the half-open trial', async () => {
+    let clock = 1_000;
+    let releaseRetry!: () => void;
+    const retryGate = new Promise<void>((resolve) => { releaseRetry = resolve; });
+    let retryParked!: () => void;
+    const parked = new Promise<void>((resolve) => { retryParked = resolve; });
+    let releaseTrial!: () => void;
+    const trialGate = new Promise<void>((resolve) => { releaseTrial = resolve; });
+    let trialStarted!: () => void;
+    const trialReached = new Promise<void>((resolve) => { trialStarted = resolve; });
+
+    // Call 1 is the retrying call's first try, call 2 opens the breaker, call 3 is
+    // the half-open trial and parks until released.
+    const { transport, calls } = recorder(async (call) => {
+      if (call <= 2) return jsonResponse({ error: 'down' }, 503);
+      // Only the trial parks. An extra call — the regression this test exists for —
+      // fails at once, so the assertions below report it instead of waiting on a gate
+      // that nothing is left to open.
+      if (call > 3) return jsonResponse({ error: 'unexpected extra request' }, 500);
+      trialStarted();
+      await trialGate;
+      return completion('OK');
+    });
+    const p = new OpenAICompatibleProvider(settings(), {
+      transport,
+      retry: {
+        maxTransportTries: 2,
+        breakerThreshold: 2,
+        breakerCooldownMs: 1_000,
+        random: () => 1,
+        now: () => clock,
+        sleep: () => {
+          retryParked();
+          return retryGate;
+        },
+      },
+    });
+
+    const request = { messages: [{ role: 'user' as const, content: 'a' }] };
+    const retrying = p.complete(request).catch((e: unknown) => e);
+    await parked; // call 1 failed, so this call sits between its two tries
+
+    await assert.rejects(() => p.complete(request)); // call 2 opens the breaker
+    assert.strictEqual(calls.length, 2);
+
+    clock += 1_001; // the cooldown expires while the first call is still parked
+    const trial = p.complete(request); // call 3 claims the half-open trial
+    await trialReached;
+
+    releaseRetry();
+    const retryError = await retrying;
+    assert.match(
+      String(retryError instanceof Error ? retryError.message : retryError),
+      /trial request is already in flight/
+    );
+    assert.strictEqual(calls.length, 3, 'a parked retry must not send under another call’s trial');
+
+    releaseTrial();
+    assert.strictEqual((await trial).text, 'OK');
+  });
+
+  test('a success that resets the counter does not admit a caller past the trial owner', async () => {
+    let clock = 1_000;
+    let releaseSlow!: () => void;
+    const slowGate = new Promise<void>((resolve) => { releaseSlow = resolve; });
+    let slowStarted!: () => void;
+    const slowReached = new Promise<void>((resolve) => { slowStarted = resolve; });
+    let releaseTrial!: () => void;
+    const trialGate = new Promise<void>((resolve) => { releaseTrial = resolve; });
+    let trialStarted!: () => void;
+    const trialReached = new Promise<void>((resolve) => { trialStarted = resolve; });
+
+    let call = 0;
+    const { transport, calls } = recorder(async () => {
+      call += 1;
+      // Call 1 is admitted while the breaker is closed and answers late; calls 2-4
+      // fail and open the breaker; call 5 is the half-open trial.
+      if (call === 1) {
+        slowStarted();
+        await slowGate;
+        return completion('SLOW');
+      }
+      if (call <= 4) return jsonResponse({ error: 'down' }, 503);
+      // Only the trial parks; an admitted extra call fails at once, so a regression
+      // cannot leave this test waiting on the gate.
+      if (call > 5) return jsonResponse({ error: 'unexpected extra request' }, 500);
+      trialStarted();
+      await trialGate;
+      return completion('OK');
+    });
+    const p = new OpenAICompatibleProvider(settings(), {
+      transport,
+      retry: {
+        sleep: instant,
+        random: () => 0,
+        maxTransportTries: 1,
+        breakerThreshold: 3,
+        breakerCooldownMs: 1_000,
+        now: () => clock,
+      },
+    });
+
+    const request = { messages: [{ role: 'user' as const, content: 'a' }] };
+    const slow = p.complete(request);
+    await slowReached;
+
+    for (let i = 0; i < 3; i += 1) await assert.rejects(() => p.complete(request));
+    assert.strictEqual(calls.length, 4, 'three failures open the breaker');
+
+    clock += 1_001;
+    const trial = p.complete(request); // call 5 owns the half-open trial
+    await trialReached;
+
+    // The call admitted before the breaker opened now succeeds, resetting the count
+    // the admission check reads. The trial is still out, so nobody else may send.
+    releaseSlow();
+    assert.strictEqual((await slow).text, 'SLOW');
+
+    await assert.rejects(() => p.complete(request), /trial request is already in flight/);
+    assert.strictEqual(calls.length, 5, 'a reset counter must not open the trial to other callers');
+
+    releaseTrial();
+    assert.strictEqual((await trial).text, 'OK');
+  });
+
+  test('a resumed retry claims the half-open trial before it sends', async () => {
+    let clock = 1_000;
+    const releaseSleep: Array<() => void> = [];
+    let twoParked!: () => void;
+    const bothParked = new Promise<void>((resolve) => { twoParked = resolve; });
+    let releaseTrial!: () => void;
+    const trialGate = new Promise<void>((resolve) => { releaseTrial = resolve; });
+    let trialStarted!: () => void;
+    const trialReached = new Promise<void>((resolve) => { trialStarted = resolve; });
+
+    // Calls 1-3 fail and open the breaker; call 4 is the trial a resumed retry must
+    // claim; anything later fails at once rather than parking.
+    const { transport, calls } = recorder(async (call) => {
+      if (call <= 3) return jsonResponse({ error: 'down' }, 503);
+      if (call > 4) return jsonResponse({ error: 'unexpected extra request' }, 500);
+      trialStarted();
+      await trialGate;
+      return completion('OK');
+    });
+    const p = new OpenAICompatibleProvider(settings(), {
+      transport,
+      retry: {
+        maxTransportTries: 2,
+        breakerThreshold: 3,
+        breakerCooldownMs: 100,
+        random: () => 1,
+        now: () => clock,
+        sleep: () =>
+          new Promise<void>((resolve) => {
+            releaseSleep.push(resolve);
+            if (releaseSleep.length === 2) twoParked();
+          }),
+      },
+    });
+
+    const request = { messages: [{ role: 'user' as const, content: 'a' }] };
+    const settle = (promise: Promise<{ text: string }>): Promise<{ ok: boolean; text: string }> =>
+      promise.then(
+        (reply) => ({ ok: true, text: reply.text }),
+        (error: unknown) => ({ ok: false, text: String(error instanceof Error ? error.message : error) })
+      );
+
+    // Both calls are admitted while the breaker is closed and park on their backoff
+    // before the third one opens it.
+    const first = settle(p.complete(request));
+    const second = settle(p.complete(request));
+    await bothParked;
+
+    await assert.rejects(() => p.complete(request));
+    assert.strictEqual(calls.length, 3, 'three failures open the breaker');
+
+    // The 100 ms cooldown expires while both calls still park on a 250 ms backoff, so
+    // each of them resumes into the half-open state it never claimed.
+    clock += 101;
+    releaseSleep[0]?.();
+    await trialReached; // the first resumed call sends the trial
+
+    releaseSleep[1]?.();
+    const secondResult = await second;
+    assert.strictEqual(secondResult.ok, false, 'a resumed retry must not send under the trial');
+    assert.match(secondResult.text, /trial request is already in flight/);
+    assert.strictEqual(calls.length, 4, 'only the trial owner may send in the half-open state');
+
+    releaseTrial();
+    const firstResult = await first;
+    assert.strictEqual(firstResult.ok, true, firstResult.text);
+    assert.strictEqual(firstResult.text, 'OK');
+  });
 });
