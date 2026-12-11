@@ -462,37 +462,43 @@ describe('transient failure retries (#636 AC#4)', () => {
     // before the third one opens it.
     const first = settle(p.complete(request));
     const second = settle(p.complete(request));
-    // Neither request may settle here: they park between their two tries, and a retry
-    // budget that stopped them early must fail the test rather than hang it.
-    await Promise.race([
-      bothParked,
-      first.then(() => {
-        throw new Error('the first request settled before it parked between tries');
-      }),
-      second.then(() => {
-        throw new Error('the second request settled before it parked between tries');
-      }),
-    ]);
+    try {
+      // Neither request may settle here: they park between their two tries, and a retry
+      // budget that stopped them early must fail the test rather than hang it.
+      await Promise.race([
+        bothParked,
+        first.then(() => {
+          throw new Error('the first request settled before it parked between tries');
+        }),
+        second.then(() => {
+          throw new Error('the second request settled before it parked between tries');
+        }),
+      ]);
 
-    await assert.rejects(() => p.complete(request));
-    assert.strictEqual(calls.length, 3, 'three failures open the breaker');
+      await assert.rejects(() => p.complete(request));
+      assert.strictEqual(calls.length, 3, 'three failures open the breaker');
 
-    // The 100 ms cooldown expires while both calls still park on a 250 ms backoff, so
-    // each of them resumes into the half-open state it never claimed.
-    clock += 101;
-    releaseSleep[0]?.();
-    await untilStarted(trialReached, first); // the first resumed call sends the trial
+      // The 100 ms cooldown expires while both calls still park on a 250 ms backoff, so
+      // each of them resumes into the half-open state it never claimed.
+      clock += 101;
+      releaseSleep[0]?.();
+      await untilStarted(trialReached, first); // the first resumed call sends the trial
 
-    releaseSleep[1]?.();
-    const secondResult = await second;
-    assert.strictEqual(secondResult.ok, false, 'a resumed retry must not send under the trial');
-    assert.match(secondResult.text, /trial request is already in flight/);
-    assert.strictEqual(calls.length, 4, 'only the trial owner may send in the half-open state');
+      releaseSleep[1]?.();
+      const secondResult = await second;
+      assert.strictEqual(secondResult.ok, false, 'a resumed retry must not send under the trial');
+      assert.match(secondResult.text, /trial request is already in flight/);
+      assert.strictEqual(calls.length, 4, 'only the trial owner may send in the half-open state');
 
-    releaseTrial();
-    const firstResult = await first;
-    assert.strictEqual(firstResult.ok, true, firstResult.text);
-    assert.strictEqual(firstResult.text, 'OK');
+      releaseTrial();
+      const firstResult = await first;
+      assert.strictEqual(firstResult.ok, true, firstResult.text);
+      assert.strictEqual(firstResult.text, 'OK');
+    } finally {
+      // A failed assertion must not leave a request parked on a sleep gate.
+      for (const release of releaseSleep) release();
+      releaseTrial();
+    }
   });
 
   test('a failed trial reopens the cooldown and older completions cannot clear it', async () => {
