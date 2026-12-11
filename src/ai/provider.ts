@@ -217,14 +217,17 @@ function isRetryable400(err: unknown): boolean {
 function refusedField(body: string): string | undefined {
   let parsedParam: string | undefined;
   let parsedMessage: string | undefined;
+  let isJson = false;
   try {
     const parsed: unknown = JSON.parse(body);
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      isJson = true;
       const record = parsed as Record<string, unknown>;
       const nested =
         record.error !== null && typeof record.error === 'object'
           ? (record.error as Record<string, unknown>)
           : undefined;
+      if (typeof record.error === 'string') parsedMessage = record.error;
       const param = nested?.param ?? record.param;
       if (typeof param === 'string') parsedParam = param;
       const message = nested?.message ?? record.message;
@@ -234,8 +237,10 @@ function refusedField(body: string): string | undefined {
     // Plain-text error: the wording test below is the only evidence.
   }
   if (parsedParam !== undefined) return /^response_format$/i.test(parsedParam) ? 'response_format' : undefined;
-  const evidence = parsedMessage ?? body;
-  if (!/response_format/i.test(evidence)) return undefined;
+  // A parsed body is judged only by the message it carries — an error string included. Its
+  // other fields (a capability table, say) are not a refusal, so they are never scanned.
+  const evidence = isJson ? parsedMessage : body;
+  if (evidence === undefined || !/response_format/i.test(evidence)) return undefined;
   const rejection = '(?:not supported|unsupported|unrecognized|invalid|not allowed)';
   const sameClause = new RegExp(
     `response_format[^;.]{0,40}${rejection}|${rejection}[^;.]{0,40}response_format`,

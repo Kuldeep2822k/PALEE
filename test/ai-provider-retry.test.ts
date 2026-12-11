@@ -845,6 +845,70 @@ describe('transient failure retries (#636 AC#4)', () => {
     }
   });
 
+  test('a capability table that mentions response_format is not a field refusal', async () => {
+    let clock = 1_000;
+    let releaseNext!: () => void;
+    const nextGate = new Promise<void>((resolve) => { releaseNext = resolve; });
+    let nextStarted!: () => void;
+    const nextReached = new Promise<void>((resolve) => { nextStarted = resolve; });
+
+    const { p, calls } = providerFor(
+      (call) => {
+        if (call <= 3) return jsonResponse({ error: 'down' }, 503);
+        // The trial's 400 mentions the field only in a capability table: it refuses nothing,
+        // so it must not close the opening.
+        if (call === 4) {
+          return jsonResponse(
+            {
+              error: { type: 'bad_request', message: 'the request was rejected' },
+              capabilities: { response_format: 'supported', max_tokens: 'unsupported' },
+            },
+            400
+          );
+        }
+        if (call === 5) return jsonResponse({ error: 'down' }, 503); // the compatibility resend
+        if (call === 6) {
+          nextStarted();
+          return nextGate.then(() => completion('OK'));
+        }
+        return completion('OK');
+      },
+      {
+        retry: {
+          sleep: instant,
+          random: () => 0,
+          maxTransportTries: 1,
+          breakerThreshold: 3,
+          breakerCooldownMs: 1_000,
+          now: () => clock,
+        },
+      }
+    );
+
+    const jsonRequest = { messages: [{ role: 'user' as const, content: 'ping' }], expectJson: true };
+    const plainRequest = { messages: [{ role: 'user' as const, content: 'ping' }] };
+    for (let i = 0; i < 3; i += 1) await assert.rejects(() => p.complete(plainRequest), /HTTP 503/);
+    clock += 1_001;
+
+    await assert.rejects(() => p.complete(jsonRequest)); // the trial 400, then the fallback 503
+    assert.strictEqual(calls.length, 5);
+
+    // The opening is still armed — and the fallback's 503 reopened the cooldown — so the
+    // next call after it expires is another trial, and a concurrent one is refused. A
+    // wrongly closed breaker would admit both.
+    clock += 1_001;
+    const next = p.complete(plainRequest); // call 6, parked
+    try {
+      await untilStarted(nextReached, next);
+      await assert.rejects(() => p.complete(plainRequest), /trial request is already in flight/);
+      assert.strictEqual(calls.length, 6, 'the breaker stayed armed');
+      releaseNext();
+      assert.strictEqual((await next).text, 'OK');
+    } finally {
+      releaseNext();
+    }
+  });
+
   test('a stalled body read ends at the request deadline and releases the trial', async () => {
     let clock = 1_000;
     let cancelled = false;
