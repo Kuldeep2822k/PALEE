@@ -36,6 +36,8 @@ All commands are registered and dispatched through the central CLI entry point a
 
 ## Command Architecture
 
+Run `palee config --help` to list configuration subcommands or `palee config set-vault --help` to see the inputs for a specific operation. Bare `palee config` displays the current settings. The criteria for nesting other groups are recorded in [ADR-0040](./adr/0040-nested-cli-subcommands.md).
+
 The CLI is implemented on top of the `commander` framework. Every command follows a deterministic, four-stage lifecycle:
 
 1. **Configuration Resolution**: Commands load persistent configuration (`PaleeConfig`) from the OS-specific config directory via `loadConfig()` [src/cli/config.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config.ts).
