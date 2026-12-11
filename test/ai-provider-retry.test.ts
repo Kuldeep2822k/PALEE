@@ -851,6 +851,7 @@ describe('transient failure retries (#636 AC#4)', () => {
     const nextGate = new Promise<void>((resolve) => { releaseNext = resolve; });
     let nextStarted!: () => void;
     const nextReached = new Promise<void>((resolve) => { nextStarted = resolve; });
+    let postCooldown = false;
 
     const { p, calls } = providerFor(
       (call) => {
@@ -867,7 +868,9 @@ describe('transient failure retries (#636 AC#4)', () => {
           );
         }
         if (call === 5) return jsonResponse({ error: 'down' }, 503); // the compatibility resend
-        if (call === 6) {
+        // Parked only once the test expects the post-cooldown trial; an earlier send answers
+        // at once, so a missing cooldown fails the assertion instead of hanging the test.
+        if (call === 6 && postCooldown) {
           nextStarted();
           return nextGate.then(() => completion('OK'));
         }
@@ -901,6 +904,7 @@ describe('transient failure retries (#636 AC#4)', () => {
     // The opening is still armed, so the next call after the cooldown is another trial and a
     // concurrent one is refused while it runs. A wrongly closed breaker would admit both.
     clock += 1_001;
+    postCooldown = true;
     const next = p.complete(plainRequest); // call 6, parked
     try {
       await untilStarted(nextReached, next);
@@ -979,8 +983,13 @@ describe('transient failure retries (#636 AC#4)', () => {
     assert.ok(cancelled, 'the deadline must cancel the stalled reader, not just walk away');
 
     // The timeout released the trial but did not report recovery: it rests the endpoint for
-    // another cooldown, and the call after it is another trial, so a concurrent one is
-    // refused while it runs. A wrongly closed breaker would admit both.
+    // another cooldown. Before that cooldown expires a plain call is refused without reaching
+    // the transport — that is what proves the cooldown was renewed, not just re-admitted.
+    await assert.rejects(() => p.complete(request), /not sending another request/);
+    assert.strictEqual(calls.length, 4, 'the renewed cooldown blocks sends');
+
+    // The call after the cooldown is another trial, so a concurrent one is refused while it
+    // runs. A wrongly closed breaker would admit both.
     clock += 1_001;
     const next = p.complete(request); // call 5, parked
     try {

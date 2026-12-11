@@ -206,16 +206,26 @@ function resolvePathShaped<T extends TopicMetadata>(
   query: string
 ): TopicQueryResolution<T> {
   const byPath = resolveByPath(loaded, rawQuery);
+  if (byPath.kind === 'none') {
+    const spellings = new Set([rawQuery, query]);
+    return resolveById(loaded.filter((t) => spellings.has(t.palee_id)));
+  }
+  // Every path candidate stays in the answer: two physical notes can normalise to one path
+  // (`notes\alpha.md` and `notes/alpha.md` on POSIX), and dropping them would report an
+  // empty ambiguity.
+  const pathCandidates = byPath.kind === 'ambiguous' ? byPath.candidates : [byPath.topic];
   const spellings = new Set([rawQuery, query]);
   const byId = loaded.filter((t) => spellings.has(t.palee_id));
-  if (byPath.kind === 'none') return resolveById(byId);
   if (byId.length === 0) return byPath;
   const pathTopic = byPath.kind === 'single' ? byPath.topic : undefined;
   if (byId.length === 1 && pathTopic !== undefined && byId[0]?.palee_id === pathTopic.palee_id) {
     return byPath;
   }
-  const candidates = [...byId, ...(pathTopic !== undefined ? [pathTopic] : [])];
-  return { kind: 'ambiguous', candidates: candidates.filter((topic, index) => candidates.indexOf(topic) === index) };
+  const candidates = [...byId, ...pathCandidates];
+  return {
+    kind: 'ambiguous',
+    candidates: candidates.filter((topic, index) => candidates.indexOf(topic) === index),
+  };
 }
 
 /**

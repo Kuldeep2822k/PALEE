@@ -258,6 +258,28 @@ describe('topic path resolution (#313)', () => {
     });
   });
 
+  test('two notes that normalise to one path stay in the ambiguity result', async (t) => {
+    if (process.platform === 'win32') {
+      t.skip('Win32 filenames cannot carry a backslash, so the two spellings collapse to one file');
+      return;
+    }
+    // `notes\alpha.md` and `notes/alpha.md` are two physical notes whose paths normalise to
+    // the same string. The ambiguity must list both — an empty candidate list would report
+    // "ambiguous" with nothing to disambiguate between.
+    await runInTempVault(
+      { 'notes/alpha.md': note('Forward Alpha', 'T-forward'), 'notes\\alpha.md': note('Backslash Alpha', 'T-back') },
+      async (vaultPath) => {
+        const resolution = resolveTopicQuery(loadTopics(vaultPath), 'notes/alpha.md');
+        assert.strictEqual(resolution.kind, 'ambiguous');
+        assert.strictEqual(
+          resolution.kind === 'ambiguous' ? resolution.candidates.length : 0,
+          2,
+          'both notes must survive in the candidate list'
+        );
+      }
+    );
+  });
+
   test('a stale padded path is refused, not retargeted onto a note whose title carries it', async () => {
     // The learner pastes the path a previous run printed and that note has since moved. Each
     // note below carries the queried text in its *title*, so a resolution would write to it;
