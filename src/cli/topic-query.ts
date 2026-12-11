@@ -165,12 +165,12 @@ function resolveTopicQuery<T extends TopicMetadata>(
 ): TopicQueryResolution<T> {
   const typed = resolveOneSpelling(loaded, rawQuery, true);
   if (typed.kind !== 'none' || rawQuery === query) return typed;
-  // A stale path must stay refused. When the trimmed spelling *is* a note's vault path,
-  // the learner pasted a path and that note is gone: falling back to an id or title match
-  // would record state against whatever note happens to carry that text, which is the
-  // retarget this ordering exists to prevent. Padding a real id or title still resolves.
-  const trimmedPath = normalizeTopicPath(query);
-  if (loaded.some((topic) => normalizeTopicPath(topic.path) === trimmedPath)) return { kind: 'none' };
+  // A path-shaped query that did not resolve stays refused. Both spellings contain the
+  // separator, and no topic id or title this CLI prints back as a query does, so the
+  // learner pasted a path whose note is gone — falling back to an id or title match would
+  // record state against a note they never named. Padding a real id or title still
+  // resolves, because those carry no separator.
+  if (normalizeTopicPath(query).includes('/')) return { kind: 'none' };
   return resolveOneSpelling(loaded, query, false);
 }
 

@@ -239,11 +239,11 @@ describe('topic path resolution (#313)', () => {
     );
   });
 
-  test('a stale padded path is refused, not retargeted onto the trimmed note', async () => {
-    // The learner pastes the path a previous run printed, that note has since moved, and
-    // the trimmed spelling names another note's vault path *and* its title. Trimming
-    // decides padding, not which file a pasted path means, so the miss stays a refusal.
-    await runInTempVault({ 'notes/alpha.md': note('notes/alpha.md reference', 'T-plain') }, async (vaultPath) => {
+  test('a stale padded path is refused, not retargeted onto a note whose title carries it', async () => {
+    // The learner pastes the path a previous run printed and that note has since moved. The
+    // trimmed spelling is no note's path, but another note's title contains it, so the
+    // id/title fallback would write there — a path-shaped query stays refused instead.
+    await runInTempVault({ 'b.md': note('notes/alpha.md reference', 'T-other') }, async (vaultPath) => {
       const loaded = loadTopics(vaultPath);
       assert.strictEqual(
         resolveTopicQuery(loaded, 'notes/alpha.md', ' notes/alpha.md').kind,
@@ -251,14 +251,14 @@ describe('topic path resolution (#313)', () => {
         'the fallback must not resolve an exact path that no longer exists'
       );
 
-      const before = fs.readFileSync(path.join(vaultPath, 'notes', 'alpha.md'), 'utf8');
+      const before = fs.readFileSync(path.join(vaultPath, 'b.md'), 'utf8');
       const output = await captureOutput(() => reviewCommand(' notes/alpha.md', '5'));
       assert.match(output, /No topic found matching/, output);
       assert.strictEqual(process.exitCode, 2, output);
       assert.strictEqual(
-        fs.readFileSync(path.join(vaultPath, 'notes', 'alpha.md'), 'utf8'),
+        fs.readFileSync(path.join(vaultPath, 'b.md'), 'utf8'),
         before,
-        'the note at the trimmed spelling must not be written'
+        'the note whose title carries the path must not be written'
       );
     });
   });

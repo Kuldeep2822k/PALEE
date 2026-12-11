@@ -12,6 +12,7 @@ import { PaleeConfig, NodeError } from '../types';
 import { ExitCode, exitCodeFor } from './exit-codes';
 import { isJsonOutput, emitError } from './onboarding';
 import { getConfigPath } from './config-path';
+import { escapeForDisplay } from './display-safety';
 import { privacyNoticeStamp, privacyNoticeText, shouldShowPrivacyNotice } from './privacy-notice';
 import { promptConfirmation } from './prompt';
 import { probeProvider } from './provider-probe';
@@ -202,7 +203,7 @@ function loadConfig(): PaleeConfig {
     }
     const parsed = JSON.parse(data);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      console.error(`Warning: Invalid configuration format at ${configPath}. Falling back to default configuration.`);
+      console.error(`Warning: Invalid configuration format at ${escapeForDisplay(configPath)}. Falling back to default configuration.`);
       return {};
     }
     return allowlistedConfig(parsed as PaleeConfig);
@@ -212,7 +213,7 @@ function loadConfig(): PaleeConfig {
       return {}; // No config file yet
     }
     if (e instanceof SyntaxError) {
-      console.error(`Warning: Corrupted configuration at ${configPath}. Falling back to default configuration.`);
+      console.error(`Warning: Corrupted configuration at ${escapeForDisplay(configPath)}. Falling back to default configuration.`);
       return {};
     }
     throw err;
@@ -929,7 +930,7 @@ async function announcePrivacyNoticeIfNeeded(
     const current = loadConfigForWrite();
     if (current === null) {
       console.error(
-        `Warning: the privacy notice could not be recorded — ${getConfigPath()} is not a valid JSON object, so it was left untouched.`
+        `Warning: the privacy notice could not be recorded — ${escapeForDisplay(getConfigPath())} is not a valid JSON object, so it was left untouched.`
       );
       return;
     }
@@ -1253,7 +1254,7 @@ async function configCommand(
       });
       if (stored === 'unreadable') {
         emitError(
-          `refusing to write the vault path: ${getConfigPath()} is not a valid JSON object — repair or remove it first`,
+          `refusing to write the vault path: ${escapeForDisplay(getConfigPath())} is not a valid JSON object — repair or remove it first`,
           options
         );
         process.exitCode = ExitCode.Usage;
@@ -1284,7 +1285,7 @@ async function configCommand(
       });
       if (!written) {
         emitError(
-          `refusing to write the provider: ${getConfigPath()} is not a valid JSON object — repair or remove it first`,
+          `refusing to write the provider: ${escapeForDisplay(getConfigPath())} is not a valid JSON object — repair or remove it first`,
           options
         );
         process.exitCode = ExitCode.Usage;
