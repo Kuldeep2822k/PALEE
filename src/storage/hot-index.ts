@@ -935,9 +935,27 @@ export async function rebuildHotAndIndex(
         derived.activeTopicId = markerNow.topic_id || null;
       }
     } else if (markerNow === null) {
-      // The ending session's marker is gone (a concurrent end won): the
-      // projection must clear.
-      derived.activeTopicId = null;
+      // The ending session's marker is gone. If hot.md names a different topic,
+      // a newer start paused between its two writes: preserve that projection
+      // instead of clearing a live session. The paired write carries the
+      // snapshot captured before this read, so a concurrent change still
+      // conflicts rather than being silently overwritten.
+      let active = '';
+      let started: string | null = null;
+      try {
+        const hotNow = readHotMemory(vaultPath);
+        const fm = hotNow.frontmatter;
+        active = fm && typeof fm.active_topic === 'string' ? fm.active_topic.trim() : '';
+        started = fm && typeof fm.started_at === 'string' ? fm.started_at : null;
+      } catch {
+        // Unreadable projection: fall through to the clear.
+      }
+      if (active.length > 0 && active !== options.endingTopicId) {
+        derived.activeTopicId = active;
+        derived.startedAt = started;
+      } else {
+        derived.activeTopicId = null;
+      }
     } else if (markerNow.session_id === options.endingSessionId) {
       derived.activeTopicId = null;
     } else {

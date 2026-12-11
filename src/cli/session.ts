@@ -404,6 +404,9 @@ async function acknowledgeRecordedSession(
   try {
     const recorded = getRecordedDraftCheckpoints(vaultPath, sessionId);
     for (const entry of recorded) {
+      // The note can name a checkpoint that was already removed (a completed
+      // Save); only still-existing checkpoints are reported.
+      if (!fs.existsSync(entry.path)) continue;
       const name = sanitizeForDisplay(path.basename(entry.path));
       warn(
         `⚠ Draft ${name} was left in place: the completion note records only its checkpoint marker, not its notes.`
@@ -1052,12 +1055,15 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           // link when it retained no checkpoints. The continuation ID is fresh,
           // so it starts now rather than inheriting the spent session's clock.
           startedAtToPersist = new Date().toISOString();
+          // Bound to this start's own write: a concurrent start's projection
+          // must conflict rather than be overwritten by the late repair.
           await updateHotMemory(
             vaultPath,
             activeSession.session_id,
             resolvedTopic,
             refreshed.body || '',
-            startedAtToPersist
+            startedAtToPersist,
+            publishedHotExpectation
           );
           refreshed = readHotMemory(vaultPath);
         }

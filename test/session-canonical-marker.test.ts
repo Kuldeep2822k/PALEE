@@ -1122,6 +1122,19 @@ describe('Session canonical-marker semantics', () => {
     }
   });
 
+  test('an ending rebuild preserves a newer markerless projection instead of clearing it', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    // Marker gone (the ending session's end won), but a newer start has written
+    // its hot.md projection and not yet its marker.
+    await updateHotMemory(vaultDir, null, 'T-B', 'Newer markerless start', started);
+
+    await rebuildHotAndIndex(vaultDir, { endingTopicId: 'T-A', endingSessionId: 'S-ended' });
+
+    const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(hot.frontmatter?.active_topic, 'T-B', 'the newer markerless projection survives');
+    assert.strictEqual(hot.frontmatter?.started_at, started);
+  });
+
   test('a topic-only ending rebuild leaves a marker that names another topic alone', async () => {
     const started = new Date(Date.now() - 60_000).toISOString();
     await seedMarker('S-other-owner', 'T-B', started);
