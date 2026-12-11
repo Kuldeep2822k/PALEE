@@ -463,11 +463,18 @@ describe('transient failure retries (#636 AC#4)', () => {
         breakerCooldownMs: 100,
         random: () => 1,
         now: () => clock,
-        sleep: () =>
-          new Promise<void>((resolve) => {
+        sleep: () => {
+          // Only the two parked retries may back off. A third means the setup did not open
+          // the breaker, so it has to fail here rather than park on a gate the test never
+          // opens.
+          if (releaseSleep.length >= 2) {
+            return Promise.reject(new Error('a third backoff means the breaker did not open'));
+          }
+          return new Promise<void>((resolve) => {
             releaseSleep.push(resolve);
             if (releaseSleep.length === 2) twoParked();
-          }),
+          });
+        },
       },
     });
 
@@ -495,7 +502,7 @@ describe('transient failure retries (#636 AC#4)', () => {
         }),
       ]);
 
-      await assert.rejects(() => p.complete(request));
+      await assert.rejects(() => p.complete(request), /HTTP 503/);
       assert.strictEqual(calls.length, 3, 'three failures open the breaker');
 
       // The 100 ms cooldown expires while both calls still park on a 250 ms backoff, so

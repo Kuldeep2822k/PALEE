@@ -557,7 +557,11 @@ describe('config lock semantics (in process)', () => {
       options?: unknown
     ) => {
       const isConfigRead = typeof target === 'string' && target.endsWith('config.json');
-      if (isConfigRead) {
+      // Injected only once the lock exists: a pre-lock read must not be able to corrupt the
+      // file and let the command refuse before it ever takes the lock, which would still
+      // satisfy every assertion below.
+      const lockHeld = fs.existsSync(path.join(configDir, 'config.lock'));
+      if (isConfigRead && lockHeld) {
         configReads += 1;
         fs.writeFileSync(target as string, corruptBytes, 'utf8');
       }

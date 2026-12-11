@@ -208,35 +208,40 @@ function isRetryable400(err: unknown): boolean {
  * @returns `'response_format'` when the refusal is about that field, otherwise `undefined`
  *
  * @remarks
- * Read from the capped body rather than the formatted diagnostic, which truncates. A
- * structured `param` wins outright — `{"param":"model","message":"… response_format …"}`
- * is a refusal of the model, not of the JSON field — and the wording fallback only counts
- * a rejection phrase in the *same* clause as the field name.
+ * Parsed before anything is matched, so a structured `param` is decoded (`response\u005fformat`
+ * is the same field) and wins outright: `{"param":"model","message":"… response_format …"}`
+ * is a refusal of the model. For a JSON body without a `param`, only its message is judged —
+ * capability metadata elsewhere in the payload is not a refusal. Plain-text bodies fall back
+ * to a rejection phrase in the same clause as the field name.
  */
 function refusedField(body: string): string | undefined {
-  if (!/response_format/i.test(body)) return undefined;
+  let parsedParam: string | undefined;
+  let parsedMessage: string | undefined;
   try {
     const parsed: unknown = JSON.parse(body);
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
       const record = parsed as Record<string, unknown>;
-      const nested = record.error;
-      if (nested !== null && typeof nested === 'object') {
-        const param = (nested as Record<string, unknown>).param;
-        if (typeof param === 'string') return /^response_format$/i.test(param) ? 'response_format' : undefined;
-      }
-      if (typeof record.param === 'string') {
-        return /^response_format$/i.test(record.param) ? 'response_format' : undefined;
-      }
+      const nested =
+        record.error !== null && typeof record.error === 'object'
+          ? (record.error as Record<string, unknown>)
+          : undefined;
+      const param = nested?.param ?? record.param;
+      if (typeof param === 'string') parsedParam = param;
+      const message = nested?.message ?? record.message;
+      if (typeof message === 'string') parsedMessage = message;
     }
   } catch {
-    // Not JSON: the wording test below is the only evidence available.
+    // Plain-text error: the wording test below is the only evidence.
   }
+  if (parsedParam !== undefined) return /^response_format$/i.test(parsedParam) ? 'response_format' : undefined;
+  const evidence = parsedMessage ?? body;
+  if (!/response_format/i.test(evidence)) return undefined;
   const rejection = '(?:not supported|unsupported|unrecognized|invalid|not allowed)';
   const sameClause = new RegExp(
     `response_format[^;.]{0,40}${rejection}|${rejection}[^;.]{0,40}response_format`,
     'i'
   );
-  return sameClause.test(body) ? 'response_format' : undefined;
+  return sameClause.test(evidence) ? 'response_format' : undefined;
 }
 
 /** A 429/503 is the provider asking for a later try, not a terminal refusal. */
@@ -1283,6 +1288,13 @@ async function readCapped(
     // A synthetic or already-consumed body: nothing to stream, so fall back to the
     // buffered read and still refuse an oversized payload.
     const buffered = await response.text();
+    // The buffered read has no loop to check inside, so a bodyless reply that only settles
+    // after the budget is judged here — otherwise a late 400 would be reported as an HTTP
+    // failure and hand a JSON caller a fresh fallback attempt.
+    if (deadline !== undefined && deadline.expired()) {
+      deadline.abort();
+      throw deadline.error();
+    }
     if (Buffer.byteLength(buffered, 'utf8') > MAX_RESPONSE_BYTES) throw tooBig();
     return buffered;
   }
