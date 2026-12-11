@@ -633,6 +633,17 @@ export class OpenAICompatibleProvider {
    * failed trial as well as after the threshold that first opened the breaker.
    */
   private trialRequired = false;
+  /**
+   * Counts openings of the breaker, so a trial can tell which one it is testing.
+   *
+   * @remarks
+   * A trial is admitted against one cooldown. Another request that was already in flight
+   * can fail and open the breaker again while that trial is out; its success then says
+   * nothing about the newer opening, which still has to be probed by its own trial. The
+   * claim records this number and a success only closes the breaker when the numbers
+   * still match.
+   */
+  private breakerGeneration = 0;
 
   constructor(
     private readonly settings: ProviderSettings,
@@ -787,19 +798,29 @@ export class OpenAICompatibleProvider {
           // A retry admitted while the breaker was closed can resume after the cooldown
           // has already expired. It has to own the trial before it sends, or two parked
           // retries both reach the endpoint the breaker was meant to rest.
-          if (!trial) trial = this.reserveTrial();
+          if (trial === undefined) trial = this.reserveTrial();
         }
         try {
           const reply = await this.sendOnce(request, omitResponseFormat);
           this.consecutiveTransientFailures = 0;
-          // Only the trial's own success closes the breaker. An older request completing
-          // while a trial is out is not evidence about that trial, and clearing the state
-          // on it would let the next cooldown expiry admit every caller at once.
-          if (trial) this.trialRequired = false;
+          // Only the trial that tested the current opening closes the breaker. A trial
+          // whose cooldown has been superseded leaves the newer one armed, and clears
+          // nothing: its success is no evidence about the opening it never probed.
+          if (trial !== undefined && trial === this.breakerGeneration) {
+            this.trialRequired = false;
+            this.breakerOpenUntil = 0;
+          }
           return reply;
         } catch (err) {
           if (!isTransientFailure(err)) throw err;
           this.consecutiveTransientFailures += 1;
+          if (trial !== undefined) {
+            // The trial is one probe of one cooldown, not a request with a retry budget:
+            // the endpoint failing it reopens the breaker rather than parking this call
+            // and sending again into the same outage.
+            this.openBreaker();
+            throw err;
+          }
           if (this.consecutiveTransientFailures >= this.breakerThreshold) {
             // Open the breaker and report this failure to the caller: the next call
             // fails fast instead of spending its own budget against a dead endpoint.
@@ -807,28 +828,22 @@ export class OpenAICompatibleProvider {
             throw err;
           }
           const outOfBudget = tryIndex + 1 >= this.maxTransportTries;
-          if (outOfBudget) {
-            // A trial that ends in failure rests the endpoint again even when the count
-            // test above did not fire: a call admitted before the breaker opened can
-            // succeed and reset the counter while the trial is out, and that success does
-            // not make the endpoint that just failed the trial healthy.
-            if (trial) this.openBreaker();
-            throw err;
-          }
+          if (outOfBudget) throw err;
           await this.pauseBetweenTries(fullJitterDelay(tryIndex, this.retryRandom));
         }
       }
     } finally {
       // The trial lasts for the whole attempt, retries included; a caller waiting on
       // the cooldown is let in again once this one has an answer, not before.
-      if (trial) this.trialInFlight = false;
+      if (trial !== undefined) this.trialInFlight = false;
     }
   }
 
   /**
    * Claims the right to send one attempt, or throws the documented refusal.
    *
-   * @returns True when this call owns the half-open trial and must release it
+   * @returns The number of the breaker opening this call must test, or `undefined`
+   * when it is an ordinary call
    * @throws {ProviderError} `kind: 'network'` while the breaker is open, or while
    * another call already owns the half-open trial
    *
@@ -841,7 +856,7 @@ export class OpenAICompatibleProvider {
    * breaker opened can succeed and reset the count while the trial is still out, and a
    * count-only gate would then admit the next caller straight past the owner.
    */
-  private claimTrial(): boolean {
+  private claimTrial(): number | undefined {
     this.assertBreakerClosed();
     return this.reserveTrial();
   }
@@ -849,7 +864,8 @@ export class OpenAICompatibleProvider {
   /**
    * Claims the half-open trial when the breaker already requires one.
    *
-   * @returns True when this call now owns the trial and must release it
+   * @returns The number of the opening now owned, or `undefined` when ordinary calls
+   * are allowed through
    * @throws {ProviderError} `kind: 'network'` when another call already owns it
    *
    * @remarks
@@ -863,17 +879,18 @@ export class OpenAICompatibleProvider {
    * evidence that first opened the breaker, while the flag is the breaker's own state
    * and survives a success that has already reset that evidence.
    */
-  private reserveTrial(): boolean {
+  private reserveTrial(): number | undefined {
     this.assertNoForeignTrial(false);
     if (!this.trialRequired && this.consecutiveTransientFailures < this.breakerThreshold) {
-      return false;
+      return undefined;
     }
     this.trialInFlight = true;
-    return true;
+    return this.breakerGeneration;
   }
 
   /** Opens the breaker: no send until the cooldown expires, then exactly one trial. */
   private openBreaker(): void {
+    this.breakerGeneration += 1;
     this.trialRequired = true;
     this.breakerOpenUntil = this.retryNow() + this.breakerCooldownMs;
   }
@@ -985,23 +1002,48 @@ export class OpenAICompatibleProvider {
     const onCallerAbort = (): void => controller.abort();
     this.callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
 
-    let response: Response;
+    let onAborted: (() => void) | undefined;
     try {
-      response = await this.transport(this.requestUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal: controller.signal,
-        // A redirect would re-send the bearer token to a host this validation never
-        // saw, which is how an https-only rule ends up posting to anywhere.
-        redirect: 'error',
+      // An injected transport can return a body whose reads never settle, and the request
+      // timer only aborts the signal — it cannot settle such a read. Racing the whole
+      // round trip against that signal keeps one stalled request from holding the breaker
+      // trial, and with it every later call on this instance.
+      const deadline = new Promise<never>((_resolve, reject) => {
+        const fail = (): void => {
+          reject(this.transportFailure(new Error('request aborted'), timedOut));
+        };
+        onAborted = fail;
+        if (controller.signal.aborted) fail();
+        else controller.signal.addEventListener('abort', fail, { once: true });
       });
-      return await this.readReply(response);
+      const roundTrip = (async (): Promise<ChatReply> => {
+        const sent = await this.transport(this.requestUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+          signal: controller.signal,
+          // A redirect would re-send the bearer token to a host this validation never
+          // saw, which is how an https-only rule ends up posting to anywhere.
+          redirect: 'error',
+        });
+        if (controller.signal.aborted) {
+          // The deadline already won the race: release what arrived late rather than
+          // leaving its body open on an abandoned round trip.
+          void sent.body?.cancel().catch(() => undefined);
+          throw this.transportFailure(new Error('request aborted'), timedOut);
+        }
+        return this.readReply(sent, controller.signal);
+      })();
+      // The losing side of the race is abandoned, never awaited: its rejection must not
+      // resurface as an unhandled one.
+      void roundTrip.catch(() => undefined);
+      return await Promise.race([roundTrip, deadline]);
     } catch (err) {
       throw this.transportFailure(err, timedOut);
     } finally {
       clearTimeout(timer);
       this.callerSignal?.removeEventListener('abort', onCallerAbort);
+      if (onAborted !== undefined) controller.signal.removeEventListener('abort', onAborted);
     }
   }
 
@@ -1033,9 +1075,9 @@ export class OpenAICompatibleProvider {
   }
 
   /** Reads and classifies one response. */
-  private async readReply(response: Response): Promise<ChatReply> {
+  private async readReply(response: Response, signal?: AbortSignal): Promise<ChatReply> {
     const secret = this.settings.apiKey;
-    const rawText = await readCapped(response, secret);
+    const rawText = await readCapped(response, secret, signal);
 
     if (!response.ok) {
       const snippet = describeForeignText(secret, rawText);
@@ -1127,7 +1169,11 @@ function maskJsonValue(secret: string, value: unknown): unknown {
  * only then is the failure raised; the decode happens once, at the end, so a multi-byte
  * character split across chunks is not corrupted.
  */
-async function readCapped(response: Response, secret: string | undefined): Promise<string> {
+async function readCapped(
+  response: Response,
+  secret: string | undefined,
+  signal?: AbortSignal
+): Promise<string> {
   const tooBig = (): ProviderError =>
     new ProviderError(
       'provider',
@@ -1151,6 +1197,17 @@ async function readCapped(response: Response, secret: string | undefined): Promi
   const chunks: Buffer[] = [];
   let received = 0;
   let overflow = false;
+  // The deadline can abandon this read while it is pending: the response is no longer
+  // wanted, so release it rather than leaving a stream — and whatever is upstream of it —
+  // open behind a call that has already returned an error.
+  let onAbort: (() => void) | undefined;
+  if (signal !== undefined) {
+    onAbort = (): void => {
+      void reader.cancel().catch(() => undefined);
+    };
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -1164,6 +1221,7 @@ async function readCapped(response: Response, secret: string | undefined): Promi
       chunks.push(Buffer.from(value));
     }
   } finally {
+    if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort);
     if (overflow) {
       // Best-effort teardown of what is left of the stream. Deliberately not awaited: an
       // injected transport may return a cancel callback that never settles, and waiting

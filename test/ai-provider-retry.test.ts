@@ -52,6 +52,25 @@ function settings() {
 /** A sleep that records nothing and returns immediately: no test waits on real time. */
 const instant = async (_ms: number): Promise<void> => {};
 
+/**
+ * Waits for a transport call to start, but reports a request that settles first.
+ *
+ * @remarks
+ * Awaiting a start signal alone hangs when the provider refuses before it reaches the
+ * transport — exactly the regression several of these tests exist for. Racing the signal
+ * against the request turns that into a failed assertion instead of a suite that never
+ * finishes.
+ */
+async function untilStarted(started: Promise<void>, request: Promise<unknown>): Promise<void> {
+  const settled = request.then(
+    () => 'resolved before the transport started',
+    (error: unknown) =>
+      `failed before the transport started: ${String(error instanceof Error ? error.message : error)}`
+  );
+  const outcome = await Promise.race([started.then(() => 'started'), settled]);
+  assert.strictEqual(outcome, 'started', outcome);
+}
+
 function providerFor(handler: Handler, options: Record<string, unknown> = {}) {
   const { transport, calls } = recorder(handler);
   const p = new OpenAICompatibleProvider(settings(), { transport, ...options });
@@ -110,6 +129,10 @@ describe('transient failure retries (#636 AC#4)', () => {
     const gate = new Promise<void>((resolve) => { release = resolve; });
     let reachedTrial!: () => void;
     const trialStarted = new Promise<void>((resolve) => { reachedTrial = resolve; });
+    let releasePost!: () => void;
+    const postGate = new Promise<void>((resolve) => { releasePost = resolve; });
+    let reachedPost!: () => void;
+    const postStarted = new Promise<void>((resolve) => { reachedPost = resolve; });
 
     const { p, calls } = providerFor(
       async (call) => {
@@ -120,6 +143,11 @@ describe('transient failure retries (#636 AC#4)', () => {
         if (call === 4) {
           reachedTrial();
           await gate;
+          return completion('OK');
+        }
+        if (call === 5) {
+          reachedPost();
+          await postGate;
         }
         return completion('OK');
       },
@@ -143,16 +171,27 @@ describe('transient failure retries (#636 AC#4)', () => {
     // one trial request, so a second caller must not race it onto the wire.
     clock += 1_001;
     const trial = p.complete(request);
-    await trialStarted;
+    try {
+      await untilStarted(trialStarted, trial);
 
-    await assert.rejects(() => p.complete(request), /trial request is already in flight/);
-    assert.strictEqual(calls.length, 4, 'a concurrent call must not send while the trial is in flight');
+      await assert.rejects(() => p.complete(request), /trial request is already in flight/);
+      assert.strictEqual(calls.length, 4, 'a concurrent call must not send while the trial is in flight');
 
-    release();
-    assert.strictEqual((await trial).text, 'OK');
-    // A succeeding trial closes the breaker, so the next call is an ordinary one.
-    assert.strictEqual((await p.complete(request)).text, 'OK');
-    assert.strictEqual(calls.length, 5, 'the closed breaker lets the next caller through');
+      release();
+      assert.strictEqual((await trial).text, 'OK');
+      // A succeeding trial closes the breaker, so calls are ordinary again: two overlapping
+      // requests must both reach the transport, not be serialised into one trial each.
+      const first = p.complete(request); // call 5, parked
+      await untilStarted(postStarted, first);
+      assert.strictEqual((await p.complete(request)).text, 'OK'); // call 6 must be admitted
+      assert.strictEqual(calls.length, 6, 'the closed breaker admits concurrent calls');
+      releasePost();
+      assert.strictEqual((await first).text, 'OK');
+    } finally {
+      // A failed assertion must not leave a parked handler waiting on its gate.
+      release();
+      releasePost();
+    }
   });
 
   test('an abort during backoff ends the wait without another transport try', async () => {
@@ -290,14 +329,14 @@ describe('transient failure retries (#636 AC#4)', () => {
 
     const request = { messages: [{ role: 'user' as const, content: 'a' }] };
     const retrying = p.complete(request).catch((e: unknown) => e);
-    await parked; // call 1 failed, so this call sits between its two tries
+    await untilStarted(parked, retrying); // call 1 failed, so this call sits between tries
 
     await assert.rejects(() => p.complete(request)); // call 2 opens the breaker
     assert.strictEqual(calls.length, 2);
 
     clock += 1_001; // the cooldown expires while the first call is still parked
     const trial = p.complete(request); // call 3 claims the half-open trial
-    await trialReached;
+    await untilStarted(trialReached, trial);
 
     releaseRetry();
     const retryError = await retrying;
@@ -354,14 +393,14 @@ describe('transient failure retries (#636 AC#4)', () => {
 
     const request = { messages: [{ role: 'user' as const, content: 'a' }] };
     const slow = p.complete(request);
-    await slowReached;
+    await untilStarted(slowReached, slow);
 
     for (let i = 0; i < 3; i += 1) await assert.rejects(() => p.complete(request));
     assert.strictEqual(calls.length, 4, 'three failures open the breaker');
 
     clock += 1_001;
     const trial = p.complete(request); // call 5 owns the half-open trial
-    await trialReached;
+    await untilStarted(trialReached, trial);
 
     // The call admitted before the breaker opened now succeeds, resetting the count
     // the admission check reads. The trial is still out, so nobody else may send.
@@ -430,7 +469,7 @@ describe('transient failure retries (#636 AC#4)', () => {
     // each of them resumes into the half-open state it never claimed.
     clock += 101;
     releaseSleep[0]?.();
-    await trialReached; // the first resumed call sends the trial
+    await untilStarted(trialReached, first); // the first resumed call sends the trial
 
     releaseSleep[1]?.();
     const secondResult = await second;
@@ -507,31 +546,184 @@ describe('transient failure retries (#636 AC#4)', () => {
 
     clock += 1_001;
     const trial = p.complete(request).catch((e: unknown) => e); // call 6
-    await trialReached;
+    try {
+      await untilStarted(trialReached, trial);
 
-    // One call admitted before the breaker opened succeeds while the trial is out: its
-    // success says nothing about the trial, so the cooldown has to reopen anyway.
-    releaseSlow[0]?.();
-    assert.strictEqual((await slow1).text, 'SLOW1');
-    releaseTrial();
-    await trial;
+      // One call admitted before the breaker opened succeeds while the trial is out: its
+      // success says nothing about the trial, so the cooldown has to reopen anyway.
+      releaseSlow[0]?.();
+      assert.strictEqual((await slow1).text, 'SLOW1');
+      releaseTrial();
+      await trial;
 
-    await assert.rejects(() => p.complete(request), /not sending another request/);
-    assert.strictEqual(calls.length, 6, 'a failed trial must rest the endpoint again');
+      await assert.rejects(() => p.complete(request), /not sending another request/);
+      assert.strictEqual(calls.length, 6, 'a failed trial must rest the endpoint again');
 
-    // The second one completes *after* the reopen. Its success clears the failure count,
-    // and the reopened state must survive that, or the next cooldown expiry admits every
-    // caller at once instead of exactly one trial.
-    releaseSlow[1]?.();
-    assert.strictEqual((await slow2).text, 'SLOW2');
+      // The second one completes *after* the reopen. Its success clears the failure count,
+      // and the reopened state must survive that, or the next cooldown expiry admits every
+      // caller at once instead of exactly one trial.
+      releaseSlow[1]?.();
+      assert.strictEqual((await slow2).text, 'SLOW2');
 
+      clock += 1_001;
+      postCooldown = true;
+      const postTrial = p.complete(request); // call 7
+      await untilStarted(postTrialReached, postTrial);
+      await assert.rejects(() => p.complete(request), /trial request is already in flight/);
+      assert.strictEqual(calls.length, 7, 'only one request may follow the renewed cooldown');
+      releasePostTrial();
+      assert.strictEqual((await postTrial).text, 'OK');
+    } finally {
+      // A failed assertion must not leave a parked handler waiting on its gate.
+      for (const release of releaseSlow) release();
+      releaseTrial();
+      releasePostTrial();
+    }
+  });
+
+  test('a trial only closes the cooldown it was admitted to test', async () => {
+    let clock = 1_000;
+    let releaseOlder!: () => void;
+    const olderGate = new Promise<void>((resolve) => { releaseOlder = resolve; });
+    let olderStarted!: () => void;
+    const olderReached = new Promise<void>((resolve) => { olderStarted = resolve; });
+    let releaseTrial!: () => void;
+    const trialGate = new Promise<void>((resolve) => { releaseTrial = resolve; });
+    let trialStarted!: () => void;
+    const trialReached = new Promise<void>((resolve) => { trialStarted = resolve; });
+    let releaseNext!: () => void;
+    const nextGate = new Promise<void>((resolve) => { releaseNext = resolve; });
+    let nextStarted!: () => void;
+    const nextReached = new Promise<void>((resolve) => { nextStarted = resolve; });
+    let nextCooldown = false;
+
+    const { p, calls } = providerFor(
+      async (call) => {
+        // Call 1 was admitted while the breaker was closed and answers after it opens.
+        if (call === 1) {
+          olderStarted();
+          await olderGate;
+          return jsonResponse({ error: 'down' }, 503);
+        }
+        if (call <= 4) return jsonResponse({ error: 'down' }, 503);
+        if (call === 5) {
+          trialStarted();
+          await trialGate;
+          return completion('OK');
+        }
+        if (call === 6 && nextCooldown) {
+          nextStarted();
+          await nextGate;
+          return completion('OK');
+        }
+        return jsonResponse({ error: 'unexpected extra request' }, 500);
+      },
+      {
+        retry: {
+          sleep: instant,
+          random: () => 0,
+          maxTransportTries: 1,
+          breakerThreshold: 3,
+          breakerCooldownMs: 1_000,
+          now: () => clock,
+        },
+      }
+    );
+
+    const request = { messages: [{ role: 'user' as const, content: 'a' }] };
+    const older = p.complete(request).catch((e: unknown) => e); // call 1
+    try {
+      await untilStarted(olderReached, older);
+      for (let i = 0; i < 3; i += 1) await assert.rejects(() => p.complete(request));
+      assert.strictEqual(calls.length, 4, 'three failures open the breaker');
+
+      clock += 1_001;
+      const trial = p.complete(request); // call 5, admitted to test the first cooldown
+      await untilStarted(trialReached, trial);
+
+      // The call admitted before the breaker opened now fails too, opening a *newer*
+      // cooldown while the trial is still out.
+      releaseOlder();
+      await older;
+
+      // That trial then succeeds, but the opening it tested is superseded: its success
+      // must not close the newer cooldown, which still needs a trial of its own.
+      releaseTrial();
+      assert.strictEqual((await trial).text, 'OK');
+      await assert.rejects(() => p.complete(request), /not sending another request/);
+      assert.strictEqual(calls.length, 5, 'the newer cooldown still blocks sends');
+
+      clock += 1_001;
+      nextCooldown = true;
+      const next = p.complete(request); // call 6, the newer cooldown's trial
+      await untilStarted(nextReached, next);
+      await assert.rejects(() => p.complete(request), /trial request is already in flight/);
+      assert.strictEqual(calls.length, 6, 'the newer opening still gets exactly one trial');
+      releaseNext();
+      assert.strictEqual((await next).text, 'OK');
+    } finally {
+      // A failed assertion must not leave a parked handler waiting on its gate.
+      releaseOlder();
+      releaseTrial();
+      releaseNext();
+    }
+  });
+
+  test('a stalled body read ends at the request deadline and releases the trial', async () => {
+    let clock = 1_000;
+    const { p, calls } = providerFor(
+      (call) => {
+        if (call <= 3) return jsonResponse({ error: 'down' }, 503);
+        if (call === 4) {
+          // A body whose reads never settle: the request timer can abort the signal, but
+          // it cannot settle this read.
+          const stalled = new ReadableStream<Uint8Array>({
+            pull() {
+              return new Promise<void>(() => {});
+            },
+          });
+          return new Response(stalled, { status: 200 });
+        }
+        return completion('OK');
+      },
+      {
+        timeoutMs: 50,
+        retry: {
+          sleep: instant,
+          random: () => 0,
+          maxTransportTries: 1,
+          breakerThreshold: 3,
+          breakerCooldownMs: 1_000,
+          now: () => clock,
+        },
+      }
+    );
+
+    const request = { messages: [{ role: 'user' as const, content: 'a' }] };
+    for (let i = 0; i < 3; i += 1) await assert.rejects(() => p.complete(request));
     clock += 1_001;
-    postCooldown = true;
-    const postTrial = p.complete(request); // call 7
-    await postTrialReached;
-    await assert.rejects(() => p.complete(request), /trial request is already in flight/);
-    assert.strictEqual(calls.length, 7, 'only one request may follow the renewed cooldown');
-    releasePostTrial();
-    assert.strictEqual((await postTrial).text, 'OK');
+
+    const trial = p.complete(request).then(
+      () => 'resolved' as const,
+      (err: unknown) => err
+    );
+    let watchdog: NodeJS.Timeout | undefined;
+    const expired = new Promise<'watchdog'>((resolve) => {
+      watchdog = setTimeout(() => resolve('watchdog'), 2_000);
+      watchdog.unref();
+    });
+    try {
+      const outcome = await Promise.race([trial, expired]);
+      assert.notStrictEqual(outcome, 'watchdog', 'a stalled read must not hold the trial forever');
+      assert.ok(outcome instanceof ProviderError, `expected a ProviderError, got ${String(outcome)}`);
+      assert.match(outcome.message, /within 50 ms/);
+    } finally {
+      if (watchdog !== undefined) clearTimeout(watchdog);
+    }
+
+    // The trial slot is free, so the next call is admitted rather than refused as a
+    // concurrent trial.
+    assert.strictEqual((await p.complete(request)).text, 'OK');
+    assert.strictEqual(calls.length, 5);
   });
 });
