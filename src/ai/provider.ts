@@ -812,6 +812,18 @@ export class OpenAICompatibleProvider {
           }
           return reply;
         } catch (err) {
+          if (isFormatRejection(err)) {
+            // The endpoint answered: it refused the JSON field, not the request. That is
+            // availability evidence, so the breaker closes here instead of staying armed
+            // for a trial that JSON mode would fail again — the one resend this call gets
+            // is then an ordinary request, not a second claim on the trial.
+            this.consecutiveTransientFailures = 0;
+            if (trial !== undefined && trial === this.breakerGeneration) {
+              this.trialRequired = false;
+              this.breakerOpenUntil = 0;
+            }
+            throw err;
+          }
           if (!isTransientFailure(err)) throw err;
           this.consecutiveTransientFailures += 1;
           if (trial !== undefined) {
@@ -911,8 +923,8 @@ export class OpenAICompatibleProvider {
     if (owner || !this.trialInFlight) return;
     throw new ProviderError(
       'network',
-      `The provider at ${this.host} failed ${this.breakerThreshold} times in a row and its trial request is ` +
-        'already in flight; not sending a concurrent one. Retry shortly, or use an offline command.'
+      `The circuit breaker for ${this.host} is open and its recovery trial request is already in flight; ` +
+        'not sending a concurrent one. Retry shortly, or use an offline command.'
     );
   }
 
@@ -922,7 +934,7 @@ export class OpenAICompatibleProvider {
     if (remainingOpen <= 0) return;
     throw new ProviderError(
       'network',
-      `The provider at ${this.host} failed ${this.breakerThreshold} times in a row; ` +
+      `The circuit breaker for ${this.host} is open after repeated transient failures; ` +
         `not sending another request for ${Math.ceil(remainingOpen)} ms. ` +
         'Retry shortly, or use an offline command.'
     );
