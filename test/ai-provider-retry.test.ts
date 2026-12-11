@@ -566,7 +566,9 @@ describe('transient failure retries (#636 AC#4)', () => {
     const p = new OpenAICompatibleProvider(settings(), {
       transport,
       retry: {
-        sleep: instant,
+        // Every call in this fixture has a one-try budget, so a backoff means the fixture
+        // is broken: fail loudly here instead of parking the setup and waiting.
+        sleep: () => Promise.reject(new Error('no call in this fixture may back off')),
         random: () => 0,
         maxTransportTries: 1,
         breakerThreshold: 3,
@@ -600,7 +602,7 @@ describe('transient failure retries (#636 AC#4)', () => {
           }
         ),
       ]);
-      for (let i = 0; i < 3; i += 1) await assert.rejects(() => p.complete(request));
+      for (let i = 0; i < 3; i += 1) await assert.rejects(() => p.complete(request), /HTTP 503/);
       assert.strictEqual(calls.length, 5, 'three failures open the breaker');
 
       clock += 1_001;

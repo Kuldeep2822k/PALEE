@@ -191,14 +191,52 @@ export function fullJitterDelay(tryIndex: number, random: () => number): number 
   return Math.round(random() * RETRY_BASE_DELAY_MS * 2 ** tryIndex);
 }
 
-/** A JSON-mode request that came back 400: the endpoint is refusing `response_format`. */
-function isFormatRejection(err: unknown): boolean {
+/** A JSON-mode request that came back a retryable HTTP 400: the endpoint may refuse `response_format`. */
+function isRetryable400(err: unknown): boolean {
   return (
     err instanceof ProviderError &&
     err.kind === 'provider' &&
     err.status === 400 &&
     err.retryable
   );
+}
+
+/**
+ * Names `response_format` when a 400 says that field was refused.
+ *
+ * @param body - The whole capped response body
+ * @returns `'response_format'` when the refusal is about that field, otherwise `undefined`
+ *
+ * @remarks
+ * Read from the capped body rather than the formatted diagnostic, which truncates. A
+ * structured `param` wins outright — `{"param":"model","message":"… response_format …"}`
+ * is a refusal of the model, not of the JSON field — and the wording fallback only counts
+ * a rejection phrase in the *same* clause as the field name.
+ */
+function refusedField(body: string): string | undefined {
+  if (!/response_format/i.test(body)) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      const nested = record.error;
+      if (nested !== null && typeof nested === 'object') {
+        const param = (nested as Record<string, unknown>).param;
+        if (typeof param === 'string') return /^response_format$/i.test(param) ? 'response_format' : undefined;
+      }
+      if (typeof record.param === 'string') {
+        return /^response_format$/i.test(record.param) ? 'response_format' : undefined;
+      }
+    }
+  } catch {
+    // Not JSON: the wording test below is the only evidence available.
+  }
+  const rejection = '(?:not supported|unsupported|unrecognized|invalid|not allowed)';
+  const sameClause = new RegExp(
+    `response_format[^;.]{0,40}${rejection}|${rejection}[^;.]{0,40}response_format`,
+    'i'
+  );
+  return sameClause.test(body) ? 'response_format' : undefined;
 }
 
 /** A 429/503 is the provider asking for a later try, not a terminal refusal. */
@@ -731,7 +769,7 @@ export class OpenAICompatibleProvider {
       // That is the one case where the single INV-39 retry is spent on the format
       // instead of on a parse: no reply ever reached a parser, so there is nothing
       // to re-parse. The retry is rationed — a request gets one or the other.
-      if (!request.expectJson || !isFormatRejection(err)) throw err;
+      if (!request.expectJson || !isRetryable400(err)) throw err;
       usedRetrySlot = true;
       first = await this.attempt(request, true);
     }
@@ -833,7 +871,7 @@ export class OpenAICompatibleProvider {
           // still fail, and erasing the evidence of earlier outages would let the next call
           // through. Only a successful trial closes the breaker.
           const refusedTheField = err instanceof ProviderError && err.refusedField === 'response_format';
-          if (request.expectJson && !omitResponseFormat && refusedTheField && isFormatRejection(err)) {
+          if (request.expectJson && !omitResponseFormat && refusedTheField) {
             // The endpoint answered: it refused the JSON field, not the request. When this
             // call owns the trial, that answer establishes recovery, so the opening closes
             // and the streak it was opened for resets — the resend this call gets is then an
@@ -1029,7 +1067,7 @@ export class OpenAICompatibleProvider {
     // and run the full timeout before being reported as cancelled.
     if (this.callerSignal?.aborted) controller.abort();
     let timedOut = false;
-    const deadlineAt = Date.now() + this.timeoutMs;
+    const startedAt = performance.now();
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
@@ -1068,9 +1106,15 @@ export class OpenAICompatibleProvider {
           throw this.transportFailure(new Error('request aborted'), timedOut);
         }
         return this.readReply(sent, controller.signal, {
-          // Real wall-clock, like the timer above: the injected retry clock exists so tests
-          // never wait, and it must not decide when a live request has run out of time.
-          expired: () => Date.now() >= deadlineAt,
+          // Monotonic, like the timer above: a wall clock that jumps forward must not time
+          // a request out early, and the injected retry clock exists so tests never wait.
+          expired: () => performance.now() - startedAt >= this.timeoutMs,
+          // Marking the timeout first means the abort it triggers reports the same deadline
+          // failure the reader raises, instead of a generic transport error.
+          abort: () => {
+            timedOut = true;
+            controller.abort();
+          },
           error: () => this.transportFailure(new Error('request deadline'), true),
         });
       })();
@@ -1118,7 +1162,7 @@ export class OpenAICompatibleProvider {
   private async readReply(
     response: Response,
     signal?: AbortSignal,
-    deadline?: { expired: () => boolean; error: () => ProviderError }
+    deadline?: { expired: () => boolean; abort: () => void; error: () => ProviderError }
   ): Promise<ChatReply> {
     const secret = this.settings.apiKey;
     const rawText = await readCapped(response, secret, signal, deadline);
@@ -1133,7 +1177,7 @@ export class OpenAICompatibleProvider {
         // Classified from the whole capped body, before the diagnostic truncates it: a 400
         // naming the JSON field is the refusal the compatibility resend exists for, and the
         // breaker's recovery evidence needs that fact even when the message is cut short.
-        response.status === 400 && /response_format/i.test(rawText) ? 'response_format' : undefined
+        response.status === 400 ? refusedField(rawText) : undefined
       );
     }
 
@@ -1222,7 +1266,7 @@ async function readCapped(
   response: Response,
   secret: string | undefined,
   signal?: AbortSignal,
-  deadline?: { expired: () => boolean; error: () => ProviderError }
+  deadline?: { expired: () => boolean; abort: () => void; error: () => ProviderError }
 ): Promise<string> {
   const tooBig = (): ProviderError =>
     new ProviderError(
@@ -1259,15 +1303,24 @@ async function readCapped(
     else signal.addEventListener('abort', onAbort, { once: true });
   }
   try {
+    // Checked before every read and again before a `done` is accepted: a stream whose reads
+    // are always ready resolves through microtasks and can starve the macrotask that would
+    // fire the timer, so the bound has to be enforced by the loop that consumes it — and a
+    // reply that only reaches EOF after the deadline is still late.
+    const overdue = (): ProviderError | undefined =>
+      deadline !== undefined && deadline.expired() ? deadline.error() : undefined;
     for (;;) {
-      // Checked every chunk, not only by the request timer: a stream whose reads are always
-      // ready resolves through microtasks and can starve the macrotask that would fire the
-      // timer, so the bound has to be enforced by the loop that consumes it.
-      if (deadline !== undefined && deadline.expired()) {
-        void reader.cancel().catch(() => undefined);
-        throw deadline.error();
+      const beforeRead = overdue();
+      if (beforeRead !== undefined) {
+        deadline?.abort();
+        throw beforeRead;
       }
       const { done, value } = await reader.read();
+      const afterRead = overdue();
+      if (afterRead !== undefined) {
+        deadline?.abort();
+        throw afterRead;
+      }
       if (done) break;
       if (!value) continue;
       received += value.byteLength;
