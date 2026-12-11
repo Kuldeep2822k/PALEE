@@ -67,16 +67,19 @@ function normalizeTopicOption(value: string | undefined): string | undefined {
 
 /**
  * Resolves one spelling of a topic query: an exact `palee_id`, a title
- * substring, or the exact vault path the CLI itself printed for a topic.
+ * substring, or — when `includePath` allows it — the exact vault path the CLI
+ * itself printed for a topic.
  *
  * @param loaded - Topics from `loadTopics` or `loadTopicMetadata`, in load order.
  * @param query - The spelling to try, exactly as it should be compared.
+ * @param includePath - Whether an exact vault-path match may resolve the query
  * @returns The single match, every candidate when more than one matches and none
  * is exact, or `none` when nothing matches.
  */
 function resolveOneSpelling<T extends TopicMetadata>(
   loaded: T[],
-  query: string
+  query: string,
+  includePath: boolean
 ): TopicQueryResolution<T> {
   // An exact id wins outright: `T-math` is the learner naming a topic, and a
   // neighbour called `T-math-2` matching it by substring must not turn a
@@ -110,6 +113,7 @@ function resolveOneSpelling<T extends TopicMetadata>(
   // ambiguous). The CLI prints the full path, so `01-python-basics.md` already resolves.
   // The exact-path branch compares the spelling it was handed: the path the CLI
   // printed is the path on disk, and a leading space is part of the name.
+  if (!includePath) return { kind: 'none' };
   const wanted = normalizeTopicPath(query);
   const byPath = loaded.filter((t) => normalizeTopicPath(t.path) === wanted);
   if (byPath.length === 0) return { kind: 'none' };
@@ -142,6 +146,12 @@ function resolveOneSpelling<T extends TopicMetadata>(
  * this ordering prevents, and it costs nothing: a query that matched before still
  * matches, from the same branch, on the same note.
  *
+ * The fallback matches ids and titles only, never a vault path. A path the learner
+ * pasted from a previous run is exact by definition: when that note has since been
+ * moved or deleted the query has to be refused, not slid onto whatever note now
+ * sits at the trimmed spelling — the fingerprint check protects the file it picks,
+ * not the choice of file.
+ *
  * @example
  * ```typescript
  * const r = resolveTopicQuery(loadTopics(vaultPath), 'T-math');
@@ -153,9 +163,9 @@ function resolveTopicQuery<T extends TopicMetadata>(
   query: string,
   rawQuery: string = query
 ): TopicQueryResolution<T> {
-  const typed = resolveOneSpelling(loaded, rawQuery);
+  const typed = resolveOneSpelling(loaded, rawQuery, true);
   if (typed.kind !== 'none' || rawQuery === query) return typed;
-  return resolveOneSpelling(loaded, query);
+  return resolveOneSpelling(loaded, query, false);
 }
 
 export { normalizeTopicOption, resolveTopicQuery };

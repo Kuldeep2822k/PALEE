@@ -114,8 +114,13 @@ describe('transient failure retries (#636 AC#4)', () => {
     const { p, calls } = providerFor(
       async (call) => {
         if (call <= 3) return jsonResponse({ error: 'provider down' }, 503);
-        reachedTrial();
-        await gate;
+        // Only the trial parks. An unexpected competing send — the regression this pins —
+        // answers at once, so `assert.rejects` reports it instead of waiting on a gate
+        // nobody opens, and the healthy post-trial call still succeeds.
+        if (call === 4) {
+          reachedTrial();
+          await gate;
+        }
         return completion('OK');
       },
       {
@@ -437,5 +442,96 @@ describe('transient failure retries (#636 AC#4)', () => {
     const firstResult = await first;
     assert.strictEqual(firstResult.ok, true, firstResult.text);
     assert.strictEqual(firstResult.text, 'OK');
+  });
+
+  test('a failed trial reopens the cooldown and older completions cannot clear it', async () => {
+    let clock = 1_000;
+    const releaseSlow: Array<() => void> = [];
+    let twoSlow!: () => void;
+    const bothSlow = new Promise<void>((resolve) => { twoSlow = resolve; });
+    let releaseTrial!: () => void;
+    const trialGate = new Promise<void>((resolve) => { releaseTrial = resolve; });
+    let trialStarted!: () => void;
+    const trialReached = new Promise<void>((resolve) => { trialStarted = resolve; });
+    let releasePostTrial!: () => void;
+    const postTrialGate = new Promise<void>((resolve) => { releasePostTrial = resolve; });
+    let postTrialStarted!: () => void;
+    const postTrialReached = new Promise<void>((resolve) => { postTrialStarted = resolve; });
+    let postCooldown = false;
+
+    let call = 0;
+    const { transport, calls } = recorder(async () => {
+      call += 1;
+      if (call <= 2) {
+        // Two ordinary calls admitted while the breaker is closed, answering late.
+        const index = call;
+        await new Promise<void>((resolve) => {
+          releaseSlow.push(resolve);
+          if (releaseSlow.length === 2) twoSlow();
+        });
+        return completion(`SLOW${index}`);
+      }
+      if (call <= 5) return jsonResponse({ error: 'down' }, 503);
+      if (call === 6) {
+        trialStarted();
+        await trialGate;
+        return jsonResponse({ error: 'down' }, 503);
+      }
+      // The post-cooldown trial parks only once the test has entered that phase; an
+      // earlier unexpected send answers at once so a regression fails instead of waiting.
+      if (call === 7 && postCooldown) {
+        postTrialStarted();
+        await postTrialGate;
+        return completion('OK');
+      }
+      return jsonResponse({ error: 'unexpected extra request' }, 500);
+    });
+    const p = new OpenAICompatibleProvider(settings(), {
+      transport,
+      retry: {
+        sleep: instant,
+        random: () => 0,
+        maxTransportTries: 1,
+        breakerThreshold: 3,
+        breakerCooldownMs: 1_000,
+        now: () => clock,
+      },
+    });
+
+    const request = { messages: [{ role: 'user' as const, content: 'a' }] };
+    const slow1 = p.complete(request);
+    const slow2 = p.complete(request);
+    await bothSlow;
+    for (let i = 0; i < 3; i += 1) await assert.rejects(() => p.complete(request));
+    assert.strictEqual(calls.length, 5, 'three failures open the breaker');
+
+    clock += 1_001;
+    const trial = p.complete(request).catch((e: unknown) => e); // call 6
+    await trialReached;
+
+    // One call admitted before the breaker opened succeeds while the trial is out: its
+    // success says nothing about the trial, so the cooldown has to reopen anyway.
+    releaseSlow[0]?.();
+    assert.strictEqual((await slow1).text, 'SLOW1');
+    releaseTrial();
+    await trial;
+
+    await assert.rejects(() => p.complete(request), /not sending another request/);
+    assert.strictEqual(calls.length, 6, 'a failed trial must rest the endpoint again');
+
+    // The second one completes *after* the reopen. Its success clears the failure count,
+    // and the reopened state must survive that, or the next cooldown expiry admits every
+    // caller at once instead of exactly one trial.
+    releaseSlow[1]?.();
+    assert.strictEqual((await slow2).text, 'SLOW2');
+
+    clock += 1_001;
+    postCooldown = true;
+    const postTrial = p.complete(request); // call 7
+    await postTrialReached;
+    await assert.rejects(() => p.complete(request), /trial request is already in flight/);
+    assert.strictEqual(calls.length, 7, 'only one request may follow the renewed cooldown');
+    releasePostTrial();
+    assert.strictEqual((await postTrial).text, 'OK');
   });
 });

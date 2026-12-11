@@ -341,7 +341,7 @@ palee assess <topic> [--conceptual N] [--practical N] [--debug N] [--feynman N] 
 
 | Argument / Option | Type | Valid Values | Description | Example |
 | :--- | :--- | :--- | :--- | :--- |
-| `<topic>` | `string` | an exact `palee_id`, or a substring of one, or a case-insensitive fragment of a title, or the note's exact vault path | The topic being assessed. An exact ID wins outright, so a note called `T-math-2` cannot turn `T-math` into an ambiguity error; the path is consulted only when nothing matched by ID or title, and the spelling you typed is resolved before its trimmed form, so padding never retargets a query that already matched. | `"Recursion"` |
+| `<topic>` | `string` | an exact `palee_id`, or a substring of one, or a case-insensitive fragment of a title, or the note's exact vault path | The topic being assessed. An exact ID wins outright, so a note called `T-math-2` cannot turn `T-math` into an ambiguity error; the path is consulted only when nothing matched by ID or title, and the spelling you typed is resolved before its trimmed form, which never matches a path — padding therefore neither retargets a query that already matched nor revives a stale one. | `"Recursion"` |
 | `--conceptual <N>` | `number` | `0`..`1` | Understanding of the idea itself. | `0.8` |
 | `--practical <N>` | `number` | `0`..`1` | Ability to apply it. | `0.7` |
 | `--debug <N>` | `number` | `0`..`1` | Troubleshooting a broken case. | `0.6` |

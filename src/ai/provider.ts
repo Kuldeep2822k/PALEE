@@ -620,6 +620,19 @@ export class OpenAICompatibleProvider {
    * {@link DEFAULT_BREAKER_COOLDOWN_MS}'s "one trial request" promises.
    */
   private trialInFlight = false;
+  /**
+   * True while the breaker is in its failed state, so the next admission must be the
+   * single trial request.
+   *
+   * @remarks
+   * Kept apart from {@link consecutiveTransientFailures} because that counter is cleared
+   * by *any* success, including one from a request admitted before the breaker opened.
+   * Such a success says nothing about the trial still in flight, so a half-open state
+   * that rode on the counter would let every caller through once the cooldown expired.
+   * Only the trial's own success clears this, which is what re-arms the state after a
+   * failed trial as well as after the threshold that first opened the breaker.
+   */
+  private trialRequired = false;
 
   constructor(
     private readonly settings: ProviderSettings,
@@ -779,6 +792,10 @@ export class OpenAICompatibleProvider {
         try {
           const reply = await this.sendOnce(request, omitResponseFormat);
           this.consecutiveTransientFailures = 0;
+          // Only the trial's own success closes the breaker. An older request completing
+          // while a trial is out is not evidence about that trial, and clearing the state
+          // on it would let the next cooldown expiry admit every caller at once.
+          if (trial) this.trialRequired = false;
           return reply;
         } catch (err) {
           if (!isTransientFailure(err)) throw err;
@@ -786,11 +803,18 @@ export class OpenAICompatibleProvider {
           if (this.consecutiveTransientFailures >= this.breakerThreshold) {
             // Open the breaker and report this failure to the caller: the next call
             // fails fast instead of spending its own budget against a dead endpoint.
-            this.breakerOpenUntil = this.retryNow() + this.breakerCooldownMs;
+            this.openBreaker();
             throw err;
           }
           const outOfBudget = tryIndex + 1 >= this.maxTransportTries;
-          if (outOfBudget) throw err;
+          if (outOfBudget) {
+            // A trial that ends in failure rests the endpoint again even when the count
+            // test above did not fire: a call admitted before the breaker opened can
+            // succeed and reset the counter while the trial is out, and that success does
+            // not make the endpoint that just failed the trial healthy.
+            if (trial) this.openBreaker();
+            throw err;
+          }
           await this.pauseBetweenTries(fullJitterDelay(tryIndex, this.retryRandom));
         }
       }
@@ -809,14 +833,13 @@ export class OpenAICompatibleProvider {
    * another call already owns the half-open trial
    *
    * @remarks
-   * A closed breaker (`consecutiveTransientFailures` below the threshold) returns
-   * immediately: ordinary calls are not serialised against each other. Only the
-   * half-open state — the cooldown elapsed with the failure count still at the
-   * threshold — is exclusive, and it is exclusive for exactly one request.
+   * A closed breaker returns immediately: ordinary calls are not serialised against each
+   * other. Only the half-open state — the cooldown elapsed while the breaker still
+   * requires its trial — is exclusive, and it is exclusive for exactly one request.
    *
-   * The foreign-trial check runs before the count: a call admitted before the
-   * breaker opened can succeed and reset the count while the trial is still out,
-   * and a count-only gate would then admit the next caller straight past the owner.
+   * The foreign-trial check runs before the state check: a call admitted before the
+   * breaker opened can succeed and reset the count while the trial is still out, and a
+   * count-only gate would then admit the next caller straight past the owner.
    */
   private claimTrial(): boolean {
     this.assertBreakerClosed();
@@ -824,7 +847,7 @@ export class OpenAICompatibleProvider {
   }
 
   /**
-   * Claims the half-open trial when the failure count has already opened the breaker.
+   * Claims the half-open trial when the breaker already requires one.
    *
    * @returns True when this call now owns the trial and must release it
    * @throws {ProviderError} `kind: 'network'` when another call already owns it
@@ -835,12 +858,24 @@ export class OpenAICompatibleProvider {
    * longer than the cooldown, so it reaches the half-open state without having
    * claimed anything, and sending there defeats the "one trial request" promise as
    * surely as a fresh call would.
+   *
+   * The test is {@link trialRequired} first and the count second: the count is the
+   * evidence that first opened the breaker, while the flag is the breaker's own state
+   * and survives a success that has already reset that evidence.
    */
   private reserveTrial(): boolean {
     this.assertNoForeignTrial(false);
-    if (this.consecutiveTransientFailures < this.breakerThreshold) return false;
+    if (!this.trialRequired && this.consecutiveTransientFailures < this.breakerThreshold) {
+      return false;
+    }
     this.trialInFlight = true;
     return true;
+  }
+
+  /** Opens the breaker: no send until the cooldown expires, then exactly one trial. */
+  private openBreaker(): void {
+    this.trialRequired = true;
+    this.breakerOpenUntil = this.retryNow() + this.breakerCooldownMs;
   }
 
   /**
@@ -1129,7 +1164,13 @@ async function readCapped(response: Response, secret: string | undefined): Promi
       chunks.push(Buffer.from(value));
     }
   } finally {
-    if (overflow) await reader.cancel().catch(() => undefined);
+    if (overflow) {
+      // Best-effort teardown of what is left of the stream. Deliberately not awaited: an
+      // injected transport may return a cancel callback that never settles, and waiting
+      // on it would keep this attempt — and the breaker trial it holds — from ever
+      // returning. The response is already abandoned, so the rejection is dropped.
+      void reader.cancel().catch(() => undefined);
+    }
   }
 
   if (overflow) throw tooBig();

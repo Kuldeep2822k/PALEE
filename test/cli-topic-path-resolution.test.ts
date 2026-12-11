@@ -239,6 +239,30 @@ describe('topic path resolution (#313)', () => {
     );
   });
 
+  test('a stale padded path is refused, not retargeted onto the trimmed note', async () => {
+    // The learner pastes the path a previous run printed, that note has since moved, and
+    // the trimmed spelling happens to be a real note. Trimming decides padding, not which
+    // file a pasted path means, so the miss stays a refusal and the other note is untouched.
+    await runInTempVault({ 'notes/alpha.md': note('Plain Alpha', 'T-plain') }, async (vaultPath) => {
+      const loaded = loadTopics(vaultPath);
+      assert.strictEqual(
+        resolveTopicQuery(loaded, 'notes/alpha.md', ' notes/alpha.md').kind,
+        'none',
+        'the fallback must not resolve an exact path that no longer exists'
+      );
+
+      const before = fs.readFileSync(path.join(vaultPath, 'notes', 'alpha.md'), 'utf8');
+      const output = await captureOutput(() => reviewCommand(' notes/alpha.md', '5'));
+      assert.match(output, /No topic found matching/, output);
+      assert.strictEqual(process.exitCode, 2, output);
+      assert.strictEqual(
+        fs.readFileSync(path.join(vaultPath, 'notes', 'alpha.md'), 'utf8'),
+        before,
+        'the note at the trimmed spelling must not be written'
+      );
+    });
+  });
+
   test('a path whose name begins with a space resolves to that note, not to the trimmed spelling', async () => {
     // `walkVault` keeps the space; the CLI prints `LoadedTopic.path` verbatim, so the
     // lookup must not trim the path it is handed back. Two notes exist on purpose: the

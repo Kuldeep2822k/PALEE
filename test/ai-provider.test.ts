@@ -461,6 +461,39 @@ describe('provider reply handling (#24)', () => {
     assert.ok(pulls <= 10, `read a bounded number of chunks, pulled ${pulls}`);
   });
 
+  test('a cancel callback that never settles cannot hold up the oversized refusal', async () => {
+    // An injected transport may hand back a `cancel()` that never resolves. Cleanup is
+    // best-effort, so the refusal must not await it: waiting would keep the attempt — and
+    // the breaker trial it holds — from ever returning.
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(64 * 1024).fill(0x61));
+      },
+      cancel() {
+        return new Promise<void>(() => {});
+      },
+    });
+    const { p } = providerFor(() => new Response(stream, { status: 500 }));
+
+    const refusal = p.complete({ messages: [{ role: 'user', content: 'x' }] }).then(
+      () => 'resolved' as const,
+      (err: unknown) => err
+    );
+    let watchdog: NodeJS.Timeout | undefined;
+    const timedOut = new Promise<'timeout'>((resolve) => {
+      watchdog = setTimeout(() => resolve('timeout'), 2_000);
+      watchdog.unref();
+    });
+    try {
+      const settled = await Promise.race([refusal, timedOut]);
+      assert.notStrictEqual(settled, 'timeout', 'the refusal must not await a pending cancel callback');
+      assert.ok(settled instanceof ProviderError, `expected a ProviderError, got ${String(settled)}`);
+      assert.match(settled.message, /exceeded \d+ bytes/);
+    } finally {
+      if (watchdog !== undefined) clearTimeout(watchdog);
+    }
+  });
+
   test('a multi-byte character split across chunks survives the read', async () => {
     // Concatenate-then-decode is why the incremental reader collects chunks instead of
     // decoding each one: a boundary falling inside a three-byte sequence would otherwise
