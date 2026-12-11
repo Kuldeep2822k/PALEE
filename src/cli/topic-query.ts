@@ -165,12 +165,13 @@ function resolveTopicQuery<T extends TopicMetadata>(
 ): TopicQueryResolution<T> {
   const typed = resolveOneSpelling(loaded, rawQuery, true);
   if (typed.kind !== 'none' || rawQuery === query) return typed;
-  // A path-shaped query that did not resolve stays refused. Both spellings contain the
-  // separator, and no topic id or title this CLI prints back as a query does, so the
-  // learner pasted a path whose note is gone — falling back to an id or title match would
-  // record state against a note they never named. Padding a real id or title still
-  // resolves, because those carry no separator.
-  if (normalizeTopicPath(query).includes('/')) return { kind: 'none' };
+  // A path-shaped query that did not resolve stays refused. That covers both a query with
+  // a separator and a bare note filename, since a root-level note's path is just its name.
+  // No topic id or title this CLI prints back as a query has either shape, so the learner
+  // pasted a path whose note is gone — falling back to an id or title match would record
+  // state against a note they never named. Padding a real id or title still resolves.
+  const trimmed = normalizeTopicPath(query);
+  if (trimmed.includes('/') || /\.md$/i.test(trimmed)) return { kind: 'none' };
   return resolveOneSpelling(loaded, query, false);
 }
 

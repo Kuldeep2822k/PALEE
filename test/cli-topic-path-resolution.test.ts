@@ -243,12 +243,19 @@ describe('topic path resolution (#313)', () => {
     // The learner pastes the path a previous run printed and that note has since moved. The
     // trimmed spelling is no note's path, but another note's title contains it, so the
     // id/title fallback would write there — a path-shaped query stays refused instead.
-    await runInTempVault({ 'b.md': note('notes/alpha.md reference', 'T-other') }, async (vaultPath) => {
+    await runInTempVault({ 'b.md': note('note.md reference', 'T-other') }, async (vaultPath) => {
       const loaded = loadTopics(vaultPath);
       assert.strictEqual(
         resolveTopicQuery(loaded, 'notes/alpha.md', ' notes/alpha.md').kind,
         'none',
         'the fallback must not resolve an exact path that no longer exists'
+      );
+      // A root-level note's path is just its name, so the filename alone has to be
+      // recognised as a path too, or removing that note would slide onto this one.
+      assert.strictEqual(
+        resolveTopicQuery(loaded, 'note.md', ' note.md').kind,
+        'none',
+        'the fallback must not resolve a bare note filename that no longer exists'
       );
 
       const before = fs.readFileSync(path.join(vaultPath, 'b.md'), 'utf8');

@@ -812,11 +812,12 @@ export class OpenAICompatibleProvider {
           }
           return reply;
         } catch (err) {
-          // Only a request that actually carried `response_format` can be refused it, so
-          // only that request treats a 400 as "the endpoint answered". A plain 400 — one
-          // that never had a JSON field to reject — stays what it was before this change:
-          // an error that neither opens nor closes the breaker.
-          if (request.expectJson && !omitResponseFormat && isFormatRejection(err)) {
+          // A request that carried `response_format` and was refused *that field* proves the
+          // endpoint answered. Status and retryability alone are not enough: an unrelated
+          // bad request can be a retryable 400 too, and letting it clear the breaker would
+          // admit ordinary traffic after a rejection that says nothing about availability.
+          const refusedTheField = err instanceof ProviderError && /response_format/i.test(err.message);
+          if (request.expectJson && !omitResponseFormat && refusedTheField && isFormatRejection(err)) {
             // The endpoint answered: it refused the JSON field, not the request. That is
             // availability evidence, so the breaker closes here instead of staying armed
             // for a trial that JSON mode would fail again — the one resend this call gets

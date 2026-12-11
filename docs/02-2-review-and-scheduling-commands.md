@@ -341,7 +341,7 @@ palee assess <topic> [--conceptual N] [--practical N] [--debug N] [--feynman N] 
 
 | Argument / Option | Type | Valid Values | Description | Example |
 | :--- | :--- | :--- | :--- | :--- |
-| `<topic>` | `string` | an exact `palee_id`, or a substring of one, or a case-insensitive fragment of a title, or the note's exact vault path | The topic being assessed. An exact ID wins outright, so a note called `T-math-2` cannot turn `T-math` into an ambiguity error; the path is consulted only when nothing matched by ID or title. The spelling you typed is resolved before its trimmed form, and a query containing a path separator never falls back — a stale pasted path is refused, so padding neither retargets a query that already matched nor revives one. | `"Recursion"` |
+| `<topic>` | `string` | an exact `palee_id`, or a substring of one, or a case-insensitive fragment of a title, or the note's exact vault path | The topic being assessed. An exact ID wins outright, so a note called `T-math-2` cannot turn `T-math` into an ambiguity error; the path is consulted only when nothing matched by ID or title. The spelling you typed is resolved before its trimmed form, and a query shaped like a path (a separator, or a `.md` suffix) never falls back — a stale pasted path is refused, so padding neither retargets a query that already matched nor revives one. | `"Recursion"` |
 | `--conceptual <N>` | `number` | `0`..`1` | Understanding of the idea itself. | `0.8` |
 | `--practical <N>` | `number` | `0`..`1` | Ability to apply it. | `0.7` |
 | `--debug <N>` | `number` | `0`..`1` | Troubleshooting a broken case. | `0.6` |
