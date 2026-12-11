@@ -137,11 +137,10 @@ describe('topic path resolution (#313)', () => {
     );
   });
 
-  test('an exact path match never shadows an id or title that already matched', async () => {
-    // `notes/keep.md` is the path of the SECOND note; the first note's title merely
-    // contains that string. ID/title precedence means the query resolves to the note
-    // the lookup already answered for — the path branch is a last resort, so adding
-    // it cannot move an existing resolution.
+  test('a path-shaped query resolves the note at that path, not a title containing it', async () => {
+    // `notes/keep.md` is the vault path of the second note, and the first note's title also
+    // contains that text. A pasted path names the note at that path: letting a title answer
+    // for it is how a stale paste writes to the wrong note (the #548 A13 report).
     const files = {
       'a.md': note('Everything about notes/keep.md', 'T-keeper'),
       'notes/keep.md': note('Kept Separate', 'T-kept'),
@@ -149,15 +148,15 @@ describe('topic path resolution (#313)', () => {
     await runInTempVault(files, async (vaultPath) => {
       const loaded = loadTopics(vaultPath);
       const resolution = resolveTopicQuery(loaded, 'notes/keep.md');
-      assert.strictEqual(resolution.kind === 'single' ? resolution.topic.palee_id : resolution.kind, 'T-keeper');
+      assert.strictEqual(resolution.kind === 'single' ? resolution.topic.palee_id : resolution.kind, 'T-kept');
 
       const keeperBefore = fs.readFileSync(path.join(vaultPath, 'a.md'), 'utf8');
       const keptBefore = fs.readFileSync(path.join(vaultPath, 'notes', 'keep.md'), 'utf8');
       const output = await captureOutput(() => reviewCommand('notes/keep.md', '5'));
-      assert.match(output, /Review recorded for Everything about notes\/keep\.md/, output);
+      assert.match(output, /Review recorded for Kept Separate/, output);
       assert.strictEqual(process.exitCode ?? 0, 0, output);
-      assert.notStrictEqual(fs.readFileSync(path.join(vaultPath, 'a.md'), 'utf8'), keeperBefore);
-      assert.strictEqual(fs.readFileSync(path.join(vaultPath, 'notes', 'keep.md'), 'utf8'), keptBefore);
+      assert.strictEqual(fs.readFileSync(path.join(vaultPath, 'a.md'), 'utf8'), keeperBefore);
+      assert.notStrictEqual(fs.readFileSync(path.join(vaultPath, 'notes', 'keep.md'), 'utf8'), keptBefore);
     });
   });
 
@@ -211,5 +210,147 @@ describe('topic path resolution (#313)', () => {
       assert.match(output, /Review recorded for Alpha Basics/, output);
       assert.strictEqual(process.exitCode ?? 0, 0, output);
     });
+  });
+
+  test('a padded query that already matched keeps its note instead of switching to a trimmed id', async () => {
+    // ` T-math ` matched one note by title before #548 A20 trimmed anything. Trimming
+    // makes the same input the exact id of a different note, and an assessment or a
+    // review silently recorded there is the retarget this ordering prevents.
+    await runInTempVault(
+      { 'a.md': note('Intro T-math basics', 'T-intro'), 'b.md': note('Math', 'T-math') },
+      async (vaultPath) => {
+        const loaded = loadTopics(vaultPath);
+        const typed = resolveTopicQuery(loaded, 'T-math', ' T-math ');
+        assert.strictEqual(
+          typed.kind === 'single' ? typed.topic.palee_id : typed.kind,
+          'T-intro',
+          'the typed spelling is the title match, so it must win over the trimmed exact id'
+        );
+
+        // The fallback still does its job: a spelling that matches nothing at all
+        // resolves through the trimmed form, which is what A20 exists for.
+        const padded = resolveTopicQuery(loaded, 'T-math', '  T-math  ');
+        assert.strictEqual(
+          padded.kind === 'single' ? padded.topic.palee_id : padded.kind,
+          'T-math'
+        );
+      }
+    );
+  });
+
+  test('a path-shaped exact id still resolves, and a path collision is refused', async () => {
+    // A `palee_id` may end in `.md`, and the CLI prints it, so it has to resolve. When that
+    // spelling also names another note's vault path, neither reading may win silently.
+    await runInTempVault({ 'a.md': note('Alpha', 'T-keep.md') }, async (vaultPath) => {
+      const loaded = loadTopics(vaultPath);
+      assert.strictEqual(loaded[0]?.palee_id, 'T-keep.md', 'the fixture id must load as such');
+      const byId = resolveTopicQuery(loaded, 'T-keep.md');
+      assert.strictEqual(
+        byId.kind === 'single' ? byId.topic.palee_id : byId.kind,
+        'T-keep.md',
+        'an exact id that spells a path still names its topic'
+      );
+
+      // Now the same spelling is also a real vault path, held by a different note.
+      fs.writeFileSync(path.join(vaultPath, 'T-keep.md'), note('Collide', 'T-other'));
+      const collided = resolveTopicQuery(loadTopics(vaultPath), 'T-keep.md');
+      assert.strictEqual(collided.kind, 'ambiguous', 'an id/path collision must be reported, not guessed');
+      // Padding must not bypass that refusal: the padded form reaches the same verdict.
+      assert.strictEqual(
+        resolveTopicQuery(loadTopics(vaultPath), 'T-keep.md', ' T-keep.md ').kind,
+        'ambiguous',
+        'a padded collision must be reported too'
+      );
+    });
+  });
+
+  test('two notes that normalise to one path stay in the ambiguity result', async (t) => {
+    if (process.platform === 'win32') {
+      t.skip('Win32 filenames cannot carry a backslash, so the two spellings collapse to one file');
+      return;
+    }
+    // `notes\alpha.md` and `notes/alpha.md` are two physical notes whose paths normalise to
+    // the same string. The ambiguity must list both — an empty candidate list would report
+    // "ambiguous" with nothing to disambiguate between.
+    await runInTempVault(
+      { 'notes/alpha.md': note('Forward Alpha', 'T-forward'), 'notes\\alpha.md': note('Backslash Alpha', 'T-back') },
+      async (vaultPath) => {
+        const resolution = resolveTopicQuery(loadTopics(vaultPath), 'notes/alpha.md');
+        assert.strictEqual(resolution.kind, 'ambiguous');
+        assert.strictEqual(
+          resolution.kind === 'ambiguous' ? resolution.candidates.length : 0,
+          2,
+          'both notes must survive in the candidate list'
+        );
+      }
+    );
+  });
+
+  test('a stale padded path is refused, not retargeted onto a note whose title carries it', async () => {
+    // The learner pastes the path a previous run printed and that note has since moved. Each
+    // note below carries the queried text in its *title*, so a resolution would write to it;
+    // a path-shaped query is resolved only as a path and stays refused instead.
+    await runInTempVault(
+      {
+        'b.md': note('notes/alpha.md reference', 'T-nested'),
+        'c.md': note('notes/alpha notes', 'T-partial'),
+        'd.md': note('note.md reference', 'T-other'),
+      },
+      async (vaultPath) => {
+        const loaded = loadTopics(vaultPath);
+        for (const [query, raw, why] of [
+          ['notes/alpha.md', ' notes/alpha.md', 'a nested path that no longer exists'],
+          ['notes/alpha', ' notes/alpha', 'a separator-bearing path with no suffix'],
+          ['note.md', ' note.md', 'a bare note filename that no longer exists'],
+        ] as const) {
+          assert.strictEqual(
+            resolveTopicQuery(loaded, query, raw).kind,
+            'none',
+            `the fallback must not resolve ${why}`
+          );
+        }
+
+        const before = fs.readFileSync(path.join(vaultPath, 'b.md'), 'utf8');
+        const output = await captureOutput(() => reviewCommand(' notes/alpha.md', '5'));
+        assert.match(output, /No topic found matching/, output);
+        assert.strictEqual(process.exitCode, 2, output);
+        assert.strictEqual(
+          fs.readFileSync(path.join(vaultPath, 'b.md'), 'utf8'),
+          before,
+          'the note whose title carries the path must not be written'
+        );
+      }
+    );
+  });
+
+  test('a path whose name begins with a space resolves to that note, not to the trimmed spelling', async () => {
+    // `walkVault` keeps the space; the CLI prints `LoadedTopic.path` verbatim, so the
+    // lookup must not trim the path it is handed back. Two notes exist on purpose: the
+    // trimmed query is a valid path to the *other* one, which is why the failure mode
+    // is a review recorded against the wrong topic rather than a plain refusal.
+    await runInTempVault(
+      {
+        ' notes/alpha.md': note('Spaced Alpha', 'T-spaced'),
+        'notes/alpha.md': note('Plain Alpha', 'T-plain'),
+      },
+      async (vaultPath) => {
+        const spaced = loadTopics(vaultPath).find((t) => t.palee_id === 'T-spaced');
+        assert.ok(spaced, 'the leading-space note must load as a topic');
+        assert.strictEqual(spaced.path, ' notes/alpha.md');
+
+        const output = await captureOutput(() => reviewCommand(spaced.path, '5'));
+        assert.match(output, /Review recorded for Spaced Alpha/, output);
+        assert.strictEqual(process.exitCode ?? 0, 0, output);
+
+        const reviewed = parseFrontmatter(
+          fs.readFileSync(path.join(vaultPath, ' notes', 'alpha.md'), 'utf8')
+        );
+        assert.strictEqual(reviewed.frontmatter?.repetition, 1, 'the spaced note is the one written');
+        const untouched = parseFrontmatter(
+          fs.readFileSync(path.join(vaultPath, 'notes', 'alpha.md'), 'utf8')
+        );
+        assert.strictEqual(untouched.frontmatter?.repetition, 0, 'the trimmed spelling must stay untouched');
+      }
+    );
   });
 });

@@ -461,6 +461,100 @@ describe('provider reply handling (#24)', () => {
     assert.ok(pulls <= 10, `read a bounded number of chunks, pulled ${pulls}`);
   });
 
+  test('a cancel callback that never settles cannot hold up the oversized refusal', async () => {
+    // An injected transport may hand back a `cancel()` that never resolves. Cleanup is
+    // best-effort, so the refusal must not await it: waiting would keep the attempt — and
+    // the breaker trial it holds — from ever returning.
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(64 * 1024).fill(0x61));
+      },
+      cancel() {
+        return new Promise<void>(() => {});
+      },
+    });
+    const { p } = providerFor(() => new Response(stream, { status: 500 }));
+
+    const refusal = p.complete({ messages: [{ role: 'user', content: 'x' }] }).then(
+      () => 'resolved' as const,
+      (err: unknown) => err
+    );
+    let watchdog: NodeJS.Timeout | undefined;
+    const timedOut = new Promise<'timeout'>((resolve) => {
+      watchdog = setTimeout(() => resolve('timeout'), 2_000);
+      watchdog.unref();
+    });
+    try {
+      const settled = await Promise.race([refusal, timedOut]);
+      assert.notStrictEqual(settled, 'timeout', 'the refusal must not await a pending cancel callback');
+      assert.ok(settled instanceof ProviderError, `expected a ProviderError, got ${String(settled)}`);
+      assert.match(settled.message, /exceeded \d+ bytes/);
+    } finally {
+      if (watchdog !== undefined) clearTimeout(watchdog);
+    }
+  });
+
+  test('a response that arrives after the deadline is cancelled, never read', async () => {
+    // An injected transport can settle after the request deadline. The race has already
+    // reported the timeout, so the late body must be released instead of read.
+    let deliver!: (response: Response) => void;
+    const late = new Promise<Response>((resolve) => { deliver = resolve; });
+    let cancelled = false;
+    let acquired = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(8).fill(0x61));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    // A stream primed at construction makes a zero-`pull` assertion meaningless, so the
+    // reader acquisition itself is what proves the late body was never read.
+    const originalGetReader = stream.getReader.bind(stream);
+    (stream as unknown as { getReader: () => ReadableStreamDefaultReader<Uint8Array> }).getReader = () => {
+      acquired = true;
+      return originalGetReader();
+    };
+    const response = new Response(stream, { status: 200 });
+
+    const { p } = providerFor(() => late, { timeoutMs: 40 });
+    await assert.rejects(
+      () => p.complete({ messages: [{ role: 'user', content: 'x' }] }),
+      /within 40 ms/
+    );
+
+    deliver(response);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(cancelled, 'the late response body must be cancelled, never read');
+    assert.ok(!acquired, 'no reader may be acquired for a response that arrived after the deadline');
+  });
+
+  test('a stream of always-ready reads cannot starve the request deadline', async () => {
+    // A read that is always ready resolves through microtasks, so the timer above never
+    // gets a turn. The read loop has to enforce the deadline itself, or a slow drip of
+    // ready bytes outlives the request budget.
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(1).fill(0x61));
+      },
+    });
+    let transportSignal: AbortSignal | undefined;
+    const { p } = providerFor(
+      (_url, init) => {
+        transportSignal = init.signal ?? undefined;
+        return new Response(stream, { status: 200 });
+      },
+      { timeoutMs: 40 }
+    );
+
+    await assert.rejects(
+      () => p.complete({ messages: [{ role: 'user', content: 'x' }] }),
+      /within 40 ms/
+    );
+    assert.strictEqual(transportSignal?.aborted, true, 'the expired deadline must abort the request');
+  });
+
   test('a multi-byte character split across chunks survives the read', async () => {
     // Concatenate-then-decode is why the incremental reader collects chunks instead of
     // decoding each one: a boundary falling inside a three-byte sequence would otherwise

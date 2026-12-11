@@ -14,6 +14,7 @@
 
 import { PaleeConfig } from '../types';
 import { getConfigPath } from './config-path';
+import { escapeForDisplay } from './display-safety';
 import { validateVaultPath } from './onboarding';
 
 /**
@@ -108,14 +109,22 @@ export function resolveVaultTarget(
  * not a mistake, it is the normal case, and the defect was that the run never
  * said which vault it acted on — not that the fallback exists.
  *
+ * Both paths are configuration-derived, and the config dir is caller-controlled
+ * (`PALEE_CONFIG_DIR`), so they go through the display escaper: a control
+ * character in either name must not reach the terminal as an action. Escaped
+ * rather than deleted, because these two lines are the last thing an operator
+ * reads before approving a batch, and a sanitizer that drops the character prints
+ * two different vaults identically (#548 A13). `vaultTargetFields` keeps the
+ * stored strings verbatim for JSON consumers; `JSON.stringify` escapes them there.
+ *
  * @example
  * ```typescript
  * echoVaultTarget({ vaultPath: 'D:/vault', configPath: 'C:/…/palee/config.json' });
  * ```
  */
 function echoVaultTarget(target: VaultTarget): void {
-  console.log(`• Vault:  ${target.vaultPath}`);
-  console.log(`• Config: ${target.configPath}`);
+  console.log(`• Vault:  ${escapeForDisplay(target.vaultPath)}`);
+  console.log(`• Config: ${escapeForDisplay(target.configPath)}`);
 }
 
 /**
