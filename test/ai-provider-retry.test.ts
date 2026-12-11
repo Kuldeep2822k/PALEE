@@ -297,6 +297,7 @@ describe('transient failure retries (#636 AC#4)', () => {
     const retryGate = new Promise<void>((resolve) => { releaseRetry = resolve; });
     let retryParked!: () => void;
     const parked = new Promise<void>((resolve) => { retryParked = resolve; });
+    let retryParkedCount = 0;
     let releaseTrial!: () => void;
     const trialGate = new Promise<void>((resolve) => { releaseTrial = resolve; });
     let trialStarted!: () => void;
@@ -323,6 +324,11 @@ describe('transient failure retries (#636 AC#4)', () => {
         random: () => 1,
         now: () => clock,
         sleep: () => {
+          // Only the first call may park. If the second 503 failed to open the breaker,
+          // this fixture must not leave the setup call waiting on a gate the test never
+          // opens — it has to surface as a rejected request.
+          if (retryParkedCount > 0) return Promise.resolve();
+          retryParkedCount += 1;
           retryParked();
           return retryGate;
         },
@@ -395,25 +401,31 @@ describe('transient failure retries (#636 AC#4)', () => {
 
     const request = { messages: [{ role: 'user' as const, content: 'a' }] };
     const slow = p.complete(request);
-    await untilStarted(slowReached, slow);
+    try {
+      await untilStarted(slowReached, slow);
 
-    for (let i = 0; i < 3; i += 1) await assert.rejects(() => p.complete(request));
-    assert.strictEqual(calls.length, 4, 'three failures open the breaker');
+      for (let i = 0; i < 3; i += 1) await assert.rejects(() => p.complete(request));
+      assert.strictEqual(calls.length, 4, 'three failures open the breaker');
 
-    clock += 1_001;
-    const trial = p.complete(request); // call 5 owns the half-open trial
-    await untilStarted(trialReached, trial);
+      clock += 1_001;
+      const trial = p.complete(request); // call 5 owns the half-open trial
+      await untilStarted(trialReached, trial);
 
-    // The call admitted before the breaker opened now succeeds, resetting the count
-    // the admission check reads. The trial is still out, so nobody else may send.
-    releaseSlow();
-    assert.strictEqual((await slow).text, 'SLOW');
+      // The call admitted before the breaker opened now succeeds, resetting the count
+      // the admission check reads. The trial is still out, so nobody else may send.
+      releaseSlow();
+      assert.strictEqual((await slow).text, 'SLOW');
 
-    await assert.rejects(() => p.complete(request), /trial request is already in flight/);
-    assert.strictEqual(calls.length, 5, 'a reset counter must not open the trial to other callers');
+      await assert.rejects(() => p.complete(request), /trial request is already in flight/);
+      assert.strictEqual(calls.length, 5, 'a reset counter must not open the trial to other callers');
 
-    releaseTrial();
-    assert.strictEqual((await trial).text, 'OK');
+      releaseTrial();
+      assert.strictEqual((await trial).text, 'OK');
+    } finally {
+      // A failed assertion must not leave a parked handler waiting on its gate.
+      releaseSlow();
+      releaseTrial();
+    }
   });
 
   test('a resumed retry claims the half-open trial before it sends', async () => {

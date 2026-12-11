@@ -494,6 +494,35 @@ describe('provider reply handling (#24)', () => {
     }
   });
 
+  test('a response that arrives after the deadline is cancelled, never read', async () => {
+    // An injected transport can settle after the request deadline. The race has already
+    // reported the timeout, so the late body must be released instead of read.
+    let deliver!: (response: Response) => void;
+    const late = new Promise<Response>((resolve) => { deliver = resolve; });
+    let cancelled = false;
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(new Uint8Array(8).fill(0x61));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      }),
+      { status: 200 }
+    );
+
+    const { p } = providerFor(() => late, { timeoutMs: 40 });
+    await assert.rejects(
+      () => p.complete({ messages: [{ role: 'user', content: 'x' }] }),
+      /within 40 ms/
+    );
+
+    deliver(response);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(cancelled, 'the late response body must be cancelled, never read');
+  });
+
   test('a multi-byte character split across chunks survives the read', async () => {
     // Concatenate-then-decode is why the incremental reader collects chunks instead of
     // decoding each one: a boundary falling inside a three-byte sequence would otherwise
