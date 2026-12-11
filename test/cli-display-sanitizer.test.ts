@@ -21,7 +21,9 @@ import { sanitizeForDisplay, sanitizeMultilineForDisplay } from '../src/cli/disp
  */
 const ESC = '\u001b';
 const BEL = '\u0007';
-const SEED_TITLE = `Disk${ESC}]52;c;cGF3bg==${BEL}`;
+const C1 = '';
+const BIDI = '‮';
+const SEED_TITLE = `Disk${ESC}]52;c;cGF3bg==${BEL}${C1}${BIDI}`;
 const VISIBLE_TITLE = 'Disk]52;c;cGF3bg==';
 const SEED_ID = `T-esc${ESC}${BEL}`;
 // The identifier is interpolated beside the title at every one of these sinks
@@ -56,7 +58,7 @@ describe('vault-derived titles are sanitised at the display boundary (#565 P2-06
       `---
 palee_schema: 1
 palee_id: "T-esc\\x1b\\a"
-title: "Disk\\x1b]52;c;cGF3bg==\\a"
+title: "Disk\\x1b]52;c;cGF3bg==\\x07\\x9b\\u202e"
 difficulty: beginner
 topic_mastery: 0
 due_at: 2020-01-01
@@ -157,6 +159,8 @@ depends_on: ["T-missing\\x1b\\a"]
     // C0/C1 and bidi inside the JSON string, so JSON.parse recovers the value.
     assert.ok(!raw.includes(ESC), 'the JSON payload must not carry a literal ESC');
     assert.ok(!raw.includes(BEL), 'the JSON payload must not carry a literal BEL');
+    assert.ok(!raw.includes(C1), 'the JSON payload must not carry a literal C1');
+    assert.ok(!raw.includes(BIDI), 'the JSON payload must not carry a literal bidi control');
     const parsed = JSON.parse(raw) as { reviews_due: Array<{ title: string }> };
     assert.strictEqual(
       parsed.reviews_due[0]?.title,

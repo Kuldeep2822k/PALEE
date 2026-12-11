@@ -32,7 +32,7 @@ import { Lock } from './lock';
 import { relativeVaultPath } from './vault-walker';
 import { assertWithinDirectory, assertContainedInVault, containmentError } from './containment';
 import { getSessionsDir } from './palee-dirs';
-import { readHotMemory } from './hot-index';
+import { isConfirmedSession, readHotMemory } from './hot-index';
 import { CompletedSessionRecord } from '../types';
 
 /**
@@ -380,7 +380,7 @@ export function hasCompletedSession(vaultPath: string, sessionId: string): boole
   assertContainedInVault(vaultPath, sessionPath);
   try {
     const { frontmatter } = parseFrontmatter(fs.readFileSync(sessionPath, 'utf8'));
-    return frontmatter?.session_id === sessionId && frontmatter.status === 'completed';
+    return frontmatter?.session_id === sessionId && frontmatter.status === 'completed' && isConfirmedSession(frontmatter);
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw err;

@@ -695,10 +695,10 @@ describe('Session canonical-marker semantics', () => {
   test('a legacy active topic is not erased by an older completion with a leftover checkpoint', async () => {
     const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
     fs.mkdirSync(sessionsDir, { recursive: true });
-    const draftPath = path.join(sessionsDir, 'DRAFT-S-legacy-live.md');
+    const draftPath = path.join(sessionsDir, 'DRAFT-S-a1b2c3-live.md');
     fs.writeFileSync(
       draftPath,
-      '---\npalee_schema: 1\nsession_id: DRAFT-S-legacy-live\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nConsumed by the older note\n',
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-a1b2c3-live\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nConsumed by the older note\n',
       'utf8'
     );
     const fingerprint = computeFingerprint(fs.readFileSync(draftPath, 'utf8'));
@@ -707,7 +707,7 @@ describe('Session canonical-marker semantics', () => {
       'S-older-note',
       'T-A',
       oldStart,
-      `Completed learning session for T-A.\nDuration: 1 min.\n${formatCheckpointMarker('DRAFT-S-legacy-live.md', fingerprint)}`
+      `Completed learning session for T-A.\nDuration: 1 min.\n${formatCheckpointMarker('DRAFT-S-a1b2c3-live.md', fingerprint)}`
     );
     // Markerless vault: hot.md alone says a T-A session is live.
     await updateHotMemory(vaultDir, 'S-older-note', 'T-A', 'Legacy live notes', oldStart);
@@ -1176,6 +1176,85 @@ describe('Session canonical-marker semantics', () => {
     const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
     assert.strictEqual(hot.frontmatter?.active_topic, 'T-B', 'the newer markerless projection survives');
     assert.strictEqual(hot.frontmatter?.started_at, started);
+  });
+
+  test('a recorded retry with an unsaved newer checkpoint is refused, not consumed', async () => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const started = new Date(Date.now() - 120_000).toISOString();
+    const draftStarted = new Date(Date.parse(started) + 1_000).toISOString();
+    await seedCompleted('S-old-saved', 'T-A', started, 'Completed learning session for T-A.');
+    const draftPath = path.join(sessionsDir, 'DRAFT-S-d4e5f6.md');
+    fs.writeFileSync(
+      draftPath,
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-d4e5f6\ntopic_id: T-A\nstarted_at: "' + draftStarted + '"\nstatus: draft\n---\n# Draft\n\nUnsaved notes\n',
+      'utf8'
+    );
+    await updateHotMemory(vaultDir, 'S-old-saved', 'T-B', 'Notes', started);
+    fs.unlinkSync(path.join(vaultDir, 'T-A.md'));
+    const before = fs.readdirSync(sessionsDir).filter((f) => f.startsWith('S-') && f.endsWith('.md'));
+
+    try {
+      await sessionCommand('end', { topic: 'T-A' });
+      assert.strictEqual(process.exitCode, 2, 'the unsaved checkpoint refuses the retry');
+      assert.strictEqual(fs.existsSync(draftPath), true, 'the checkpoint is never consumed');
+      const after = fs.readdirSync(sessionsDir).filter((f) => f.startsWith('S-') && f.endsWith('.md'));
+      assert.deepStrictEqual(after.sort(), before.sort(), 'no note is written');
+    } finally {
+      seedTopic('T-A');
+    }
+  });
+
+  test('an exact live path outranks a historical completion with a path-shaped ID', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    fs.mkdirSync(path.join(vaultDir, 'w'), { recursive: true });
+    fs.writeFileSync(
+      path.join(vaultDir, 'w', 'one.md'),
+      ['---', 'palee_schema: 1', 'palee_id: T-path', 'title: Path topic', 'depends_on: []', 'topic_mastery: 0', '---', '', '# Path topic', ''].join('\n'),
+      'utf8'
+    );
+    await seedCompleted('S-path-shaped', 'w/one.md', started, 'Completed learning session for a path-shaped topic.');
+    await seedMarker('S-live-path', 'T-path', started);
+    await updateHotMemory(vaultDir, 'S-path-shaped', 'T-path', 'Notes', started);
+
+    await sessionCommand('end', { topic: 'w/one.md' });
+
+    assert.strictEqual(process.exitCode, undefined);
+    assert.match(capturedLogs.join('\n'), /Session recorded: S-/);
+    assert.doesNotMatch(capturedLogs.join('\n'), /already recorded/);
+    assert.match(capturedLogs.join('\n'), /Session recorded: S-live-path/);
+    const liveNote = parseFrontmatter(
+      fs.readFileSync(path.join(vaultDir, '.palee', 'sessions', 'S-live-path.md'), 'utf8')
+    );
+    assert.strictEqual(liveNote.frontmatter?.topic_id, 'T-path', 'the live path topic is ended');
+    const historical = parseFrontmatter(
+      fs.readFileSync(path.join(vaultDir, '.palee', 'sessions', 'S-path-shaped.md'), 'utf8')
+    );
+    assert.strictEqual(historical.frontmatter?.topic_id, 'w/one.md', 'the historical note is untouched');
+  });
+
+  test('a markerless legacy topic still ends even when history has an older completion', async () => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const started = new Date(Date.now() - 120_000).toISOString();
+    const draftStarted = new Date(Date.parse(started) + 1_000).toISOString();
+    await seedCompleted('S-old-legacy', 'T-A', started, 'Completed learning session for T-A.');
+    fs.writeFileSync(
+      path.join(sessionsDir, 'DRAFT-S-a1b2c3.md'),
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-a1b2c3\ntopic_id: T-A\nstarted_at: "' + draftStarted + '"\nstatus: draft\n---\n# Draft\n\nNotes\n',
+      'utf8'
+    );
+    await updateHotMemory(vaultDir, 'S-old-legacy', 'T-A', 'Notes', started);
+
+    await sessionCommand('end', { topic: 'T-A' });
+
+    assert.strictEqual(process.exitCode, undefined, 'the legacy active topic may end');
+    assert.match(capturedLogs.join('\n'), /Session recorded: S-/);
+    assert.strictEqual(
+      fs.existsSync(path.join(sessionsDir, 'DRAFT-S-a1b2c3.md')),
+      false,
+      'the live legacy session consumes its checkpoint'
+    );
   });
 
   test('a topic-only ending rebuild leaves a marker that names another topic alone', async () => {

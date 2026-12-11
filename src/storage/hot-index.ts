@@ -69,6 +69,8 @@ export interface HotMemoryRead {
   state: HotMemoryReadState;
   frontmatter: Partial<HotMemoryData> | null;
   body: string;
+  /** OCC expectation formed from the same bytes this read parsed */
+  expectation?: HotMemoryWriteExpectation;
 }
 
 /**
@@ -94,22 +96,23 @@ export function readHotMemory(vaultPath: string): HotMemoryRead {
     content = fs.readFileSync(hotPath, 'utf8');
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { state: 'missing', frontmatter: null, body: '' };
+      return { state: 'missing', frontmatter: null, body: '', expectation: { fingerprint: null, expectExists: false } };
     }
     throw err;
   }
 
+  const expectation = { fingerprint: computeFingerprint(content), expectExists: true };
   const { frontmatter, body, error } = parseFrontmatter(content);
   if (error) {
-    return { state: 'corrupt', frontmatter: null, body };
+    return { state: 'corrupt', frontmatter: null, body, expectation };
   }
   if (!frontmatter) {
-    return { state: 'no-frontmatter', frontmatter: null, body };
+    return { state: 'no-frontmatter', frontmatter: null, body, expectation };
   }
   if (frontmatter.palee_schema !== 1) {
-    return { state: 'schema-invalid', frontmatter: frontmatter as Partial<HotMemoryData>, body };
+    return { state: 'schema-invalid', frontmatter: frontmatter as Partial<HotMemoryData>, body, expectation };
   }
-  return { state: 'ok', frontmatter: frontmatter as Partial<HotMemoryData>, body };
+  return { state: 'ok', frontmatter: frontmatter as Partial<HotMemoryData>, body, expectation };
 }
 
 /**

@@ -30,7 +30,7 @@ type TopicQueryResolution<T extends TopicMetadata = TopicMetadata> =
  * the lookup itself case-insensitive; on POSIX `W/One.md` is a different file and
  * must not resolve to `w/one.md`.
  */
-function normalizeTopicPath(value: string): string {
+export function normalizeTopicPath(value: string): string {
   const slashed = value.replace(/\\/g, '/').replace(/^\.\//, '');
   return process.platform === 'win32' ? slashed.toLowerCase() : slashed;
 }
