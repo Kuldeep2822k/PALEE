@@ -42,13 +42,28 @@ export class ProviderError extends Error {
    * the server never made.
    */
   readonly retryable: boolean;
+  /**
+   * The request field the endpoint named when it refused one, or absent.
+   *
+   * @remarks
+   * Classified from the capped response body before the diagnostic is truncated, so a long
+   * message cannot hide the field name from the breaker's recovery evidence.
+   */
+  readonly refusedField?: string;
 
-  constructor(kind: ProviderErrorKind, message: string, status?: number, retryable = true) {
+  constructor(
+    kind: ProviderErrorKind,
+    message: string,
+    status?: number,
+    retryable = true,
+    refusedField?: string
+  ) {
     super(message);
     this.name = 'ProviderError';
     this.kind = kind;
     this.retryable = retryable;
     if (status !== undefined) this.status = status;
+    if (refusedField !== undefined) this.refusedField = refusedField;
   }
 }
 
@@ -813,19 +828,21 @@ export class OpenAICompatibleProvider {
           return reply;
         } catch (err) {
           // A request that carried `response_format` and was refused *that field* proves the
-          // endpoint answered. Status and retryability alone are not enough: an unrelated
-          // bad request can be a retryable 400 too, and letting it clear the breaker would
-          // admit ordinary traffic after a rejection that says nothing about availability.
-          const refusedTheField = err instanceof ProviderError && /response_format/i.test(err.message);
+          // endpoint answered. The field is classified from the full body, and the failure
+          // streak is deliberately left alone: the compatibility resend that follows may
+          // still fail, and erasing the evidence of earlier outages would let the next call
+          // through. Only a successful trial closes the breaker.
+          const refusedTheField = err instanceof ProviderError && err.refusedField === 'response_format';
           if (request.expectJson && !omitResponseFormat && refusedTheField && isFormatRejection(err)) {
-            // The endpoint answered: it refused the JSON field, not the request. That is
-            // availability evidence, so the breaker closes here instead of staying armed
-            // for a trial that JSON mode would fail again — the one resend this call gets
-            // is then an ordinary request, not a second claim on the trial.
-            this.consecutiveTransientFailures = 0;
+            // The endpoint answered: it refused the JSON field, not the request. When this
+            // call owns the trial, that answer establishes recovery, so the opening closes
+            // and the streak it was opened for resets — the resend this call gets is then an
+            // ordinary request, not a second claim on the trial. An ordinary call's refusal
+            // leaves the streak alone: it says nothing about the outage the breaker tracks.
             if (trial !== undefined && trial === this.breakerGeneration) {
               this.trialRequired = false;
               this.breakerOpenUntil = 0;
+              this.consecutiveTransientFailures = 0;
             }
             throw err;
           }
@@ -1012,6 +1029,7 @@ export class OpenAICompatibleProvider {
     // and run the full timeout before being reported as cancelled.
     if (this.callerSignal?.aborted) controller.abort();
     let timedOut = false;
+    const deadlineAt = Date.now() + this.timeoutMs;
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
@@ -1049,7 +1067,12 @@ export class OpenAICompatibleProvider {
           void sent.body?.cancel().catch(() => undefined);
           throw this.transportFailure(new Error('request aborted'), timedOut);
         }
-        return this.readReply(sent, controller.signal);
+        return this.readReply(sent, controller.signal, {
+          // Real wall-clock, like the timer above: the injected retry clock exists so tests
+          // never wait, and it must not decide when a live request has run out of time.
+          expired: () => Date.now() >= deadlineAt,
+          error: () => this.transportFailure(new Error('request deadline'), true),
+        });
       })();
       // The losing side of the race is abandoned, never awaited: its rejection must not
       // resurface as an unhandled one.
@@ -1092,16 +1115,25 @@ export class OpenAICompatibleProvider {
   }
 
   /** Reads and classifies one response. */
-  private async readReply(response: Response, signal?: AbortSignal): Promise<ChatReply> {
+  private async readReply(
+    response: Response,
+    signal?: AbortSignal,
+    deadline?: { expired: () => boolean; error: () => ProviderError }
+  ): Promise<ChatReply> {
     const secret = this.settings.apiKey;
-    const rawText = await readCapped(response, secret, signal);
+    const rawText = await readCapped(response, secret, signal, deadline);
 
     if (!response.ok) {
       const snippet = describeForeignText(secret, rawText);
       throw new ProviderError(
         'provider',
         `Provider returned HTTP ${response.status} at ${this.url}${snippet ? `: ${snippet}` : '.'}`,
-        response.status
+        response.status,
+        true,
+        // Classified from the whole capped body, before the diagnostic truncates it: a 400
+        // naming the JSON field is the refusal the compatibility resend exists for, and the
+        // breaker's recovery evidence needs that fact even when the message is cut short.
+        response.status === 400 && /response_format/i.test(rawText) ? 'response_format' : undefined
       );
     }
 
@@ -1189,7 +1221,8 @@ function maskJsonValue(secret: string, value: unknown): unknown {
 async function readCapped(
   response: Response,
   secret: string | undefined,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  deadline?: { expired: () => boolean; error: () => ProviderError }
 ): Promise<string> {
   const tooBig = (): ProviderError =>
     new ProviderError(
@@ -1227,6 +1260,13 @@ async function readCapped(
   }
   try {
     for (;;) {
+      // Checked every chunk, not only by the request timer: a stream whose reads are always
+      // ready resolves through microtasks and can starve the macrotask that would fire the
+      // timer, so the bound has to be enforced by the loop that consumes it.
+      if (deadline !== undefined && deadline.expired()) {
+        void reader.cancel().catch(() => undefined);
+        throw deadline.error();
+      }
       const { done, value } = await reader.read();
       if (done) break;
       if (!value) continue;

@@ -500,17 +500,23 @@ describe('provider reply handling (#24)', () => {
     let deliver!: (response: Response) => void;
     const late = new Promise<Response>((resolve) => { deliver = resolve; });
     let cancelled = false;
-    const response = new Response(
-      new ReadableStream<Uint8Array>({
-        pull(controller) {
-          controller.enqueue(new Uint8Array(8).fill(0x61));
-        },
-        cancel() {
-          cancelled = true;
-        },
-      }),
-      { status: 200 }
-    );
+    let acquired = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(8).fill(0x61));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    // A stream primed at construction makes a zero-`pull` assertion meaningless, so the
+    // reader acquisition itself is what proves the late body was never read.
+    const originalGetReader = stream.getReader.bind(stream);
+    (stream as unknown as { getReader: () => ReadableStreamDefaultReader<Uint8Array> }).getReader = () => {
+      acquired = true;
+      return originalGetReader();
+    };
+    const response = new Response(stream, { status: 200 });
 
     const { p } = providerFor(() => late, { timeoutMs: 40 });
     await assert.rejects(
@@ -521,6 +527,24 @@ describe('provider reply handling (#24)', () => {
     deliver(response);
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok(cancelled, 'the late response body must be cancelled, never read');
+    assert.ok(!acquired, 'no reader may be acquired for a response that arrived after the deadline');
+  });
+
+  test('a stream of always-ready reads cannot starve the request deadline', async () => {
+    // A read that is always ready resolves through microtasks, so the timer above never
+    // gets a turn. The read loop has to enforce the deadline itself, or a slow drip of
+    // ready bytes outlives the request budget.
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(1).fill(0x61));
+      },
+    });
+    const { p } = providerFor(() => new Response(stream, { status: 200 }), { timeoutMs: 40 });
+
+    await assert.rejects(
+      () => p.complete({ messages: [{ role: 'user', content: 'x' }] }),
+      /within 40 ms/
+    );
   });
 
   test('a multi-byte character split across chunks survives the read', async () => {

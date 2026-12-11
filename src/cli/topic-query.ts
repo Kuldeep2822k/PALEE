@@ -102,18 +102,27 @@ function resolveOneSpelling<T extends TopicMetadata>(
   const single = candidates.length === 1 ? candidates[0] : undefined;
   if (single !== undefined) return { kind: 'single', topic: single };
 
-  // #313: `next`, `plan` and `adopt` print a topic's vault path, so the learner has
-  // been handed an identifier the tool then refused. Only reached when no id or
-  // title matched anything at all — an existing id/title match is never shadowed by
-  // a path reading, and an exact path is unique by construction (`walkVault` visits a
-  // physical note once), so this can only name the one note that is there.
-  // #442 deliberately did NOT widen this to a loose basename or an extension-less
-  // path: `#313` requires `one.md`/`w/one` to stay refused for a note at `w/one.md`
-  // (a bare fragment turns every lookup into a candidate hunt, and a shared stem is
-  // ambiguous). The CLI prints the full path, so `01-python-basics.md` already resolves.
-  // The exact-path branch compares the spelling it was handed: the path the CLI
-  // printed is the path on disk, and a leading space is part of the name.
   if (!includePath) return { kind: 'none' };
+  return resolveByPath(loaded, query);
+}
+
+/**
+ * Resolves a query as the exact vault path the CLI printed for a topic.
+ *
+ * @param loaded - Topics from `loadTopics` or `loadTopicMetadata`, in load order.
+ * @param query - The spelling to compare against each topic's vault path.
+ * @returns The one note at that path, or `none`.
+ *
+ * @remarks
+ * #313: `next`, `plan` and `adopt` print a topic's vault path, so the learner has been
+ * handed an identifier the tool then refused. #442 deliberately did NOT widen this to a
+ * loose basename or an extension-less path: `one.md`/`w/one` must stay refused for a note
+ * at `w/one.md` (a bare fragment turns every lookup into a candidate hunt, and a shared
+ * stem is ambiguous). The CLI prints the full path, so `01-python-basics.md` already
+ * resolves. The comparison uses the spelling it was handed verbatim: the path the CLI
+ * printed is the path on disk, and a leading space is part of the name.
+ */
+function resolveByPath<T extends TopicMetadata>(loaded: T[], query: string): TopicQueryResolution<T> {
   const wanted = normalizeTopicPath(query);
   const byPath = loaded.filter((t) => normalizeTopicPath(t.path) === wanted);
   if (byPath.length === 0) return { kind: 'none' };
@@ -163,16 +172,32 @@ function resolveTopicQuery<T extends TopicMetadata>(
   query: string,
   rawQuery: string = query
 ): TopicQueryResolution<T> {
+  // A path-shaped spelling is resolved as a path and nothing else. `next`, `plan` and
+  // `adopt` print a vault path, so the learner pasting one means that note; a note whose
+  // title merely contains the same text is not the note they named, and a path whose note
+  // is gone must stay a refusal rather than be revived by trimming it.
+  if (isPathShaped(rawQuery)) return resolveByPath(loaded, rawQuery);
   const typed = resolveOneSpelling(loaded, rawQuery, true);
   if (typed.kind !== 'none' || rawQuery === query) return typed;
-  // A path-shaped query that did not resolve stays refused. That covers both a query with
-  // a separator and a bare note filename, since a root-level note's path is just its name.
-  // No topic id or title this CLI prints back as a query has either shape, so the learner
-  // pasted a path whose note is gone — falling back to an id or title match would record
-  // state against a note they never named. Padding a real id or title still resolves.
-  const trimmed = normalizeTopicPath(query);
-  if (trimmed.includes('/') || /\.md$/i.test(trimmed)) return { kind: 'none' };
+  // The trimmed fallback exists for a shell that padded a real id or title. It never
+  // matches a path: that spelling was already refused above.
   return resolveOneSpelling(loaded, query, false);
+}
+
+/**
+ * True when a query has the shape of a vault path rather than of an id or title.
+ *
+ * @param value - The spelling a learner typed
+ * @returns True for a query carrying a separator or ending in `.md`
+ *
+ * @remarks
+ * A root-level note's path is just its filename, so the `.md` suffix has to count as a
+ * path shape too — otherwise removing that note would let the trimmed fallback select
+ * whatever other note carries the same text.
+ */
+function isPathShaped(value: string): boolean {
+  const folded = normalizeTopicPath(value.trim());
+  return folded.includes('/') || /\.md$/i.test(folded);
 }
 
 export { normalizeTopicOption, resolveTopicQuery };

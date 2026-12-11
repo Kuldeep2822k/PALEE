@@ -137,11 +137,10 @@ describe('topic path resolution (#313)', () => {
     );
   });
 
-  test('an exact path match never shadows an id or title that already matched', async () => {
-    // `notes/keep.md` is the path of the SECOND note; the first note's title merely
-    // contains that string. ID/title precedence means the query resolves to the note
-    // the lookup already answered for — the path branch is a last resort, so adding
-    // it cannot move an existing resolution.
+  test('a path-shaped query resolves the note at that path, not a title containing it', async () => {
+    // `notes/keep.md` is the vault path of the second note, and the first note's title also
+    // contains that text. A pasted path names the note at that path: letting a title answer
+    // for it is how a stale paste writes to the wrong note (the #548 A13 report).
     const files = {
       'a.md': note('Everything about notes/keep.md', 'T-keeper'),
       'notes/keep.md': note('Kept Separate', 'T-kept'),
@@ -149,15 +148,15 @@ describe('topic path resolution (#313)', () => {
     await runInTempVault(files, async (vaultPath) => {
       const loaded = loadTopics(vaultPath);
       const resolution = resolveTopicQuery(loaded, 'notes/keep.md');
-      assert.strictEqual(resolution.kind === 'single' ? resolution.topic.palee_id : resolution.kind, 'T-keeper');
+      assert.strictEqual(resolution.kind === 'single' ? resolution.topic.palee_id : resolution.kind, 'T-kept');
 
       const keeperBefore = fs.readFileSync(path.join(vaultPath, 'a.md'), 'utf8');
       const keptBefore = fs.readFileSync(path.join(vaultPath, 'notes', 'keep.md'), 'utf8');
       const output = await captureOutput(() => reviewCommand('notes/keep.md', '5'));
-      assert.match(output, /Review recorded for Everything about notes\/keep\.md/, output);
+      assert.match(output, /Review recorded for Kept Separate/, output);
       assert.strictEqual(process.exitCode ?? 0, 0, output);
-      assert.notStrictEqual(fs.readFileSync(path.join(vaultPath, 'a.md'), 'utf8'), keeperBefore);
-      assert.strictEqual(fs.readFileSync(path.join(vaultPath, 'notes', 'keep.md'), 'utf8'), keptBefore);
+      assert.strictEqual(fs.readFileSync(path.join(vaultPath, 'a.md'), 'utf8'), keeperBefore);
+      assert.notStrictEqual(fs.readFileSync(path.join(vaultPath, 'notes', 'keep.md'), 'utf8'), keptBefore);
     });
   });
 
@@ -240,34 +239,40 @@ describe('topic path resolution (#313)', () => {
   });
 
   test('a stale padded path is refused, not retargeted onto a note whose title carries it', async () => {
-    // The learner pastes the path a previous run printed and that note has since moved. The
-    // trimmed spelling is no note's path, but another note's title contains it, so the
-    // id/title fallback would write there — a path-shaped query stays refused instead.
-    await runInTempVault({ 'b.md': note('note.md reference', 'T-other') }, async (vaultPath) => {
-      const loaded = loadTopics(vaultPath);
-      assert.strictEqual(
-        resolveTopicQuery(loaded, 'notes/alpha.md', ' notes/alpha.md').kind,
-        'none',
-        'the fallback must not resolve an exact path that no longer exists'
-      );
-      // A root-level note's path is just its name, so the filename alone has to be
-      // recognised as a path too, or removing that note would slide onto this one.
-      assert.strictEqual(
-        resolveTopicQuery(loaded, 'note.md', ' note.md').kind,
-        'none',
-        'the fallback must not resolve a bare note filename that no longer exists'
-      );
+    // The learner pastes the path a previous run printed and that note has since moved. Each
+    // note below carries the queried text in its *title*, so a resolution would write to it;
+    // a path-shaped query is resolved only as a path and stays refused instead.
+    await runInTempVault(
+      {
+        'b.md': note('notes/alpha.md reference', 'T-nested'),
+        'c.md': note('notes/alpha notes', 'T-partial'),
+        'd.md': note('note.md reference', 'T-other'),
+      },
+      async (vaultPath) => {
+        const loaded = loadTopics(vaultPath);
+        for (const [query, raw, why] of [
+          ['notes/alpha.md', ' notes/alpha.md', 'a nested path that no longer exists'],
+          ['notes/alpha', ' notes/alpha', 'a separator-bearing path with no suffix'],
+          ['note.md', ' note.md', 'a bare note filename that no longer exists'],
+        ] as const) {
+          assert.strictEqual(
+            resolveTopicQuery(loaded, query, raw).kind,
+            'none',
+            `the fallback must not resolve ${why}`
+          );
+        }
 
-      const before = fs.readFileSync(path.join(vaultPath, 'b.md'), 'utf8');
-      const output = await captureOutput(() => reviewCommand(' notes/alpha.md', '5'));
-      assert.match(output, /No topic found matching/, output);
-      assert.strictEqual(process.exitCode, 2, output);
-      assert.strictEqual(
-        fs.readFileSync(path.join(vaultPath, 'b.md'), 'utf8'),
-        before,
-        'the note whose title carries the path must not be written'
-      );
-    });
+        const before = fs.readFileSync(path.join(vaultPath, 'b.md'), 'utf8');
+        const output = await captureOutput(() => reviewCommand(' notes/alpha.md', '5'));
+        assert.match(output, /No topic found matching/, output);
+        assert.strictEqual(process.exitCode, 2, output);
+        assert.strictEqual(
+          fs.readFileSync(path.join(vaultPath, 'b.md'), 'utf8'),
+          before,
+          'the note whose title carries the path must not be written'
+        );
+      }
+    );
   });
 
   test('a path whose name begins with a space resolves to that note, not to the trimmed spelling', async () => {
