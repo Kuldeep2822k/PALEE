@@ -30,10 +30,10 @@ A session represents an active period of study focused on a single PALEE topic. 
 
 When running commands that require an active study target (`start`, `draft`, `end`), PALEE resolves the target topic with `resolveSessionTopicResolution()` [src/cli/session.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/session.ts):
 
-1. **CLI Flag Resolution**: An explicit `--topic <query>` is resolved against the vault through the shared `resolveTopicQuery` resolver that `review` and `assess` use — in this order: exact `palee_id`; exact (case-insensitive) title; a unique ID or title substring (several matches are an ambiguity, not a path lookup); then the exact vault path (the identifier `next` and `plan` print, #313) as the last resort. The session is then recorded against that topic's canonical `palee_id`, never the raw argument (#302).
+1. **Explicit topic.** Start, draft and end try exact ID, exact case-insensitive title, exact normalized vault path, then a case-insensitive ID/title substring. End checks recorded identity before substrings. Multiple matches at the decisive step exit 2. The session stores the canonical topic ID.
 2. **Sentinel**: A `--topic` of `(none)` (whitespace tolerated) means "no topic" and is not looked up.
 3. **Canonical Marker**: With no flag, `.palee/active-session.md` — the in-progress marker — names the session's topic. It is not re-resolved: refusing to end a session because its note was renamed or deleted since the session started would discard recorded work. `hot.md`'s `active_topic` is the fallback only for a vault that predates the marker; as a derived view it never overrides a marker that names a session.
-4. **Refusal**: A `--topic` that matches no topic, or matches several, terminates with exit code `2` and lists the candidates (the same refusal `review` gives for the identical string). A `start`/`draft`/`end` with neither a flag nor an active topic terminates with exit code `2`; a refused `start` creates no new active session and prints no success banner (#546).
+4. **Refusal**: A `--topic` that matches no topic, or matches several, terminates with exit code `2` and lists the candidates. A `start`/`draft`/`end` with neither a flag nor an active topic terminates with exit code `2`; a refused `start` creates no new active session and prints no success banner (#546).
 
 ---
 
@@ -137,7 +137,19 @@ Concludes the study period, calculates actual elapsed time, and formalizes the s
 - Deletes the draft checkpoints this session consumed via storage helper `deleteTopicDrafts(vaultPath, topicId, draftPaths, expectedFingerprints)` — the exact checkpoints the session note records above. Each fingerprint comes from the session's scan and is rechecked under the target lock before deletion. A draft created or refreshed after that scan survives for the session that holds it, and a draft whose target lock a live writer holds is left in place and reported with `⚠` rather than counted as deleted.
 - Executes `rebuildHotAndIndex()` to refresh `hot.md` and `index.md`.
 - A retried `session end` whose completion note already exists acknowledges it instead of minting a second note: the ended topic is cleared from `hot.md`, and the marker is removed only if it still names that session (the clear is a compare-and-delete under the marker lock). The checkpoints the note names that still exist are left in place and reported with a `⚠`: the note records their markers, not their notes, so they remain the learner's copy for Save recovery. The completion note itself is write-once: a second writer at the same session ID conflicts and takes the acknowledgement path instead of replacing the committed note.
-- A marker whose clear was skipped because a live writer held its lock is left in place with a `⚠` warning; the retry above finishes the clear. A later `session start` on another topic carries a completed-but-unacknowledged marker's session ID into `hot.md` as `last_session`, so the old end's retry can still find and acknowledge its note after the marker is replaced. Retry that pending end with `palee session end --topic <old-topic>` before ending the new topic; ending the new topic acknowledges the new session's note, never the old one. The retry checks exact recorded-session identity before a fuzzy live match, so a deleted topic's ID is not bound to a live successor whose ID or title merely contains it; an exact live ID, exact live title, or exact live path still wins, and an ambiguous exact title stays ambiguous. An old completion is identified by `last_session` while that still names it, or by a checkpoint revision the note recorded that is still retained. Once `last_session` has moved and no checkpoint remains, `--topic <old-id>` may resolve a live topic by substring, or by an exact live title equal to the old ID; check live IDs and titles for any exact or substring match before retrying a deleted topic in that state; if a live topic could match, do not retry the old ID. The retry acknowledges the newest completion for the topic that still has a retained checkpoint; only when none does, it acknowledges the newest completion identified by `last_session`. If the old topic still has an **unconsumed** draft checkpoint, the retry is refused (exit `2`) instead of becoming a new draft-only session: the checkpoint is never deleted by a historical retry because the note records only its marker, not its notes. Run `palee session start --interactive` to Save the checkpoint (which preserves its notes) or Discard it, then retry the end. Saving first writes a second completion for the same topic; a later retry then acknowledges the newest completion, and the older one stays recorded even though that run does not acknowledge it — exact topic identity cannot distinguish two completions once no checkpoint remains.
+- If marker cleanup is deferred, retry with the completion ID. Find it in `palee session list` or the original note under `.palee/sessions/`. Omit the filename extension.
+
+#### Recover a recorded end
+
+```bash
+palee session end --session S-20260814T120000-1234abcd --json
+```
+
+This returns `already_recorded` for that ID, preserves checkpoints and leaves any replacement session active. It works after Save changes `last_session` or the topic note disappears. Use it only with `end`, without `--topic` or `--interactive`. An invalid or missing completion exits 2.
+
+A topic identifies a subject that may have several completions. For `end --topic`, an exact live ID, title or vault path takes precedence over recorded history. A retained revision can identify an older completion. The `last_session` link alone authorizes acknowledgement only while a different topic is active. After a clean end, repeating the topic exits 2. A matching markerless legacy topic remains live. Incomplete history reads stop a fuzzy lookup. Use the session ID when the original completion matters, especially after Save.
+
+When the topic has a prior completion and an unsaved checkpoint but no matching live marker, topic-based end refuses with exit 2. This includes a fresh draft after an earlier clean end. Start a session before drafting again to establish a new live marker. Run `palee session start --interactive` to Save the text or deliberately Discard it. Ordinary end records checkpoint references only. Save first if you need the text.
 
 ```bash
 # Finalize the current study session
@@ -168,7 +180,8 @@ The following table lists all supported arguments and options for `palee session
 | :--- | :--- | :--- | :--- | :--- |
 | `<action>` | `string` | **Required** | Session action to perform: `start`, `draft`, `end`, or `list`. | `palee session start` |
 | `-i, --interactive` | `boolean` | `false` | Enable interactive prompt mode for draft recovery during `palee session start`. | `palee session start -i` |
-| `--topic <query>` | `string` | `undefined` | Target topic, resolved against the vault like `review`'s argument: exact `palee_id`, exact title, a unique ID/title substring, then the exact vault path as a last resort. Overrides the active-session marker (`hot.md` is the pre-marker fallback); `(none)` selects no topic. | `palee session end --topic "T-01"` |
+| `--topic <query>` | `string` | `undefined` | Exact ID, exact title, exact vault path, then ID/title substring. End checks recorded identity before substrings. | `palee session end --topic "T-01"` |
+| `--session <id>` | `string` | `undefined` | Acknowledge one completed session. End only, incompatible with `--topic` and `--interactive`. | `palee session end --session S-20260814T120000-1234abcd` |
 | `--json` | `boolean` | `false` | Output results as structured JSON. Every action answers exactly one document on stdout — `start` → `status: "started"`, `draft` → `"drafted"`, `end` → `"recorded"` or `"already_recorded"`, `list` → `{confirmed, drafts, total_confirmed, total_drafts}`, and unconfirmed checkpoints on `start` → `"drafts_pending"` — while refusals put `{error}` on `stderr` at exit `2`. Per-line notices and warnings are fields inside the document (`consumed_drafts`, `warnings`), never prose above it, so `2>&1` stays parseable. | `palee session start --json` |
 
 ---
@@ -180,6 +193,7 @@ All session metadata is isolated within the `.palee/` directory at the vault roo
 ```text
 <vaultPath>/
 ├── .palee/
+│   ├── active-session.md          # Canonical in-progress session
 │   ├── hot.md                     # Active working memory, topic context & started_at
 │   ├── index.md                   # Chronological session index
 │   └── sessions/
@@ -205,7 +219,8 @@ All session metadata is isolated within the `.palee/` directory at the vault roo
 | Exit | Behavior |
 | :---: | :--- |
 | 0 | Session action (`start`, `draft`, `end`, `list`) completed successfully. A draft that `session end` kept because its lock is held, it changed after the scan, it could not be verified, or it no longer names the topic is **not** a failure: it is reported with its own `⚠` line (a `warnings[]` entry under `--json`) and the run stays `0`. |
-| 1 | `session end` recorded the session note but a follow-up write partially failed: a draft checkpoint could not be read, parsed (malformed YAML), or unlinked, or `hot.md`'s active-session marker could not be cleared (an OCC conflict on that clear is reported as exit 4). Human mode prints the reason as a warning; under `--json` stdout still carries the `status: "recorded"` document, with the reason in `warnings[]` and the count in `draft_cleanup_failures`. |
-| 2 | Vault path not configured, a `--topic` that resolves to no topic or to several (every candidate is listed), missing `--topic` for `start`/`draft`/`end` when no active topic exists (a refused `start` creates no new active session and prints no banner, so a following `end` still reports no active session — #546), unconfirmed drafts blocking non-interactive `session start`, an interactive recovery that could not retire a draft (its target lock is held by another process, or the draft changed during Save), or unknown action specified. |
-| 4 | OCC conflict during session note write or `hot.md` update (`isConflictError`). |
-| 5 | Unexpected runtime exception or storage boundary violation error. |
+| 1 | A recorded end had draft cleanup failures, or acknowledgement could not read its checkpoint list. A busy `.palee/active-session.md` lock defers marker removal with a warning and keeps exit 0. |
+| 2 | Invalid or missing `--session` target, incompatible options, ambiguous unsaved checkpoints, vault path not configured, a `--topic` that resolves to no topic or to several (every candidate is listed), missing `--topic` for `start`/`draft`/`end` when no active topic exists (a refused `start` creates no new active session and prints no banner, so a following `end` still reports no active session — #546), unconfirmed drafts blocking non-interactive `session start`, an interactive recovery that could not retire a draft (its target lock is held by another process, or the draft changed during Save), or unknown action specified. |
+| 3 | Vault containment refusal, including a linked session or checkpoint outside the vault. |
+| 4 | Session coordination lock conflict or per-file lock or fingerprint conflict. |
+| 5 | Unexpected runtime or I/O failure. |

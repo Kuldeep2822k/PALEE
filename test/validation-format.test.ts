@@ -120,6 +120,13 @@ describe('Human formatter (#25)', () => {
 });
 
 describe('JSON formatter (#25)', () => {
+  test('escapes C1 and bidi bytes while preserving decoded messages', () => {
+    const message = 'note\u009b\u202e';
+    const raw = formatJson([{ ...ERROR_ISSUE, message }], { topicCount: 1, fileCount: 1 });
+    assert.doesNotMatch(raw, /[\u009b\u202e]/u);
+    assert.strictEqual(JSON.parse(raw).errors[0].message, message);
+  });
+
   test('preserves documented contract keys on a clean vault', () => {
     const payload = formatJson([], { topicCount: 3, fileCount: 7 });
     const data = JSON.parse(payload);

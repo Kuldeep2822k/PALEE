@@ -1,3 +1,4 @@
+import { acquireSessionState, rebuildUnderSessionLock, isConfirmedSession } from '../storage/hot-index';
 import readline from 'readline';
 import { loadConfig } from './config';
 import { isJsonOutput, emitError } from './onboarding';
@@ -14,12 +15,12 @@ import { ExitCode, exitCodeFor } from './exit-codes';
 import fs from 'fs';
 import path from 'path';
 import {
+  isContainmentError,
   loadTopics,
   getDrafts,
   getTopicDrafts,
   deleteTopicDrafts,
   resetHotMemory,
-  rebuildHotAndIndex,
   updateHotMemory,
   readHotMemory,
   captureHotMemoryExpectation,
@@ -53,7 +54,7 @@ import { DraftRecoveryAction, SessionOptions } from '../types';
  * topics share has to be narrowed to one of the listed candidates.
  */
 export type SessionTopicOutcome =
-  | { kind: 'topic'; topicId: string; recorded?: boolean }
+  | { kind: 'topic'; topicId: string }
   | { kind: 'none' }
   | { kind: 'not-found'; query: string }
   | { kind: 'ambiguous'; query: string; candidates: LoadedTopic[] };
@@ -79,12 +80,9 @@ function isSessionTopicFailure(outcome: SessionTopicOutcome): outcome is Session
  * @returns The full resolution: a topic ID, or the reason the argument could not
  * be turned into one
  * @remarks
- * An explicit `--topic` is resolved the same way `review` and `assess` resolve
- * their topic argument — through {@link resolveTopicQuery} — so the session is
- * recorded against the topic's canonical `palee_id` and a query naming nothing
- * (or several things) is refused instead of being written out verbatim (#302).
- * A query matching one topic exactly also matches a title, so
- * `session start --topic "Recursion"` records whatever ID that title resolves to.
+ * Session actions use {@link resolveTopicQuery} for ID and title matching.
+ * An exact vault path precedes substring candidates. End can also recognize
+ * the ID of a deleted topic from history before selecting a fuzzy candidate.
  *
  * When `--topic` is omitted, the canonical `active-session.md` marker decides and
  * `hot.md` is the fallback for vaults that predate it. The marker's topic is *not*
@@ -106,32 +104,22 @@ function resolveSessionTopicResolution(
   const trimmed = typeof explicitTopic === 'string' ? explicitTopic.trim() : '';
   if (trimmed.length > 0) {
     if (trimmed.toLowerCase() === '(none)') return { kind: 'none' };
-    const resolution = resolveTopicQuery(loadTopics(vaultPath), trimmed);
-    // A recorded completion outranks a *fuzzy* live match. A deleted topic's ID
-    // can be the unique substring of a live successor, and binding the retry to
-    // that successor would end it and delete its draft instead of acknowledging
-    // the old note. Exact live identity — an ID, or a title — still wins: that
-    // topic exists, and an ambiguous exact title stays ambiguous rather than
-    // being resolved through history.
-    const titleMatches = (candidate: LoadedTopic): boolean =>
-      typeof candidate.title === 'string' && candidate.title.trim().toLowerCase() === trimmed.toLowerCase();
-    const exactLiveId = resolution.kind === 'single' && resolution.topic.palee_id === trimmed;
-    const exactLiveTitle =
-      resolution.kind === 'single' ? titleMatches(resolution.topic) : false;
-    const ambiguousExactTitle =
-      resolution.kind === 'ambiguous' ? resolution.candidates.some(titleMatches) : false;
-    // An exact live path is identity too: the identifier `next`/`plan` print must
-    // not be shadowed by a historical note whose stored ID happens to look like
-    // that path.
-    const exactLivePath = resolution.kind === 'single'
-      && typeof resolution.topic.path === 'string'
-      && normalizeTopicPath(resolution.topic.path) === normalizeTopicPath(trimmed);
-    if (
-      options.allowRecordedSessionRetry &&
-      !exactLiveId && !exactLiveTitle && !ambiguousExactTitle && !exactLivePath
-    ) {
-      const recorded = recordedRetryTopic(vaultPath, trimmed);
-      if (recorded) return { kind: 'topic', topicId: recorded, recorded: true };
+    const topics = loadTopics(vaultPath);
+    const resolution = resolveTopicQuery(topics, trimmed);
+    // An explicit ID must remain unambiguous even when it names the marker.
+    const candidates = resolution.kind === 'ambiguous' ? resolution.candidates
+      : resolution.kind === 'single' ? [resolution.topic] : [];
+    const exact = candidates.some(t => t.palee_id === trimmed || t.title.toLowerCase() === trimmed.toLowerCase());
+    if (!exact) {
+      // Session actions must agree on the path printed by next/plan, even when
+      // another ID happens to contain that path.
+      const paths = topics.filter(t => normalizeTopicPath(t.path) === normalizeTopicPath(trimmed));
+      if (paths.length > 1) return { kind: 'ambiguous', query: trimmed, candidates: paths };
+      if (paths[0]) return { kind: 'topic', topicId: paths[0].palee_id };
+      if (options.allowRecordedSessionRetry) {
+        if (readActiveSession(vaultPath)?.topic_id === trimmed) return { kind: 'topic', topicId: trimmed };
+        if (hasRecordedTopic(vaultPath, trimmed)) return { kind: 'topic', topicId: trimmed };
+      }
     }
     if (resolution.kind === 'none') {
       // #313: an explicit `--topic` that names the in-flight session's stored
@@ -362,7 +350,8 @@ async function acknowledgeRecordedSession(
   jsonMode: boolean,
   warn: (text: string) => void,
   warnings: string[],
-  target: VaultTarget
+  target: VaultTarget,
+  exactRetry = false
 ): Promise<void> {
   // A markerless vault keeps its active topic only in hot.md. Acknowledging an
   // unrelated completed topic must not erase it: the rebuild derives
@@ -372,10 +361,8 @@ async function acknowledgeRecordedSession(
   try {
     if (readActiveSession(vaultPath) === null) {
       const before = readHotMemory(vaultPath);
-      const active = before.frontmatter && typeof before.frontmatter.active_topic === 'string'
-        ? before.frontmatter.active_topic.trim()
-        : '';
-      if (active.length > 0 && active !== topicId) {
+      const active = resolveActiveTopic(before);
+      if (active && (exactRetry || active !== topicId)) {
         legacyActive = {
           topic: active,
           startedAt: before.frontmatter && typeof before.frontmatter.started_at === 'string'
@@ -392,7 +379,7 @@ async function acknowledgeRecordedSession(
   // newer same-topic start may already own the marker, and its projection must
   // survive an older end that lost that race. `last_session` is re-derived from
   // the scan (the completed note is the newest session).
-  await rebuildHotAndIndex(vaultPath, {
+  await rebuildUnderSessionLock(vaultPath, {
     endingTopicId: topicId,
     endingSessionId: sessionId,
     ...(legacyActive
@@ -412,6 +399,7 @@ async function acknowledgeRecordedSession(
     for (const entry of recorded) {
       // The note can name a checkpoint that was already removed (a completed
       // Save); only still-existing checkpoints are reported.
+      assertContainedInVault(vaultPath, entry.path);
       if (!fs.existsSync(entry.path)) continue;
       const name = sanitizeForDisplay(path.basename(entry.path));
       warn(
@@ -419,6 +407,7 @@ async function acknowledgeRecordedSession(
       );
     }
   } catch (err: unknown) {
+    if (isContainmentError(err)) throw err;
     process.exitCode = ExitCode.PartialImport;
     warn(
       `⚠ Warning: the completed session's note could not be read to list its checkpoints ` +
@@ -479,11 +468,11 @@ function findRecordedSessionBehindHot(vaultPath: string, topicId: string): strin
     const hot = readHotMemory(vaultPath);
     const fm = hot.frontmatter;
     if (!fm) return null;
-    const activeTopic = typeof fm.active_topic === 'string' ? fm.active_topic.trim() : '';
+    const activeTopic = resolveActiveTopic(hot);
     // The link only means "displaced" while hot.md points at another topic; a
     // cleared active_topic is the normal post-end state and must not turn every
     // repeated end into a success.
-    if (activeTopic.length === 0 || activeTopic === topicId) return null;
+    if (!activeTopic || activeTopic === topicId) return null;
     const lastSessionId = typeof fm.last_session === 'string' ? fm.last_session.trim() : '';
     if (!lastSessionId || !hasCompletedSession(vaultPath, lastSessionId)) return null;
     const notePath = path.join(vaultPath, '.palee', 'sessions', `${lastSessionId}.md`);
@@ -537,7 +526,8 @@ function hasRetainedCheckpointRevision(vaultPath: string, sessionId: string, top
       // A completed note is not a checkpoint, whatever its filename says.
       if (frontmatter?.status === 'completed') return false;
       return frontmatter?.topic_id === topicId && computeFingerprint(content) === entry.fingerprint;
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       return false;
     }
   });
@@ -556,104 +546,57 @@ function completedSessionTopic(vaultPath: string, sessionId: string): string | n
     const notePath = path.join(vaultPath, '.palee', 'sessions', `${sessionId}.md`);
     assertContainedInVault(vaultPath, notePath);
     const { frontmatter } = parseFrontmatter(fs.readFileSync(notePath, 'utf8'));
-    return frontmatter?.status === 'completed' && typeof frontmatter.topic_id === 'string'
-      ? frontmatter.topic_id
-      : null;
-  } catch {
-    return null;
+    return isConfirmedSession(frontmatter) && frontmatter.session_id === sessionId &&
+      frontmatter.status === 'completed' && typeof frontmatter.topic_id === 'string'
+      ? frontmatter.topic_id : null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
   }
 }
 
-/**
- * Resolves an `end` retry against the recorded completion its query names.
- *
- * @param vaultPath - Absolute path to the Obsidian vault root
- * @param query - The explicit `--topic` argument, trimmed
- * @returns The topic ID when hot.md's `last_session` is a completed note for it
- * @remarks
- * The recorded identity is an exact topic-ID match, not a fuzzy live lookup: a
- * deleted topic's ID can otherwise be a unique substring of a live successor and
- * bind the retry to the wrong session.
- */
-function recordedRetryTopic(vaultPath: string, query: string): string | null {
+// History can identify the requested topic without authorizing acknowledgement.
+// The end handler checks displacement and live legacy ownership separately.
+function hasRecordedTopic(vaultPath: string, query: string): boolean {
+  let last: string | null = null;
+  let failure: Error | undefined;
   try {
-    // An unreadable hot.md must not skip the retained-checkpoint evidence: that
-    // history is what keeps a fuzzy live match from taking the retry.
-    let lastSessionId = '';
-    try {
-      const hot = readHotMemory(vaultPath);
-      lastSessionId = hot.frontmatter && typeof hot.frontmatter.last_session === 'string'
-        ? hot.frontmatter.last_session.trim()
-        : '';
-      if (completedSessionTopic(vaultPath, lastSessionId) === query) return query;
-    } catch {
-      // Fall through to the retained-checkpoint scan.
-    }
-    // A newer save can move last_session off the pending note. The old note is
-    // still identifiable by an exact completed topic-ID match plus a checkpoint
-    // revision it recorded that remains on disk — the same fallback the retry
-    // itself uses, consulted here so a fuzzy live successor cannot take the
-    // query first.
-    const sessionsDir = containedSessionsDir(vaultPath);
-    for (const file of fs.readdirSync(sessionsDir)) {
-      if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
-      const sessionId = file.slice(0, -3);
-      let frontmatter: Record<string, unknown> | null = null;
-      try {
-        const notePath = path.join(sessionsDir, file);
-        assertContainedInVault(vaultPath, notePath);
-        frontmatter = parseFrontmatter(fs.readFileSync(notePath, 'utf8')).frontmatter;
-      } catch {
-        continue;
-      }
-      if (
-        frontmatter?.status === 'completed' &&
-        frontmatter.topic_id === query &&
-        hasRetainedCheckpointRevision(vaultPath, sessionId, query)
-      ) {
-        return query;
-      }
-    }
-    return null;
-  } catch {
-    return null;
+    const id = readHotMemory(vaultPath).frontmatter?.last_session;
+    if (typeof id === 'string' && completedSessionTopic(vaultPath, id) === query) last = id;
+  } catch (error) {
+    failure = error instanceof Error ? error : new Error(String(error));
   }
+  const pending = findPendingCompletion(vaultPath, query);
+  if (pending || last) return true;
+  if (failure) throw failure;
+  return false;
 }
 
-/**
- * Finds a completed note for `topicId` whose recorded checkpoints are still on disk.
- *
- * @param vaultPath - Absolute path to the Obsidian vault root
- * @param topicId - Topic whose pending completion should be found
- * @returns The newest such session ID, or `null`
- * @remarks
- * This is the retry link that survives `last_session` moving on: saving a newer
- * draft note re-derives `hot.md` and points `last_session` at the newer session,
- * so an older completion whose checkpoints were retained can only be recognized
- * by the files its own note records.
- */
-function findPendingCompletion(vaultPath: string, topicId: string): string | null {
-  const sessionsDir = containedSessionsDir(vaultPath);
-  if (!fs.existsSync(sessionsDir)) return null;
-  let best: { id: string; started: number } | null = null;
-  for (const file of fs.readdirSync(sessionsDir)) {
-    if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
-    const sessionId = file.slice(0, -'.md'.length);
-    try {
-      const notePath = path.join(sessionsDir, file);
-      assertContainedInVault(vaultPath, notePath);
-      const { frontmatter } = parseFrontmatter(fs.readFileSync(notePath, 'utf8'));
-      if (frontmatter?.status !== 'completed' || frontmatter.topic_id !== topicId) continue;
-      const pending = hasRetainedCheckpointRevision(vaultPath, sessionId, topicId);
-      if (!pending) continue;
-      const startedMs = Date.parse(typeof frontmatter.started_at === 'string' ? frontmatter.started_at : '');
-      const rank = Number.isNaN(startedMs) ? 0 : startedMs;
-      if (best === null || rank > best.started) best = { id: sessionId, started: rank };
-    } catch {
-      // An unreadable note cannot prove a pending completion.
-    }
+/** A retained revision outranks a newer Save that moved last_session. */
+function findPendingCompletion(vaultPath: string, topicId: string, anyCompletion = false): string | null {
+  const dir = containedSessionsDir(vaultPath);
+  let files: string[];
+  try {
+    files = fs.readdirSync(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
   }
-  return best === null ? null : best.id;
+  let best: { id: string; started: number } | null = null;
+  for (const file of files.sort()) {
+    if (!/^S-[\w-]+\.md$/.test(file)) continue;
+    const id = file.slice(0, -3);
+    const note = path.join(dir, file);
+    assertContainedInVault(vaultPath, note);
+    const { frontmatter: fm } = parseFrontmatter(fs.readFileSync(note, 'utf8'));
+    if (!isConfirmedSession(fm) || fm.session_id !== id || fm.status !== 'completed' || fm.topic_id !== topicId) continue;
+    if (anyCompletion) return id;
+    if (!hasRetainedCheckpointRevision(vaultPath, id, topicId)) continue;
+    const parsed = Date.parse(String(fm.started_at));
+    const started = Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
+    if (!best || started >= best.started) best = { id, started };
+  }
+  return best?.id ?? null;
 }
 
 /**
@@ -675,6 +618,7 @@ function findPendingCompletion(vaultPath: string, topicId: string): string | nul
  * ```
  */
 async function sessionCommand(action: string, options: SessionOptions = {}): Promise<void> {
+  let stateLock: Awaited<ReturnType<typeof acquireSessionState>> | undefined;
   try {
     const config = loadConfig();
     const jsonMode = isJsonOutput(options);
@@ -692,6 +636,20 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
     const target = resolveVaultTarget(config, { json: jsonMode, echo: action !== 'list' });
     if (!target) return;
     const vaultPath = target.vaultPath;
+
+    const sessionIdArg = options.session?.trim();
+    if (sessionIdArg !== undefined) {
+      if (action !== 'end' || options.topic !== undefined || options.interactive) {
+        emitError('Use session end --session <id> without --topic or --interactive.', options);
+        process.exitCode = ExitCode.Usage;
+        return;
+      }
+      if (!/^S-[\w-]+$/.test(sessionIdArg)) {
+        emitError('Invalid session ID. Use the S- identifier without the .md extension.', options);
+        process.exitCode = ExitCode.Usage;
+        return;
+      }
+    }
 
     if (action === 'start') {
       const drafts = getDrafts(vaultPath);
@@ -859,6 +817,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         return;
       }
 
+      stateLock = await acquireSessionState(vaultPath);
       // Check / rebuild hot memory.
       //
       // WS7-004: `rebuildHotAndIndex` followed by `updateHotMemory` wrote
@@ -873,6 +832,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       const hotPath = path.join(vaultPath, '.palee', 'hot.md');
       const hotExisted = fs.existsSync(hotPath);
       const hotRead = readHotMemory(vaultPath);
+      let initialHotExpectation = hotRead.expectation ?? captureHotMemoryExpectation(vaultPath);
       let derived: DerivedHotState | null = null;
 
       if (hotRead.state === 'missing') {
@@ -887,15 +847,12 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       } else if (hotRead.state === 'corrupt' || hotRead.state === 'schema-invalid') {
         warn('Corrupt hot memory detected. Rebuilding...');
         await resetHotMemory(vaultPath);
+        initialHotExpectation = captureHotMemoryExpectation(vaultPath);
         derived = deriveHotState(vaultPath);
       }
 
-      // The snapshot that supplies `last_session` also owns the first write.
-      let initialHotExpectation = hotRead.expectation ?? captureHotMemoryExpectation(vaultPath);
       let { frontmatter, body } = hotRead;
       if (derived) {
-        // The rebuild/reset replaced the file; bind the write to that state.
-        initialHotExpectation = captureHotMemoryExpectation(vaultPath);
         // The file on disk is being replaced by the single write below; these are
         // exactly the fields the rebuild would have derived into it, so the
         // resolution, the already-active warning and the started_at preservation
@@ -947,7 +904,8 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
             derived.lastSessionId,
             derived.activeTopicId,
             derived.body,
-            derived.startedAt
+            derived.startedAt,
+            initialHotExpectation
           );
         }
         emitError('No topic to start. Specify --topic <topic-id>.', options);
@@ -1270,22 +1228,15 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         // canonical marker wins when it names this session; hot.md is the
         // fallback for a vault with no marker, and is ignored when it names a
         // different topic (a start that only published its hot.md write).
-        const hot = readHotMemory(vaultPath);
-        const fm = hot.frontmatter;
         const marker = readActiveSession(vaultPath);
-        const markerStart = marker?.topic_id === topicId ? marker.started_at : undefined;
-        const hotStart = fm && fm.active_topic === topicId && typeof fm.started_at === 'string'
-          ? fm.started_at.trim()
-          : '';
-        const candidate = typeof markerStart === 'string' && markerStart.trim().length > 0
-          ? markerStart.trim()
-          : hotStart;
-        if (candidate.length > 0 && !Number.isNaN(new Date(candidate).getTime())) {
-          const parsedCandidate = new Date(candidate).getTime();
-          const nowMs = Date.now();
-          if ((nowMs - parsedCandidate) <= 24 * 60 * 60 * 1000 && parsedCandidate <= nowMs) {
-            draftStart = candidate;
-          }
+        const now = Date.now();
+        const usable = (value: unknown): value is string =>
+          typeof value === 'string' && Date.parse(value) <= now && Date.parse(value) >= now - 86400000;
+        if (marker?.topic_id === topicId && usable(marker.started_at)) {
+          draftStart = marker.started_at.trim();
+        } else {
+          const fm = readHotMemory(vaultPath).frontmatter;
+          if (fm?.active_topic === topicId && usable(fm.started_at)) draftStart = fm.started_at.trim();
         }
       } catch {
         // ignore read error
@@ -1321,20 +1272,27 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
     }
 
     if (action === 'end') {
+      // Reject an escaping sessions directory before creating any locks.
+      containedSessionsDir(vaultPath);
+      stateLock = await acquireSessionState(vaultPath);
+      if (sessionIdArg !== undefined) {
+        const topic = completedSessionTopic(vaultPath, sessionIdArg);
+        if (!topic) {
+          emitError('No matching completed session. Check the ID with "palee session list".', options);
+          process.exitCode = ExitCode.Usage;
+          return;
+        }
+        await acknowledgeRecordedSession(vaultPath, topic, sessionIdArg, jsonMode, warn, warnings, target, true);
+        return;
+      }
       // A failed index rebuild can leave `hot.md` with its active topic already
       // cleared while the active-session marker survives. Recover the topic from
       // that marker so the retried end reaches `already_recorded` instead of
       // reporting "no active session".
       const activeSession = readActiveSession(vaultPath);
-      // The marker's topic is trusted state: a retry after an index failure must
-      // not require the note to still exist (`already_recorded` can clear it).
-      // An explicit `--topic` matching that marker is the same trusted retry;
-      // every other explicit query still goes through lookup validation.
       const explicitTopic = options.topic?.trim();
       const topicOutcome: SessionTopicOutcome = explicitTopic
-        ? explicitTopic === activeSession?.topic_id
-          ? { kind: 'topic', topicId: activeSession.topic_id }
-          : resolveSessionTopicResolution(vaultPath, explicitTopic, { tolerateActiveTopic: true, allowRecordedSessionRetry: true })
+        ? resolveSessionTopicResolution(vaultPath, explicitTopic, { tolerateActiveTopic: true, allowRecordedSessionRetry: true })
         : activeSession?.topic_id
           ? { kind: 'topic', topicId: activeSession.topic_id }
           : resolveSessionTopicResolution(vaultPath, undefined, { tolerateActiveTopic: true, allowRecordedSessionRetry: true });
@@ -1390,29 +1348,10 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // A retry resolved from recorded history must not turn an unsaved newer
       // checkpoint into a draft-only end: that would record the marker and
       // delete the only copy of the notes. The learner must Save or Discard it.
-      // Markerless-vault state can prove the requested topic owns the live
-      // session; that legacy session may still end even if history identifies an
-      // older completion. The refusal only protects a historical retry.
-      let legacyOwnsTopic = false;
-      if (topicOutcome.kind === 'topic' && !activeSession) {
-        try {
-          const legacyHot = readHotMemory(vaultPath);
-          const legacyTopic = legacyHot.frontmatter && typeof legacyHot.frontmatter.active_topic === 'string'
-            ? legacyHot.frontmatter.active_topic.trim()
-            : '';
-          legacyOwnsTopic = legacyTopic.length > 0 && legacyTopic === topicId;
-        } catch {
-          legacyOwnsTopic = false;
-        }
-      }
-      if (
-        topicOutcome.kind === 'topic' &&
-        topicOutcome.recorded &&
-        unconsumedDrafts.length > 0 &&
-        !legacyOwnsTopic
-      ) {
+      if (unconsumedDrafts.length > 0 && activeSession?.topic_id !== topicId &&
+        findPendingCompletion(vaultPath, topicId, true)) {
         emitError(
-          'The recorded completion still has an unsaved checkpoint. Run "palee session start --interactive" to Save or Discard it before retrying.',
+          'This topic has prior sessions and an unsaved checkpoint, but no matching live session marker. Run "palee session start --interactive" to Save or Discard it, or acknowledge the original note with "palee session end --session <id>".',
           options
         );
         process.exitCode = ExitCode.Usage;
@@ -1596,7 +1535,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // it under a second lock. A failed rebuild leaves the marker intact so a
       // retry finds the same session ID and reports `already_recorded` rather
       // than minting a duplicate.
-      await rebuildHotAndIndex(vaultPath, {
+      await rebuildUnderSessionLock(vaultPath, {
         endingTopicId: topicId,
         endingSessionId: sessionId,
         lastSessionId: sessionId,
@@ -1709,6 +1648,8 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
     emitError(e, options);
     process.exitCode = exitCodeFor(e);
     return;
+  } finally {
+    stateLock?.release();
   }
 }
 

@@ -21,7 +21,7 @@ import { atomicWrite, isConflictError } from './atomic-write';
 import { assertContainedInVault } from './containment';
 import { getSessionsDir } from './palee-dirs';
 import { generateSessionId, writeSessionNote, deleteSessionNote } from './sessions';
-import { isConfirmedSession, rebuildHotAndIndex } from './hot-index';
+import { isConfirmedSession, acquireSessionState, rebuildUnderSessionLock } from './hot-index';
 import { DraftRecoveryAction } from '../types';
 
 /**
@@ -179,6 +179,20 @@ export function getDrafts(vaultPath: string): string[] {
  * ```
  */
 export async function recoverDraft(
+  vaultPath: string,
+  draftPath: string,
+  action: DraftRecoveryAction,
+  onSkip?: (reason: 'locked' | 'fingerprint_mismatch') => void
+): Promise<boolean> {
+  const lock = action === 'save' ? await acquireSessionState(vaultPath) : undefined;
+  try {
+    return await applyRecovery(vaultPath, draftPath, action, onSkip);
+  } finally {
+    lock?.release();
+  }
+}
+
+async function applyRecovery(
   vaultPath: string,
   draftPath: string,
   action: DraftRecoveryAction,
@@ -450,7 +464,7 @@ export async function recoverDraft(
     // retired last, once the canonical note exists and the views agree with it; if
     // the unlink itself fails the draft survives and the pass above recognises the
     // session it already produced instead of minting a second one.
-    await rebuildHotAndIndex(vaultPath);
+    await rebuildUnderSessionLock(vaultPath);
     return deleteSessionNote(vaultPath, draftPath, draftFingerprint, onSkip);
   }
 

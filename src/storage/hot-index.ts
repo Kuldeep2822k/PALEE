@@ -880,6 +880,26 @@ export async function rebuildHotAndIndex(
   vaultPath: string,
   options: RebuildHotAndIndexOptions = {}
 ): Promise<void> {
+  const lock = await acquireSessionState(vaultPath);
+  try {
+    await rebuildUnderSessionLock(vaultPath, options);
+  } finally {
+    lock.release();
+  }
+}
+
+/** Acquire before individual target locks and release before any prompt. */
+export async function acquireSessionState(vaultPath: string): Promise<Lock> {
+  const lock = new Lock(vaultPath, path.resolve(vaultPath, '.palee', 'session-state'));
+  await lock.acquire();
+  return lock;
+}
+
+/** For callers already coordinating an end or Save. */
+export async function rebuildUnderSessionLock(
+  vaultPath: string,
+  options: RebuildHotAndIndexOptions = {}
+): Promise<void> {
   // One scan feeds both views (#565 P2-09): its rows go to `index.md` below and
   // its newest confirmed session becomes `hot.md`. Both files describe the same
   // snapshot, so they cannot disagree about which sessions exist.
@@ -906,7 +926,7 @@ export async function rebuildHotAndIndex(
       const started = frontmatter && typeof frontmatter.started_at === 'string'
         ? frontmatter.started_at.trim()
         : null;
-      if (active.length > 0) {
+      if (active.length > 0 && active.toLowerCase() !== '(none)') {
         // Keep whatever the same snapshot now names — the captured topic or a
         // newer markerless start that landed first — instead of clearing it.
         preserveActiveTopicId = active;
@@ -948,7 +968,7 @@ export async function rebuildHotAndIndex(
       try {
         const hotNow = readHotMemory(vaultPath);
         const fm = hotNow.frontmatter;
-        active = fm && typeof fm.active_topic === 'string' ? fm.active_topic.trim() : '';
+        active = resolveActiveTopic(hotNow) ?? '';
         started = fm && typeof fm.started_at === 'string' ? fm.started_at : null;
       } catch {
         // Unreadable projection: fall through to the clear.
@@ -975,7 +995,7 @@ export async function rebuildHotAndIndex(
   if (options.lastSessionId !== undefined) {
     derived.lastSessionId = options.lastSessionId;
   }
-  if (preserveActiveTopicId !== undefined) {
+  if (preserveActiveTopicId !== undefined && readActiveSession(vaultPath) === null) {
     // Bound to the snapshot checked above: the write below carries its
     // fingerprint, so an end that removed this legacy topic meanwhile conflicts
     // instead of being undone by the restoration.

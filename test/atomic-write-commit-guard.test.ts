@@ -23,7 +23,7 @@ test('atomicWrite: a commit-point guard failure leaves the destination intact an
       /commit guard refused/
     );
     assert.strictEqual(fs.readFileSync(target, 'utf8'), original, 'destination bytes are unchanged');
-    const temps = fs.readdirSync(vault).filter((name) => name.startsWith('.tmp.'));
+    const temps = fs.readdirSync(vault).filter((name) => name.startsWith(path.basename(target) + '.tmp.'));
     assert.deepStrictEqual(temps, [], 'the temp file is cleaned up');
   } finally {
     fs.rmSync(vault, { recursive: true, force: true });

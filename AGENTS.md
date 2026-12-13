@@ -47,7 +47,7 @@ CI also runs the built artifact on the Node floor. Do not add a second build ste
 
 ## Invariants an edit can break silently
 
-These are the ones a plausible refactor breaks without a red test today. The full register is `planning/invariants.md` (INV-01…INV-49); cite IDs, never line numbers.
+These are the ones a plausible refactor breaks without a red test today. The full register is `planning/invariants.md` (INV-01…INV-51); cite IDs, never line numbers.
 
 **SM-2** (`src/engine/sm2.ts`, INV-12…20) — quality bounds, the 1/6/n interval sequence and cap, the EF formula/floor/rounding and the `quality < 3` reset are INV-12…19; due-date calendar math is INV-20. Values live in `planning/invariants.md` — read them before changing the engine; `test/engine-sm2.test.ts` pins them. Changing one needs an ADR and a register update (§Decisions).
 

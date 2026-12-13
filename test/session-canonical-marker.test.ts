@@ -1004,7 +1004,7 @@ describe('Session canonical-marker semantics', () => {
     assert.strictEqual(entry.fingerprint, fingerprint);
   });
 
-  test('an outside-linked completion note is refused before it is opened', (t) => {
+  test('an outside-linked completion note is refused before it is opened', async (t) => {
     const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
     fs.mkdirSync(sessionsDir, { recursive: true });
     const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-outside-completion-'));
@@ -1027,6 +1027,10 @@ describe('Session canonical-marker semantics', () => {
       throw err;
     }
     try {
+      const spy = t.mock.method(fs, 'readFileSync');
+      await sessionCommand('end', { session: 'S-linked-note' });
+      assert.strictEqual(process.exitCode, 3);
+      assert.ok(!spy.mock.calls.some(call => call.arguments[0] === linkPath || call.arguments[0] === outsidePath));
       assert.throws(
         () => getRecordedDraftCheckpoints(vaultDir, 'S-linked-note'),
         (err: unknown) => (err as NodeJS.ErrnoException).code === 'ECONTAINMENT'
@@ -1149,8 +1153,11 @@ describe('Session canonical-marker semantics', () => {
       'utf8'
     );
 
+    const spy = t.mock.method(fs, 'readFileSync');
     try {
       await rebuildHotAndIndex(vaultDir, {});
+      assert.ok(spy.mock.calls.some(call => call.arguments[0] === controlPath));
+      assert.ok(!spy.mock.calls.some(call => call.arguments[0] === linkPath));
 
       const hot = fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8');
       assert.match(hot, /CONTROL-BODY/, 'the contained note supplies the projection');
@@ -1213,7 +1220,13 @@ describe('Session canonical-marker semantics', () => {
       ['---', 'palee_schema: 1', 'palee_id: T-path', 'title: Path topic', 'depends_on: []', 'topic_mastery: 0', '---', '', '# Path topic', ''].join('\n'),
       'utf8'
     );
+    fs.writeFileSync(path.join(vaultDir, 'neighbor.md'), '---\npalee_schema: 1\npalee_id: prefix-W/ONE.MD\ntitle: Neighbor\n---\nBody');
     await seedCompleted('S-path-shaped', 'w/one.md', started, 'Completed learning session for a path-shaped topic.');
+    await sessionCommand('start', { topic: 'w/one.md' });
+    assert.strictEqual(readActiveSession(vaultDir)?.topic_id, 'T-path');
+    await sessionCommand('draft', { topic: 'w/one.md' });
+    assert.strictEqual(loadSessions(vaultDir).find(n => n.isDraft)?.frontmatter?.topic_id, 'T-path');
+    capturedLogs.length = 0;
     await seedMarker('S-live-path', 'T-path', started);
     await updateHotMemory(vaultDir, 'S-path-shaped', 'T-path', 'Notes', started);
 
@@ -1233,7 +1246,7 @@ describe('Session canonical-marker semantics', () => {
     assert.strictEqual(historical.frontmatter?.topic_id, 'w/one.md', 'the historical note is untouched');
   });
 
-  test('a markerless legacy topic still ends even when history has an older completion', async () => {
+  test('a markerless legacy topic with history refuses ambiguous draft retirement', async (t) => {
     const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
     fs.mkdirSync(sessionsDir, { recursive: true });
     const started = new Date(Date.now() - 120_000).toISOString();
@@ -1246,15 +1259,13 @@ describe('Session canonical-marker semantics', () => {
     );
     await updateHotMemory(vaultDir, 'S-old-legacy', 'T-A', 'Notes', started);
 
+    const errors = t.mock.method(console, 'error', () => {});
     await sessionCommand('end', { topic: 'T-A' });
+    assert.match(String(errors.mock.calls[0]?.arguments[0]), /no matching live session marker/);
 
-    assert.strictEqual(process.exitCode, undefined, 'the legacy active topic may end');
-    assert.match(capturedLogs.join('\n'), /Session recorded: S-/);
-    assert.strictEqual(
-      fs.existsSync(path.join(sessionsDir, 'DRAFT-S-a1b2c3.md')),
-      false,
-      'the live legacy session consumes its checkpoint'
-    );
+    assert.strictEqual(process.exitCode, 2);
+    assert.match(fs.readFileSync(path.join(sessionsDir, 'DRAFT-S-a1b2c3.md'), 'utf8'), /Notes/);
+    assert.strictEqual(onlySessionNote().name, 'S-old-legacy.md');
   });
 
   test('a topic-only ending rebuild leaves a marker that names another topic alone', async () => {
@@ -1345,5 +1356,242 @@ describe('Session canonical-marker semantics', () => {
     const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
     assert.strictEqual(hot.frontmatter?.active_topic, 'T-A', 'the unrelated legacy session stays active');
     assert.strictEqual(hot.frontmatter?.started_at, started);
+  });
+
+  test('draft uses marker time without opening unavailable hot memory', async (t) => {
+    const started = new Date(Date.now() - 120000).toISOString();
+    await seedMarker('S-owner', 'T-A', started);
+    const read = fs.readFileSync;
+    const spy = t.mock.method(fs, 'readFileSync', (file: string, encoding: BufferEncoding) => {
+      if (String(file).endsWith('hot.md')) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      return read(file, encoding);
+    });
+    await sessionCommand('draft');
+    assert.strictEqual(loadSessions(vaultDir).find(note => note.isDraft)?.frontmatter?.started_at, started);
+    assert.ok(!spy.mock.calls.some(call => String(call.arguments[0]).endsWith('hot.md')));
+  });
+
+  test('exact acknowledgement survives a newer Save and keeps a same-topic replacement', async () => {
+    const started = new Date().toISOString();
+    const id = 'S-20260101T000000-12345678';
+    await seedCompleted(id, 'T-A', started, 'Original');
+    await seedCompleted('S-save', 'T-A', started, 'Saved text');
+    await seedMarker('S-replacement', 'T-A', started);
+    await updateHotMemory(vaultDir, 'S-save', 'T-A', '', started);
+    await sessionCommand('end', { session: id, json: true });
+    const result = JSON.parse(capturedLogs.join(''));
+    assert.strictEqual(result.status, 'already_recorded');
+    assert.strictEqual(result.session_id, id);
+    assert.strictEqual(readActiveSession(vaultDir)?.session_id, 'S-replacement');
+    assert.strictEqual(loadSessions(vaultDir).length, 2);
+  });
+
+  test('a live marker overrides legacy preservation from an earlier snapshot', async () => {
+    const started = new Date().toISOString();
+    await seedMarker('S-owner', 'T-B', started);
+    await updateHotMemory(vaultDir, null, 'T-C', '', '2026-01-01T00:00:00.000Z');
+    await rebuildHotAndIndex(vaultDir, { endingTopicId: 'T-old', endingSessionId: 'S-old', preserveActiveTopicId: 'T-A' });
+    const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(hot.frontmatter?.active_topic, 'T-B');
+    assert.strictEqual(hot.frontmatter?.started_at, started);
+  });
+
+  test('a displaced exact live topic cannot consume a newer checkpoint', async () => {
+    const started = new Date().toISOString();
+    await seedCompleted('S-old', 'T-A', started, 'Original');
+    await seedMarker('S-owner', 'T-B', started);
+    await updateHotMemory(vaultDir, 'S-old', 'T-B', '', started);
+    await sessionCommand('draft', { topic: 'T-A' });
+    const before = loadSessions(vaultDir);
+    assert.ok(before.some(note => note.isDraft));
+    await sessionCommand('end', { topic: 'T-A' });
+    assert.strictEqual(process.exitCode, 2);
+    assert.deepStrictEqual(loadSessions(vaultDir), before);
+  });
+
+  for (const blocked of ['completion', 'checkpoint']) {
+    test('unreadable hot memory and ' + blocked + ' cannot redirect end to a fuzzy topic', async (t) => {
+      const started = new Date().toISOString();
+      seedTopic('X-unique-next');
+      await sessionCommand('draft', { topic: 'X-unique-next' });
+      const dir = path.join(vaultDir, '.palee', 'sessions');
+      const checkpoint = path.join(dir, 'DRAFT-S-retained.md');
+      const bytes = '---\npalee_schema: 1\ntopic_id: X-unique\nstatus: draft\n---\nKeep me\n';
+      fs.writeFileSync(checkpoint, bytes);
+      const note = await seedCompleted('S-old', 'X-unique', started,
+        formatCheckpointMarker(path.basename(checkpoint), computeFingerprint(bytes)));
+      const snapshot = () => fs.readdirSync(dir).map(name => [name, fs.readFileSync(path.join(dir, name), 'utf8')]);
+      const before = snapshot();
+      const read = fs.readFileSync;
+      const spy = t.mock.method(fs, 'readFileSync', (file: string, encoding: BufferEncoding) => {
+        if (String(file).endsWith('hot.md') || file === (blocked === 'completion' ? note : checkpoint)) {
+          throw Object.assign(new Error('denied'), { code: 'EACCES' });
+        }
+        return read(file, encoding);
+      });
+      await sessionCommand('end', { topic: 'X-unique' });
+      spy.mock.restore();
+      assert.strictEqual(process.exitCode, 5);
+      assert.deepStrictEqual(snapshot(), before);
+      assert.strictEqual(readActiveSession(vaultDir), null);
+    });
+  }
+
+  test('an end cannot enter between the start projection and marker publication', async (t) => {
+    const started = new Date().toISOString();
+    await seedMarker('S-prior', 'T-A', started);
+    await updateHotMemory(vaultDir, null, 'T-A', '', started);
+    const rename = fs.renameSync;
+    let overlap: Promise<void> | undefined;
+    t.mock.method(fs, 'renameSync', (from: string, to: string) => {
+      rename(from, to);
+      if (String(to).endsWith('hot.md') && !overlap) overlap = sessionCommand('end', { topic: 'T-A' });
+    });
+    await sessionCommand('start', { topic: 'T-B' });
+    assert.ok(overlap);
+    await overlap;
+    assert.strictEqual(process.exitCode, 4);
+    const marker = readActiveSession(vaultDir);
+    const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(marker?.topic_id, 'T-B');
+    assert.strictEqual(hot.frontmatter?.active_topic, 'T-B');
+    assert.strictEqual(hot.frontmatter?.started_at, marker?.started_at);
+  });
+
+  test('invalid exact targets and mixed selectors never complete the active session', async () => {
+    const started = new Date().toISOString();
+    await seedMarker('S-live', 'T-A', started);
+    const note = await seedCompleted('S-invalid', 'T-B', started, 'Original');
+    const original = fs.readFileSync(note, 'utf8');
+    for (const content of [original.replace('S-invalid', 'S-other'), original.replace('palee_schema: 1', 'palee_schema: 99')]) {
+      fs.writeFileSync(note, content);
+      await sessionCommand('end', { session: 'S-invalid' });
+      assert.strictEqual(process.exitCode, 2);
+      process.exitCode = undefined;
+    }
+    for (const options of [{ session: '../S-invalid' }, { session: 'S-missing' }, { session: 'S-live', topic: 'T-A' }]) {
+      await sessionCommand('end', options);
+      assert.strictEqual(process.exitCode, 2);
+      process.exitCode = undefined;
+    }
+    assert.strictEqual(onlySessionNote().name, 'S-invalid.md');
+    assert.strictEqual(readActiveSession(vaultDir)?.session_id, 'S-live');
+  });
+
+  for (const initial of ['missing', 'corrupt', 'refused']) {
+    test('a start detects a concurrent projection while deriving ' + initial + ' hot memory', async (t) => {
+      const hot = path.join(vaultDir, '.palee', 'hot.md');
+      if (initial === 'corrupt') fs.writeFileSync(hot, '---\ninvalid: [\n---\n');
+      const note = await seedCompleted('S-history', 'T-A', new Date().toISOString(), 'History');
+      const read = fs.readFileSync;
+      let injected = false;
+      t.mock.method(fs, 'readFileSync', (file: string, encoding: BufferEncoding) => {
+        if (file === note && !injected) {
+          injected = true;
+          fs.writeFileSync(hot, 'concurrent projection');
+        }
+        return read(file, encoding);
+      });
+      await sessionCommand('start', initial === 'refused' ? {} : { topic: 'T-B' });
+      assert.ok(injected);
+      assert.strictEqual(process.exitCode, 4);
+      assert.strictEqual(read(hot, 'utf8'), 'concurrent projection');
+      assert.strictEqual(readActiveSession(vaultDir), null);
+    });
+  }
+
+  test('exact retry leaves a same-topic legacy start and its timestamp intact', async () => {
+    const started = new Date().toISOString();
+    await seedCompleted('S-earlier', 'T-A', '2026-01-01T00:00:00.000Z', 'Earlier');
+    await updateHotMemory(vaultDir, 'S-earlier', 'T-A', 'Legacy', started);
+    await sessionCommand('end', { session: 'S-earlier' });
+    assert.strictEqual(process.exitCode, undefined);
+    const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(hot.frontmatter?.active_topic, 'T-A');
+    assert.strictEqual(hot.frontmatter?.started_at, started);
+  });
+
+  for (const active of [null, '(none)', 'T-gone']) {
+    test('deleted topic respects the current legacy owner ' + active, async (t) => {
+      const started = new Date().toISOString();
+      await seedCompleted('S-clean', 'T-gone', started, 'History');
+      await updateHotMemory(vaultDir, 'S-clean', active, '', started);
+      const errors = t.mock.method(console, 'error', () => {});
+      await sessionCommand('end', { topic: 'T-gone', json: true });
+      if (active === 'T-gone') {
+        assert.strictEqual(JSON.parse(capturedLogs.join('')).status, 'recorded');
+        assert.strictEqual(loadSessions(vaultDir).length, 2);
+      } else {
+        assert.strictEqual(process.exitCode, 2);
+        assert.match(String(errors.mock.calls[0]?.arguments[0]), /no active session/);
+        assert.strictEqual(onlySessionNote().name, 'S-clean.md');
+      }
+    });
+  }
+
+  for (const marker of [false, true]) {
+    test('duplicate exact IDs refuse even with completion history and marker=' + marker, async (t) => {
+      const started = new Date().toISOString();
+      const duplicate = path.join(vaultDir, 'duplicate.md');
+      fs.writeFileSync(duplicate, '---\npalee_schema: 1\npalee_id: T-dup\ntitle: First\n---\n');
+      const other = path.join(vaultDir, 'other.md');
+      fs.writeFileSync(other, '---\npalee_schema: 1\npalee_id: T-dup\ntitle: Second\n---\n');
+      t.after(() => fs.unlinkSync(other));
+      t.after(() => fs.unlinkSync(duplicate));
+      await seedCompleted('S-duplicate', 'T-dup', started, 'History');
+      await updateHotMemory(vaultDir, 'S-duplicate', 'T-B', '', started);
+      if (marker) await seedMarker('S-current', 'T-dup', started);
+      const errors = t.mock.method(console, 'error', () => {});
+      await sessionCommand('end', { topic: 'T-dup', json: true });
+      assert.strictEqual(process.exitCode, 2);
+      assert.match(String(errors.mock.calls[0]?.arguments[0]), /Multiple topics/);
+      assert.strictEqual(onlySessionNote().name, 'S-duplicate.md');
+    });
+  }
+
+  test('exact retry trims its ID and clears a legacy none sentinel', async () => {
+    const started = new Date().toISOString();
+    await seedCompleted('S-trim', 'T-A', started, 'History');
+    await updateHotMemory(vaultDir, 'S-trim', '(None)', '', started);
+    await sessionCommand('end', { session: ' S-trim ', json: true });
+    assert.strictEqual(JSON.parse(capturedLogs.join('')).session_id, 'S-trim');
+    const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(hot.frontmatter?.active_topic, null);
+  });
+
+  test('malformed session ID identifies the bad argument', async (t) => {
+    const errors = t.mock.method(console, 'error', () => {});
+    await sessionCommand('end', { session: 'bad-id' });
+    assert.strictEqual(process.exitCode, 2);
+    assert.match(String(errors.mock.calls[0]?.arguments[0]), /invalid session ID/i);
+  });
+
+  for (const tie of [false, true]) {
+    test('retained history ranks pre-epoch dates and breaks ties by filename, tie=' + tie, async () => {
+      const started = '1960-01-01T00:00:00.000Z';
+      const dir = path.join(vaultDir, '.palee', 'sessions');
+      fs.mkdirSync(dir, { recursive: true });
+      const bytes = '---\ntopic_id: T-A\nstatus: draft\nstarted_at: "' + started + '"\n---\nNotes';
+      fs.writeFileSync(path.join(dir, 'DRAFT-S-kept.md'), bytes);
+      const body = formatCheckpointMarker('DRAFT-S-kept.md', computeFingerprint(bytes));
+      await seedCompleted('S-a', 'T-A', tie ? started : 'invalid', body);
+      await seedCompleted('S-b', 'T-A', started, body);
+      await sessionCommand('end', { topic: 'T-A', json: true });
+      assert.strictEqual(JSON.parse(capturedLogs.join('')).session_id, 'S-b');
+    });
+  }
+
+  test('acknowledgement rejects an escaping checkpoint before probing its existence', async (t) => {
+    const started = new Date().toISOString();
+    await seedCompleted('S-boundary', 'T-A', started, formatCheckpointMarker('DRAFT-S-link.md', 'a'.repeat(64)));
+    const link = path.join(vaultDir, '.palee', 'sessions', 'DRAFT-S-link.md');
+    const outside = fs.mkdtempSync(path.join(tempDir, 'outside-'));
+    fs.symlinkSync(outside, link, 'junction');
+    await seedMarker('S-boundary', 'T-A', started);
+    const spy = t.mock.method(fs, 'existsSync');
+    await sessionCommand('end', { session: 'S-boundary' });
+    assert.strictEqual(process.exitCode, 3);
+    assert.ok(!spy.mock.calls.some(call => call.arguments[0] === link));
+    assert.strictEqual(readActiveSession(vaultDir)?.session_id, 'S-boundary');
   });
 });

@@ -13,7 +13,7 @@
  * `warning_count`/`warnings[]` additively.
  */
 
-import { sanitizeForDisplay } from '../cli/display-safety';
+import { sanitizeForDisplay, stringifyMachineOutput } from '../cli/display-safety';
 import type { ValidationIssue } from './types';
 
 /**
@@ -132,7 +132,7 @@ function formatJson(issues: ValidationIssue[], options: FormatCounts): string {
   // the exit code is non-zero despite a valid payload: strict-mode warnings.
   const gatedByWarnings = strict && valid && warnings.length > 0;
 
-  return JSON.stringify({
+  return stringifyMachineOutput({
     valid,
     strict,
     gated_by_warnings: gatedByWarnings,

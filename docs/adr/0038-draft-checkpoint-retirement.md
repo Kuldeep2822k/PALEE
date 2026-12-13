@@ -4,6 +4,8 @@
 
 Accepted (2026-11-29)
 
+Amended by ADR-0040: require a matching live marker before retiring unsaved drafts on a topic with history.
+
 ## Context
 
 Two defects met in the same code path: the cleanup that retires a draft checkpoint after `session end`, and the retry that decides whether the recovery prompt's "Save as session" answer already saved one.
