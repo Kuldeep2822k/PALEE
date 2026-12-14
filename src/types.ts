@@ -838,6 +838,7 @@ export interface ValidateOptions {
  * Command-line options for `palee session`.
  */
 export interface SessionOptions {
+  session?: string;
   /** Enable interactive prompt mode */
   interactive?: boolean;
   /** Target topic ID for the session */

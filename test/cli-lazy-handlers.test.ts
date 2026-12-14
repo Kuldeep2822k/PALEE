@@ -38,6 +38,7 @@ const STATIC_ALLOWLIST = [
   '../package.json',
   '../src/cli/exit-code-values',
   '../src/cli/onboarding',
+  '../src/cli/display-safety',
   '../src/cli/program-name',
   '../src/cli/update-check',
 ] as const;

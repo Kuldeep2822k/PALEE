@@ -28,10 +28,18 @@
  */
 
 // Hot/index/active-session — the `.palee/` top-level working state.
-export type { HotMemoryRead, HotMemoryReadState, DerivedHotState, RebuildHotAndIndexOptions } from './hot-index';
+export type {
+  HotMemoryRead,
+  HotMemoryReadState,
+  DerivedHotState,
+  RebuildHotAndIndexOptions,
+  ActiveSessionWriteExpectation,
+  ActiveSessionSnapshot,
+} from './hot-index';
 export {
   MAX_HOT_WORDS,
   readHotMemory,
+  captureHotMemoryExpectation,
   resolveActiveTopic,
   truncateWords,
   countWords,
@@ -42,6 +50,7 @@ export {
   rebuildHotAndIndex,
   deriveHotState,
   readActiveSession,
+  captureActiveSessionState,
   writeActiveSession,
   clearActiveSession,
 } from './hot-index';
@@ -49,6 +58,7 @@ export {
 // Canonical session notes — the `.palee/sessions/S-*.md` lifecycle.
 export {
   generateSessionId,
+  isValidSessionId,
   writeSessionNote,
   hasCompletedSession,
   deleteSessionNote,
@@ -64,6 +74,7 @@ export {
   deleteTopicDrafts,
   recoverDraft,
   formatCheckpointMarker,
+  getRecordedDraftCheckpoints,
   checkpointMarkerPrefix,
   checkpointMarkerLine,
   isVersionedCheckpointMarker,

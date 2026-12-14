@@ -219,53 +219,35 @@ describe('first-creation writes keep OCC enabled (#327)', () => {
     assert.strictEqual(fs.readFileSync(indexPath, 'utf8'), winnerContent);
   });
 
-  test('a session note created under a concurrent session end is not replaced', async () => {
+  test('a session note already created by a concurrent session end is never replaced', async () => {
     const sessionVault = path.join(vault, 'injected-session-vault');
     fs.mkdirSync(path.join(sessionVault, '.palee', 'sessions'), { recursive: true });
     const notePath = path.join(sessionVault, '.palee', 'sessions', 'S-20261010T000000-abcd.md');
     const winnerContent = '# Session written by the other process\n';
+    // The winner's note is already on disk when the loser reaches the write — the
+    // state a pre-check cannot rule out, because it would have read absence before
+    // the winner committed. The create-only claim is what closes that window.
+    fs.writeFileSync(notePath, winnerContent, 'utf8');
 
-    const originalReadFileSync = fs.readFileSync;
-    let injected = false;
-    try {
-      (fs as unknown as { readFileSync: typeof fs.readFileSync }).readFileSync = ((
-        arg: unknown,
-        encoding?: unknown
-      ) => {
-        if (!injected && arg === notePath) {
-          injected = true;
-          fs.writeFileSync(notePath, winnerContent, 'utf8');
-          const enoent = new Error(`ENOENT: no such file or directory, open '${notePath}'`) as NodeJS.ErrnoException;
-          enoent.code = 'ENOENT';
-          throw enoent;
-        }
-        return (originalReadFileSync as (...a: unknown[]) => unknown)(arg, encoding);
-      }) as typeof fs.readFileSync;
-
-      await assert.rejects(
-        () =>
-          writeSessionNote(
-            sessionVault,
-            {
-              session_id: 'S-20261010T000000-abcd',
-              topic_id: 'T-1',
-              started_at: '2026-10-10T00:00:00.000Z',
-              ended_at: '2026-10-10T00:30:00.000Z',
-            },
-            'Body from the losing writer'
-          ),
-        (err: unknown) => {
-          const e = err as Error & { code?: string };
-          assert.strictEqual(e.code, 'ECONFLICT', `expected ECONFLICT, got ${e.code}: ${e.message}`);
-          return true;
-        }
-      );
-    } finally {
-      (fs as unknown as { readFileSync: typeof fs.readFileSync }).readFileSync = originalReadFileSync;
-    }
-
-    assert.strictEqual(injected, true, 'the injection must have met the pre-read it models');
-    assert.strictEqual(fs.readFileSync(notePath, 'utf8'), winnerContent);
+    await assert.rejects(
+      () =>
+        writeSessionNote(
+          sessionVault,
+          {
+            session_id: 'S-20261010T000000-abcd',
+            topic_id: 'T-1',
+            started_at: '2026-10-10T00:00:00.000Z',
+            ended_at: '2026-10-10T00:30:00.000Z',
+          },
+          'Body from the losing writer'
+        ),
+      (err: unknown) => {
+        const e = err as Error & { code?: string };
+        assert.strictEqual(e.code, 'ECONFLICT', `expected ECONFLICT, got ${e.code}: ${e.message}`);
+        return true;
+      }
+    );
+    assert.strictEqual(fs.readFileSync(notePath, 'utf8'), winnerContent, 'the completion note is write-once');
   });
 
   test('a creation claim that also carries a fingerprint is refused as a caller bug', async () => {
