@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **AI prompt templates** ([#642](https://github.com/Kuldeep2822k/cli/issues/642)): `src/ai/prompts.ts` holds the Socratic tutor and session-summary templates as plain data, one shared prompt-injection guard, and `wrapUntrusted`, which escapes fence markers found in learner material.
 
+### Fixed
+
+- **Legacy session IDs** ([#673](https://github.com/Kuldeep2822k/cli/pull/673)) with dots or internal spaces now work in both `session end --session` and history scans. A prior completion under these IDs protects fresh drafts from accidental deletion.
+- **Recorded retries** ([#673](https://github.com/Kuldeep2822k/cli/pull/673)) trim `last_session` and prefer a matching retained checkpoint over a newer Save even when another note is unreadable. Incomplete history still blocks fuzzy selection when neither source identifies the topic.
+- **Concurrent session starts** ([#673](https://github.com/Kuldeep2822k/cli/pull/673)) exit `4` if another writer takes over the session lock or edits the marker before publication. This also protects edits that keep the same session ID during a retry.
+
 ## [1.2.1] - 2026-12-01
 
 ### Added

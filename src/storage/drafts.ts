@@ -20,7 +20,7 @@ import { parseFrontmatter, updateFrontmatter, computeFingerprint } from './front
 import { atomicWrite, isConflictError } from './atomic-write';
 import { assertContainedInVault } from './containment';
 import { getSessionsDir } from './palee-dirs';
-import { generateSessionId, writeSessionNote, deleteSessionNote } from './sessions';
+import { generateSessionId, isValidSessionId, writeSessionNote, deleteSessionNote } from './sessions';
 import { isConfirmedSession, acquireSessionState, rebuildUnderSessionLock } from './hot-index';
 import { DraftRecoveryAction } from '../types';
 
@@ -305,7 +305,10 @@ async function applyRecovery(
       for (const file of fs.readdirSync(sessionsDir).sort()) {
         if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
         try {
-          const other = parseFrontmatter(fs.readFileSync(path.join(sessionsDir, file), 'utf8'));
+          // Guard the read: a linked entry would be inspected outside the vault.
+          const otherPath = path.join(sessionsDir, file);
+          assertContainedInVault(vaultPath, otherPath);
+          const other = parseFrontmatter(fs.readFileSync(otherPath, 'utf8'));
           const otherFm = other.frontmatter;
           if (!isConfirmedSession(otherFm) || otherFm.status !== 'completed') continue;
           if (String(otherFm.topic_id ?? 'unknown') !== topicId) continue;
@@ -325,9 +328,14 @@ async function applyRecovery(
     if (fs.existsSync(sessionsDir)) {
       // Ascending filename order, as every other scan in this module uses.
       for (const file of fs.readdirSync(sessionsDir).sort()) {
-        if (!file.startsWith('S-') || file.startsWith('DRAFT-S-') || !file.endsWith('.md')) continue;
+        if (!file.endsWith('.md')) continue;
+        const candidateId = file.slice(0, -'.md'.length);
+        if (!isValidSessionId(candidateId)) continue;
         const candidatePath = path.join(sessionsDir, file);
         try {
+          // A valid filename is not enough: the entry itself must still resolve
+          // inside the vault before its bytes are read as completion evidence.
+          assertContainedInVault(vaultPath, candidatePath);
           const candidateStat = fs.statSync(candidatePath);
           if (candidateStat.size === 0) continue;
           const candidate = parseFrontmatter(fs.readFileSync(candidatePath, 'utf8'));
@@ -559,13 +567,19 @@ export function getRecordedDraftCheckpoints(
   vaultPath: string,
   sessionId: string
 ): Array<{ path: string; fingerprint: string }> {
-  if (!/^S-[\w-]+$/.test(sessionId)) return [];
+  if (!isValidSessionId(sessionId)) return [];
   const sessionsDir = getSessionsDir(vaultPath);
   const notePath = path.resolve(sessionsDir, `${sessionId}.md`);
   // Guard the read: a direct caller must not parse a linked note outside the
   // vault and receive checkpoint metadata from it.
   assertContainedInVault(vaultPath, notePath);
-  const { frontmatter, body } = parseFrontmatter(fs.readFileSync(notePath, 'utf8'));
+  const { frontmatter, body, error } = parseFrontmatter(fs.readFileSync(notePath, 'utf8'));
+  // A malformed note has no trustworthy checkpoint list. Returning an empty list
+  // would report "the note names no checkpoints" for a note this build could not
+  // read; the caller's partial-import path is the honest outcome.
+  if (error !== undefined) {
+    throw new Error(`Unreadable session note ${sessionId}: malformed frontmatter`);
+  }
   if (!isConfirmedSession(frontmatter) || frontmatter.status !== 'completed') return [];
   const recorded: Array<{ path: string; fingerprint: string }> = [];
   for (const rawLine of body.split(/\r?\n/)) {

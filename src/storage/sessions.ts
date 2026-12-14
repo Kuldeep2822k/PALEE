@@ -107,6 +107,15 @@ const SESSIONS_DIR_SEGMENTS = ['.palee', 'sessions'];
 /** Wikilink reference shape produced by `regenerateIndex`. */
 const INDEX_REF_PATTERN = /\[\[([^\]]+)\]\]/g;
 
+/** A single portable filename stem. Legacy IDs can contain dots and internal spaces.
+ * The CLI trims its argument, so trailing whitespace would make an ID unreachable.
+ */
+export function isValidSessionId(sessionId: string): boolean {
+  return sessionId.startsWith('S-') && sessionId.length > 2 &&
+    sessionId === sessionId.trimEnd() &&
+    !/[\\/:*?"<>|\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(sessionId);
+}
+
 /**
  * Loads every session note (confirmed + draft) from the vault's
  * `.palee/sessions/` directory in one deterministic read pass.
@@ -339,6 +348,9 @@ export async function writeSessionNote(
   sessionData: Omit<CompletedSessionRecord, 'palee_schema' | 'status'>,
   bodyContent: string
 ): Promise<string> {
+  if (!isValidSessionId(sessionData.session_id)) {
+    throw new Error('Invalid session ID for a completed session note.');
+  }
   const sessionsDir = getSessionsDir(vaultPath);
   const filePath = path.join(sessionsDir, `${sessionData.session_id}.md`);
 
@@ -371,15 +383,27 @@ export async function writeSessionNote(
   return filePath;
 }
 
-/** Returns true when a completed session note with the supplied ID exists. */
+/**
+ * Returns true when a completed session note with the supplied ID exists.
+ *
+ * @remarks
+ * A note whose YAML cannot be parsed is a failed read, not a non-completion:
+ * callers such as `session end` use this probe to decide whether an ID is spent,
+ * and treating malformed bytes as proof of absence would authorize a write over
+ * history this build cannot interpret. `ENOENT` keeps its existing meaning —
+ * the ID names no note.
+ */
 export function hasCompletedSession(vaultPath: string, sessionId: string): boolean {
-  if (!/^S-[\w-]+$/.test(sessionId)) return false;
+  if (!isValidSessionId(sessionId)) return false;
   const sessionPath = path.join(getSessionsDir(vaultPath), `${sessionId}.md`);
   // Guard the read itself: a linked note would otherwise be opened and parsed
   // out of the vault before any later identity check runs.
   assertContainedInVault(vaultPath, sessionPath);
   try {
-    const { frontmatter } = parseFrontmatter(fs.readFileSync(sessionPath, 'utf8'));
+    const { frontmatter, error } = parseFrontmatter(fs.readFileSync(sessionPath, 'utf8'));
+    if (error !== undefined) {
+      throw new Error(`Unreadable session note ${sessionId}: malformed frontmatter`);
+    }
     return frontmatter?.session_id === sessionId && frontmatter.status === 'completed' && isConfirmedSession(frontmatter);
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;

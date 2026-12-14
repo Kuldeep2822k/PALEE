@@ -244,6 +244,10 @@ export function captureHotMemoryExpectation(vaultPath: string): HotMemoryWriteEx
  * @param startedAt - ISO timestamp when the active topic session started or null
  * @param expectation - A snapshot captured before the write decision; omitted reads
  *   the target now, which is correct only when no prior decision depends on it
+ * @param onCommitted - Receives the expectation for the exact bytes this write committed
+ * @param beforeCommit - Re-tested inside the target lock before and immediately
+ *   before the rename; a coordination-lock owner uses it to refuse a write after
+ *   a stale takeover, which the hot file's own fingerprint cannot express
  * @returns Absolute path to `hot.md`
  * @example
  * ```typescript
@@ -257,7 +261,8 @@ export async function updateHotMemory(
   summaryBody: string,
   startedAt: string | null = null,
   expectation?: HotMemoryWriteExpectation,
-  onCommitted?: (expectation: HotMemoryWriteExpectation) => void
+  onCommitted?: (expectation: HotMemoryWriteExpectation) => void,
+  beforeCommit?: () => void
 ): Promise<string> {
   const paleeDir = getPaleeDir(vaultPath);
   const hotPath = path.join(paleeDir, 'hot.md');
@@ -307,12 +312,63 @@ export async function updateHotMemory(
     }
   }
 
-  await atomicWrite(vaultPath, hotPath, content, expectedFingerprint, { expectExists });
+  await atomicWrite(
+    vaultPath,
+    hotPath,
+    content,
+    expectedFingerprint,
+    beforeCommit === undefined ? { expectExists } : { expectExists, beforeCommit }
+  );
   // The exact bytes this write committed, regardless of any later writer: a
   // caller repairing this projection must bind its next write to this version,
   // not to whatever a re-read happens to see.
   onCommitted?.({ fingerprint: computeFingerprint(content), expectExists: true });
   return hotPath;
+}
+
+/**
+ * The marker bytes a publication decision was made against.
+ *
+ * @remarks
+ * A `session start` decides whether to continue, replace or mint from the marker
+ * it read under the session-state lock. Passing this expectation to
+ * {@link writeActiveSession} binds the publication to that exact version: a
+ * takeover that publishes another marker in between conflicts instead of being
+ * overwritten, even though the writer re-reading the marker now would see a
+ * fingerprint it could satisfy. `expectExists: false` is the create-only claim
+ * for a marker that was absent when the decision was made.
+ */
+export interface ActiveSessionWriteExpectation {
+  /** Fingerprint of the marker the decision read, or `null` when it was absent */
+  fingerprint: string | null;
+  /** Whether that read found `active-session.md` on disk */
+  expectExists: boolean;
+}
+
+/** One marker read plus the write expectation formed from the same bytes. */
+export interface ActiveSessionSnapshot {
+  /** Parsed marker, or `null` when absent/schema-incompatible */
+  session: ActiveSessionData | null;
+  /** OCC expectation for a write authorized by this snapshot */
+  expectation: ActiveSessionWriteExpectation;
+}
+
+/** Extracts the accepted marker fields from already-read bytes. */
+function activeSessionFromContent(content: string): ActiveSessionData | null {
+  const { frontmatter } = parseFrontmatter(content);
+  if (!frontmatter || frontmatter.palee_schema !== 1) return null;
+  if (
+    typeof frontmatter.session_id !== 'string' ||
+    typeof frontmatter.topic_id !== 'string' ||
+    typeof frontmatter.started_at !== 'string'
+  ) return null;
+  return {
+    palee_schema: 1,
+    session_id: frontmatter.session_id,
+    topic_id: frontmatter.topic_id,
+    started_at: frontmatter.started_at,
+    updated_at: typeof frontmatter.updated_at === 'string' ? frontmatter.updated_at : '',
+  };
 }
 
 /** Reads the canonical in-progress session marker, or null when no session is active. */
@@ -322,33 +378,61 @@ export function readActiveSession(vaultPath: string): ActiveSessionData | null {
     // Guard the read itself: a linked marker would otherwise be opened and its
     // topic/start time could steer a checkpoint written inside the vault.
     assertContainedInVault(vaultPath, statePath);
-    const { frontmatter } = parseFrontmatter(fs.readFileSync(statePath, 'utf8'));
-    if (!frontmatter || frontmatter.palee_schema !== 1) return null;
-    if (
-      typeof frontmatter.session_id !== 'string' ||
-      typeof frontmatter.topic_id !== 'string' ||
-      typeof frontmatter.started_at !== 'string'
-    ) return null;
-    return {
-      palee_schema: 1,
-      session_id: frontmatter.session_id,
-      topic_id: frontmatter.topic_id,
-      started_at: frontmatter.started_at,
-      updated_at: typeof frontmatter.updated_at === 'string' ? frontmatter.updated_at : '',
-    };
+    return activeSessionFromContent(fs.readFileSync(statePath, 'utf8'));
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw err;
   }
 }
 
+/**
+ * Reads the marker and captures its write expectation from the same bytes.
+ *
+ * @param vaultPath - Vault root path
+ * @returns The parsed marker (or `null`) and the expectation a paired
+ *   {@link writeActiveSession} must carry
+ * @remarks
+ * `readActiveSession` + a later fingerprint read is two snapshots: a takeover can
+ * land between them, and the write then validates against the usurper's bytes.
+ * This form is the ownership decision and its permission in one read.
+ */
+export function captureActiveSessionState(vaultPath: string): ActiveSessionSnapshot {
+  const statePath = path.resolve(vaultPath, '.palee', 'active-session.md');
+  let content: string;
+  try {
+    assertContainedInVault(vaultPath, statePath);
+    content = fs.readFileSync(statePath, 'utf8');
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { session: null, expectation: { fingerprint: null, expectExists: false } };
+    }
+    throw err;
+  }
+  return {
+    session: activeSessionFromContent(content),
+    expectation: { fingerprint: computeFingerprint(content), expectExists: true },
+  };
+}
+
 /** Options for {@link writeActiveSession}. */
 export interface WriteActiveSessionOptions {
   /**
+   * The marker snapshot the publication decision was made against. Omitted keeps
+   * the historical read-now behaviour for callers with no prior decision.
+   */
+  expectation?: ActiveSessionWriteExpectation;
+  /**
    * Re-tested inside the marker lock before the rename. `session start` uses it to
-   * refuse republishing an ID whose note completed while the marker write waited.
+   * refuse republishing an ID whose note completed while the marker write waited,
+   * and to refuse a write once its session-state lock was taken over.
    */
   beforeCommit?: () => void;
+  /**
+   * Receives the expectation for the exact bytes this call committed. A later
+   * repair of this attempt's own marker binds to this version rather than to a
+   * fresh read that another writer may already own.
+   */
+  onCommitted?: (expectation: ActiveSessionWriteExpectation) => void;
 }
 
 /** Writes the canonical in-progress session marker used for active-session recovery. */
@@ -368,11 +452,16 @@ export async function writeActiveSession(
   });
   let expectedFingerprint: string | null = null;
   let expectExists = true;
-  try {
-    expectedFingerprint = computeFingerprint(fs.readFileSync(statePath, 'utf8'));
-  } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') expectExists = false;
-    else throw err;
+  if (options.expectation !== undefined) {
+    expectedFingerprint = options.expectation.fingerprint;
+    expectExists = options.expectation.expectExists;
+  } else {
+    try {
+      expectedFingerprint = computeFingerprint(fs.readFileSync(statePath, 'utf8'));
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') expectExists = false;
+      else throw err;
+    }
   }
   await atomicWrite(
     vaultPath,
@@ -381,6 +470,7 @@ export async function writeActiveSession(
     expectedFingerprint,
     options.beforeCommit === undefined ? { expectExists } : { expectExists, beforeCommit: options.beforeCommit }
   );
+  options.onCommitted?.({ fingerprint: computeFingerprint(content), expectExists: true });
   return statePath;
 }
 
@@ -474,6 +564,8 @@ export async function clearActiveSession(
  * Safely resets or deletes the active working memory file (`.palee/hot.md`).
  *
  * @param vaultPath - Vault root path
+ * @param beforeDelete - Re-tested inside the target lock immediately before the
+ *   unlink; a coordination-lock owner uses it to refuse the reset after a takeover
  * @returns Absolute path to `hot.md`
  * @remarks Deletes `hot.md` if it exists, ignoring missing file errors. The unlink
  * is taken under the same target lock every other `hot.md` mutation goes through,
@@ -485,7 +577,10 @@ export async function clearActiveSession(
  * await resetHotMemory('/vault');
  * ```
  */
-export async function resetHotMemory(vaultPath: string): Promise<string> {
+export async function resetHotMemory(
+  vaultPath: string,
+  beforeDelete?: () => void
+): Promise<string> {
   const paleeDir = getPaleeDir(vaultPath);
   const hotPath = path.join(paleeDir, 'hot.md');
 
@@ -507,6 +602,10 @@ export async function resetHotMemory(vaultPath: string): Promise<string> {
     }
 
     if (fs.existsSync(hotPath)) {
+      // This reset is part of a larger decision (session start's corrupt-memory
+      // repair). The caller's claim can be taken over while it waits for this
+      // lock, so re-test ownership before removing bytes it no longer owns.
+      beforeDelete?.();
       try {
         fs.unlinkSync(hotPath);
       } catch (e: unknown) {

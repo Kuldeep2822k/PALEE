@@ -94,7 +94,7 @@ Phase 1 implements a set of deterministic commands designed for both human use a
 
 ### Topic Identification Logic
 
-All topic queries try exact ID and then exact case-insensitive title. Review, assess and progress try a case-insensitive ID/title substring before the exact vault path. Session start, draft and end prefer the exact vault path over substrings so the path printed by `next` identifies the same topic throughout a session. Paths fold separators and, on Windows, case. Multiple candidates at the decisive step exit 2. Session end also checks historical identity before substring matching. Without a topic flag the active-session marker owns the topic, with hot memory as the legacy fallback. See [session recovery](./02-4-session-management-command.md).
+All topic queries try exact ID and then exact case-insensitive title. Review, assess and progress try a case-insensitive ID/title substring before the exact vault path. Session start, draft and end prefer the exact vault path over substrings, so the path printed by `next` identifies the same topic throughout a session — unless another note's exact ID or title equals that printed path, because the exact ID/title rung is decided first. Paths fold separators and, on Windows, case. Multiple candidates at the decisive step exit 2. Session end also checks historical identity before substring matching. Without a topic flag the active-session marker owns the topic, with hot memory as the legacy fallback. See [session recovery](./02-4-session-management-command.md).
 
 Entity Mapping: Natural Language to Code
 

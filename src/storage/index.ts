@@ -22,6 +22,7 @@ import { isContainmentError } from './containment';
 import { FileCache, UNSETTLED_HORIZON } from './cache';
 import {
   generateSessionId,
+  isValidSessionId,
   generateDraftId,
   truncateWords,
   countWords,
@@ -36,6 +37,7 @@ import {
   rebuildHotAndIndex,
   deriveHotState,
   readActiveSession,
+  captureActiveSessionState,
   writeActiveSession,
   clearActiveSession,
   writeDraftCheckpoint,
@@ -117,6 +119,7 @@ export {
 
   // Memory & Session Storage
   generateSessionId,
+  isValidSessionId,
   generateDraftId,
   truncateWords,
   countWords,
@@ -131,6 +134,7 @@ export {
   rebuildHotAndIndex,
   deriveHotState,
   readActiveSession,
+  captureActiveSessionState,
   writeActiveSession,
   clearActiveSession,
   writeDraftCheckpoint,

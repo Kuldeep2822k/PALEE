@@ -120,6 +120,37 @@ describe('Session canonical-marker semantics', () => {
     return { name, content: fs.readFileSync(path.join(sessionsDir, name), 'utf8') };
   }
 
+  /** Every session/checkpoint file and its bytes, for no-write assertions. */
+  function sessionsSnapshot(): Array<[string, string]> {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    return fs.existsSync(sessionsDir)
+      ? fs.readdirSync(sessionsDir).sort().map((name) => [
+        name,
+        fs.readFileSync(path.join(sessionsDir, name), 'utf8'),
+      ])
+      : [];
+  }
+
+  /**
+   * Makes the holder's session-state record look like a crashed process.
+   *
+   * @remarks
+   * A stale record is what lets another start acquire the state lock without
+   * waiting out the real timeout. The hostname is foreign so liveness is decided
+   * by the record's mtime, and the mtime is moved past every stale threshold.
+   */
+  function staleSessionStateRecord(stateLockPath: string): void {
+    for (const name of fs.readdirSync(stateLockPath)) {
+      if (!name.endsWith('.json')) continue;
+      const recordPath = path.join(stateLockPath, name);
+      const record = JSON.parse(fs.readFileSync(recordPath, 'utf8'));
+      record.hostname = 'stale-host.invalid';
+      fs.writeFileSync(recordPath, JSON.stringify(record));
+      const past = new Date(0);
+      fs.utimesSync(recordPath, past, past);
+    }
+  }
+
   test('a partial start warns about the marker it will replace, not the hot topic it just wrote', async () => {
     const started = new Date(Date.now() - 60_000).toISOString();
     await seedMarker('S-marker-old', 'T-A', started);
@@ -547,7 +578,9 @@ describe('Session canonical-marker semantics', () => {
       'utf8'
     );
     await seedMarker('S-live-successor', 'T-A-basics', started);
-    await updateHotMemory(vaultDir, 'S-old-deleted', 'T-A-basics', 'Notes', started);
+    // A padded recorded link is the same recorded session: the retry must resolve
+    // it before the fuzzy successor, not fall through to T-A-basics.
+    await updateHotMemory(vaultDir, ' S-old-deleted ', 'T-A-basics', 'Notes', started);
     fs.unlinkSync(path.join(vaultDir, 'T-A.md'));
 
     try {
@@ -555,6 +588,9 @@ describe('Session canonical-marker semantics', () => {
       assert.strictEqual(process.exitCode, undefined);
       assert.match(capturedLogs.join('\n'), /Session already recorded: S-old-deleted/);
       assert.strictEqual(onlySessionNote().name, 'S-old-deleted.md', 'the successor session is untouched');
+      const marker = readActiveSession(vaultDir);
+      assert.strictEqual(marker?.session_id, 'S-live-successor', 'the live successor marker survives');
+      assert.strictEqual(marker?.topic_id, 'T-A-basics');
     } finally {
       fs.rmSync(path.join(vaultDir, 'T-A-basics.md'), { force: true });
       seedTopic('T-A');
@@ -782,6 +818,32 @@ describe('Session canonical-marker semantics', () => {
     assert.match(capturedLogs.join('\n'), /Session already recorded: S-pending-old/);
     assert.strictEqual(fs.existsSync(draftPath), true, 'the pending checkpoint stays for Save recovery');
   });
+
+  for (const brokenId of ['S-a-broken', 'S-z-broken']) {
+    test(`a retained completion outranks a newer Save despite ${brokenId}`, async () => {
+      const started = '2026-01-01T00:00:00.000Z';
+      const dir = path.join(vaultDir, '.palee', 'sessions');
+      fs.mkdirSync(dir, { recursive: true });
+      const draft = 'DRAFT-S-pending.md';
+      const bytes = '---\ntopic_id: T-A\nstatus: draft\nstarted_at: "' + started + '"\n---\nKeep these notes';
+      fs.writeFileSync(path.join(dir, draft), bytes);
+      await seedCompleted('S-pending', 'T-A', started, formatCheckpointMarker(draft, computeFingerprint(bytes)));
+      await seedCompleted('S-newer', 'T-A', '2026-01-02T00:00:00.000Z', 'Saved notes');
+      await seedMarker('S-active', 'T-B', started);
+      await updateHotMemory(vaultDir, 'S-newer', 'T-B', 'Notes', started);
+      fs.writeFileSync(path.join(dir, brokenId + '.md'), '---\nsession_id: [\n---\n');
+      const before = sessionsSnapshot();
+
+      await sessionCommand('end', { topic: 'T-A', json: true });
+
+      assert.strictEqual(process.exitCode, undefined);
+      const result = JSON.parse(capturedLogs.join(''));
+      assert.strictEqual(result.session_id, 'S-pending');
+      assert.match(result.warnings.join('\n'), /DRAFT-S-pending\.md/);
+      assert.deepStrictEqual(sessionsSnapshot(), before);
+      assert.strictEqual(readActiveSession(vaultDir)?.session_id, 'S-active');
+    });
+  }
 
   test('the late repair fails instead of overwriting a concurrent projection', async () => {
     const started = new Date(Date.now() - 60_000).toISOString();
@@ -1099,6 +1161,47 @@ describe('Session canonical-marker semantics', () => {
       'the linked checkpoint is refused with containment'
     );
     assert.strictEqual(linkedReads, 0, 'the linked checkpoint is never opened');
+  });
+
+  test('an ordinary end reports a containment cleanup failure as recorded with exit 1', async (t) => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedMarker('S-end-owner', 'T-A', started);
+
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-outside-end-'));
+    const outsidePath = path.join(outsideDir, 'DRAFT-S-endlink.md');
+    const outsideBytes = '---\npalee_schema: 1\nsession_id: DRAFT-S-endlink\ntopic_id: T-A\nstarted_at: "' + started + '"\nstatus: draft\n---\n# Draft\n\nOutside notes\n';
+    fs.writeFileSync(outsidePath, outsideBytes, 'utf8');
+    const linkPath = path.join(sessionsDir, 'DRAFT-S-endlink.md');
+    try {
+      fs.symlinkSync(outsidePath, linkPath, 'file');
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+      if (code === 'EPERM' || code === 'EACCES' || code === 'ENOTSUP') {
+        t.skip('file symlinks are not available on this platform');
+        return;
+      }
+      throw err;
+    }
+
+    try {
+      // The checkpoint is discovered during the scan, but cleanup refuses to
+      // unlink outside the vault. The note is already committed by then, so the
+      // documented outcome is a recorded end plus a partial-failure exit — never
+      // the exit-3 containment refusal exact acknowledgement produces.
+      await sessionCommand('end', { topic: 'T-A', json: true });
+
+      assert.strictEqual(process.exitCode, 1);
+      const result = JSON.parse(capturedLogs.join(''));
+      assert.strictEqual(result.status, 'recorded');
+      assert.strictEqual(result.draft_cleanup_failures, 1);
+      assert.strictEqual(fs.readFileSync(outsidePath, 'utf8'), outsideBytes, 'the linked bytes are untouched');
+    } finally {
+      fs.rmSync(linkPath, { force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
   });
 
   test('the marker reader checks and opens the same path for a relative root', (t) => {
@@ -1574,10 +1677,13 @@ describe('Session canonical-marker semantics', () => {
       const bytes = '---\ntopic_id: T-A\nstatus: draft\nstarted_at: "' + started + '"\n---\nNotes';
       fs.writeFileSync(path.join(dir, 'DRAFT-S-kept.md'), bytes);
       const body = formatCheckpointMarker('DRAFT-S-kept.md', computeFingerprint(bytes));
-      await seedCompleted('S-a', 'T-A', tie ? started : 'invalid', body);
-      await seedCompleted('S-b', 'T-A', started, body);
+      // Filename order (S-a, then S-b) must not decide the non-tie case: only
+      // the newer/valid start does. S-b is invalid there, so a resolver that
+      // always keeps the last filename would wrongly record S-b.
+      await seedCompleted('S-a', 'T-A', started, body);
+      await seedCompleted('S-b', 'T-A', tie ? started : 'invalid', body);
       await sessionCommand('end', { topic: 'T-A', json: true });
-      assert.strictEqual(JSON.parse(capturedLogs.join('')).session_id, 'S-b');
+      assert.strictEqual(JSON.parse(capturedLogs.join('')).session_id, tie ? 'S-b' : 'S-a');
     });
   }
 
@@ -1593,5 +1699,438 @@ describe('Session canonical-marker semantics', () => {
     assert.strictEqual(process.exitCode, 3);
     assert.ok(!spy.mock.calls.some(call => call.arguments[0] === link));
     assert.strictEqual(readActiveSession(vaultDir)?.session_id, 'S-boundary');
+  });
+
+  test('a dotted completion protects a fresh checkpoint from a fuzzy end', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedCompleted('S-notes.v1', 'T-A', started, 'Completed learning session for T-A.');
+    const draftPath = path.join(vaultDir, '.palee', 'sessions', 'DRAFT-S-fresh001.md');
+    fs.writeFileSync(
+      draftPath,
+      `---\npalee_schema: 1\nsession_id: DRAFT-S-fresh001\ntopic_id: T-A\nstarted_at: "${new Date().toISOString()}"\nstatus: draft\n---\n# Draft\n\nFresh notes\n`,
+      'utf8'
+    );
+    const before = sessionsSnapshot();
+
+    await sessionCommand('end', { topic: 'T-A' });
+
+    assert.strictEqual(process.exitCode, 2, 'the dotted note is prior-session evidence');
+    assert.deepStrictEqual(sessionsSnapshot(), before, 'the checkpoint and every note keep their bytes');
+  });
+
+  for (const id of ['S-.notes', 'S-class notes']) {
+    test(`legacy ID ${id} protects drafts and supports exact acknowledgement`, async () => {
+      const started = new Date().toISOString();
+      await seedCompleted(id, 'T-A', started, 'Previous completion');
+      await sessionCommand('draft', { topic: 'T-A' });
+      const before = sessionsSnapshot();
+      assert.ok(before.some(([name]) => name.startsWith('DRAFT-S-')));
+
+      await sessionCommand('end', { topic: 'T-A' });
+      assert.strictEqual(process.exitCode, 2);
+      assert.deepStrictEqual(sessionsSnapshot(), before);
+
+      process.exitCode = undefined;
+      capturedLogs = [];
+      await sessionCommand('end', { session: id, json: true });
+      assert.strictEqual(process.exitCode, undefined);
+      assert.strictEqual(JSON.parse(capturedLogs.join('')).session_id, id);
+      assert.deepStrictEqual(sessionsSnapshot(), before);
+    });
+  }
+
+  test('completion writer refuses identifiers that exact recovery cannot address', async () => {
+    for (const id of ['S-', 'S-folder/name', 'S-trailing ', 'S-line\nbreak']) {
+      await assert.rejects(seedCompleted(id, 'T-A', new Date().toISOString(), 'Notes'), /invalid session ID/i);
+    }
+    assert.deepStrictEqual(sessionsSnapshot(), []);
+  });
+
+  test('an older completion with trailing ID whitespace still protects unsaved notes', async () => {
+    await sessionCommand('draft', { topic: 'T-A' });
+    const note = path.join(vaultDir, '.palee', 'sessions', 'S-old .md');
+    fs.writeFileSync(note, [
+      '---', 'palee_schema: 1', 'session_id: "S-old "', 'topic_id: T-A', 'status: completed',
+      'started_at: "2026-01-01T00:00:00Z"', 'ended_at: "2026-01-01T00:00:00Z"', '---', 'History',
+    ].join('\n'));
+    const before = sessionsSnapshot();
+    assert.ok(before.some(([name]) => name.startsWith('DRAFT-S-')));
+
+    await sessionCommand('end', { topic: 'T-A' });
+
+    assert.strictEqual(process.exitCode, 2);
+    assert.deepStrictEqual(sessionsSnapshot(), before);
+  });
+
+  test('exact acknowledgement addresses a dotted completion and keeps its checkpoint and marker', async () => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const draftPath = path.join(sessionsDir, 'DRAFT-S-dotted01.md');
+    fs.writeFileSync(
+      draftPath,
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-dotted01\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nDotted notes\n',
+      'utf8'
+    );
+    const fingerprint = computeFingerprint(fs.readFileSync(draftPath, 'utf8'));
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedCompleted(
+      'S-notes.v1',
+      'T-A',
+      started,
+      `Completed learning session for T-A.\nDuration: 1 min.\n${formatCheckpointMarker('DRAFT-S-dotted01.md', fingerprint)}`
+    );
+    await seedMarker('S-replacement', 'T-A', started);
+    const draftBytes = fs.readFileSync(draftPath, 'utf8');
+
+    await sessionCommand('end', { session: 'S-notes.v1', json: true });
+
+    assert.strictEqual(process.exitCode, undefined);
+    const result = JSON.parse(capturedLogs.join(''));
+    assert.strictEqual(result.status, 'already_recorded');
+    assert.strictEqual(result.session_id, 'S-notes.v1');
+    assert.ok(
+      (result.warnings as string[]).some((warning) => /DRAFT-S-dotted01\.md/.test(warning)),
+      'the retained checkpoint is reported'
+    );
+    assert.strictEqual(fs.readFileSync(draftPath, 'utf8'), draftBytes, 'the checkpoint bytes are untouched');
+    const marker = readActiveSession(vaultDir);
+    assert.strictEqual(marker?.session_id, 'S-replacement', 'a same-topic replacement marker survives');
+    assert.strictEqual(marker?.topic_id, 'T-A');
+  });
+
+  test('exact recovery refuses a non-completed or unreadable note without writing', async () => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const openPath = path.join(sessionsDir, 'S-open.md');
+    fs.writeFileSync(
+      openPath,
+      '---\npalee_schema: 1\nsession_id: S-open\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n',
+      'utf8'
+    );
+    const brokenPath = path.join(sessionsDir, 'S-broken.md');
+    fs.writeFileSync(brokenPath, '---\npalee_schema: 1\nsession_id: [\n---\n# Broken\n', 'utf8');
+    const before = sessionsSnapshot();
+
+    await sessionCommand('end', { session: 'S-open' });
+    assert.strictEqual(process.exitCode, 2, 'a parseable non-completion is not a recorded end');
+    process.exitCode = undefined;
+
+    await sessionCommand('end', { session: 'S-broken' });
+    assert.strictEqual(process.exitCode, 5, 'malformed YAML is a failed read, not an absent note');
+    assert.deepStrictEqual(sessionsSnapshot(), before, 'neither refusal writes anything');
+  });
+
+  test('invalid YAML in the linked completion blocks a fuzzy end', async (t) => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    fs.writeFileSync(path.join(sessionsDir, 'S-linked-broken.md'), '---\npalee_schema: 1\nsession_id: [\n---\n# Broken\n', 'utf8');
+    seedTopic('T-A-next');
+    await seedMarker('S-successor', 'T-A-next', started);
+    await updateHotMemory(vaultDir, 'S-linked-broken', 'T-A-next', '', started);
+    const markerPath = path.join(vaultDir, '.palee', 'active-session.md');
+    const hotPath = path.join(vaultDir, '.palee', 'hot.md');
+    const markerBefore = fs.readFileSync(markerPath, 'utf8');
+    const hotBefore = fs.readFileSync(hotPath, 'utf8');
+    const before = sessionsSnapshot();
+    fs.unlinkSync(path.join(vaultDir, 'T-A.md'));
+    const errors = t.mock.method(console, 'error', () => {});
+
+    try {
+      await sessionCommand('end', { topic: 'T-A' });
+      assert.strictEqual(process.exitCode, 5, 'the unreadable link blocks fuzzy selection');
+      assert.match(String(errors.mock.calls[0]?.arguments[0]), /Unreadable session note S-linked-broken/);
+      assert.deepStrictEqual(sessionsSnapshot(), before);
+      assert.strictEqual(fs.readFileSync(markerPath, 'utf8'), markerBefore, 'the live marker is not cleared');
+      assert.strictEqual(fs.readFileSync(hotPath, 'utf8'), hotBefore, 'hot memory is not rebuilt');
+      assert.ok(!errors.mock.calls.some(call => /already recorded|T-A-next/.test(String(call.arguments[0]))));
+    } finally {
+      fs.rmSync(path.join(vaultDir, 'T-A-next.md'), { force: true });
+      seedTopic('T-A');
+    }
+  });
+
+  test('invalid YAML in a scan-only completion blocks a fuzzy end', async (t) => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    fs.writeFileSync(path.join(sessionsDir, 'S-scan-broken.md'), '---\npalee_schema: 1\nsession_id: [\n---\n# Broken\n', 'utf8');
+    seedTopic('T-A-next');
+    await seedMarker('S-successor', 'T-A-next', started);
+    await updateHotMemory(vaultDir, null, 'T-A-next', '', started);
+    const markerPath = path.join(vaultDir, '.palee', 'active-session.md');
+    const hotPath = path.join(vaultDir, '.palee', 'hot.md');
+    const markerBefore = fs.readFileSync(markerPath, 'utf8');
+    const hotBefore = fs.readFileSync(hotPath, 'utf8');
+    const before = sessionsSnapshot();
+    fs.unlinkSync(path.join(vaultDir, 'T-A.md'));
+    const errors = t.mock.method(console, 'error', () => {});
+
+    try {
+      await sessionCommand('end', { topic: 'T-A' });
+      assert.strictEqual(process.exitCode, 5, 'incomplete history blocks fuzzy selection');
+      assert.match(String(errors.mock.calls[0]?.arguments[0]), /Unreadable session note S-scan-broken/);
+      assert.deepStrictEqual(sessionsSnapshot(), before);
+      assert.strictEqual(fs.readFileSync(markerPath, 'utf8'), markerBefore);
+      assert.strictEqual(fs.readFileSync(hotPath, 'utf8'), hotBefore);
+    } finally {
+      fs.rmSync(path.join(vaultDir, 'T-A-next.md'), { force: true });
+      seedTopic('T-A');
+    }
+  });
+
+  test('a parseable non-completion is skipped, so a fuzzy end still proceeds', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(sessionsDir, 'S-open.md'),
+      '---\npalee_schema: 1\nsession_id: S-open\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n',
+      'utf8'
+    );
+    seedTopic('T-A-next');
+    await seedMarker('S-successor-live', 'T-A-next', started);
+    await updateHotMemory(vaultDir, null, 'T-A-next', '', started);
+    fs.unlinkSync(path.join(vaultDir, 'T-A.md'));
+
+    try {
+      await sessionCommand('end', { topic: 'T-A' });
+      assert.strictEqual(process.exitCode, undefined, 'a valid non-completion is not evidence of missing history');
+      const notes = loadSessions(vaultDir).filter(note => !note.isDraft);
+      assert.ok(notes.some(note => note.frontmatter?.session_id === 'S-successor-live'));
+      assert.strictEqual(readActiveSession(vaultDir), null);
+    } finally {
+      fs.rmSync(path.join(vaultDir, 'T-A-next.md'), { force: true });
+      seedTopic('T-A');
+    }
+  });
+
+  test('a valid direct link acknowledges despite an unrelated malformed session', async () => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedCompleted('S-direct-ok', 'T-A', started, 'Completed learning session for T-A.');
+    await seedMarker('S-other-live', 'T-B', started);
+    await updateHotMemory(vaultDir, 'S-direct-ok', 'T-B', '', started);
+    const brokenPath = path.join(vaultDir, '.palee', 'sessions', 'S-unrelated-broken.md');
+    fs.writeFileSync(brokenPath, '---\npalee_schema: 1\nsession_id: [\n---\n# Broken\n', 'utf8');
+    const brokenBytes = fs.readFileSync(brokenPath, 'utf8');
+
+    await sessionCommand('end', { topic: 'T-A' });
+
+    assert.strictEqual(process.exitCode, undefined, 'the direct candidate is captured before the fallible scan');
+    assert.match(capturedLogs.join('\n'), /Session already recorded: S-direct-ok/);
+    assert.strictEqual(fs.readFileSync(brokenPath, 'utf8'), brokenBytes, 'the unrelated note is never rewritten');
+    assert.strictEqual(readActiveSession(vaultDir)?.session_id, 'S-other-live', 'the unrelated live marker survives');
+  });
+
+  test('unreadable hot memory with retained evidence refuses at the write boundary', async (t) => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const draftPath = path.join(sessionsDir, 'DRAFT-S-hot00001.md');
+    fs.writeFileSync(
+      draftPath,
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-hot00001\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nRetained notes\n',
+      'utf8'
+    );
+    const fingerprint = computeFingerprint(fs.readFileSync(draftPath, 'utf8'));
+    await seedCompleted(
+      'S-retained-hot',
+      'T-A',
+      started,
+      `Completed learning session for T-A.\nDuration: 1 min.\n${formatCheckpointMarker('DRAFT-S-hot00001.md', fingerprint)}`
+    );
+    await seedMarker('S-other-owner', 'T-B', started);
+    const markerPath = path.join(vaultDir, '.palee', 'active-session.md');
+    const markerBefore = fs.readFileSync(markerPath, 'utf8');
+    const before = sessionsSnapshot();
+    const read = fs.readFileSync;
+    t.mock.method(fs, 'readFileSync', (file: string, encoding: BufferEncoding) => {
+      if (String(file).endsWith(`${path.sep}hot.md`)) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      return read(file, encoding);
+    });
+
+    await sessionCommand('end', { topic: 'T-A' });
+
+    assert.strictEqual(process.exitCode, 5, 'the rebuild cannot prove a hot.md it cannot read');
+    assert.deepStrictEqual(sessionsSnapshot(), before, 'the retained revision and note keep their bytes');
+    assert.strictEqual(fs.readFileSync(markerPath, 'utf8'), markerBefore, 'the unrelated marker survives the refusal');
+  });
+
+  for (const markerPresent of [false, true]) {
+    test('a start refuses to publish after a session-state takeover, marker=' + markerPresent, async (t) => {
+      const started = new Date(Date.now() - 60_000).toISOString();
+      if (markerPresent) await seedMarker('S-before-takeover', 'T-A', started);
+      const markerPath = path.join(vaultDir, '.palee', 'active-session.md');
+      const hotPath = path.join(vaultDir, '.palee', 'hot.md');
+      const stateTarget = path.join(vaultDir, '.palee', 'session-state');
+      const stateLockPath = new Lock(vaultDir, stateTarget).lockPath;
+      const bLock = new Lock(vaultDir, stateTarget);
+      const bStarted = new Date().toISOString();
+      const bHot = `---\npalee_schema: 1\nmemory_id: H-B\nlast_session: null\nactive_topic: T-B\nstarted_at: "${bStarted}"\nupdated_at: 2026-12-14\n---\n# Active\n\nB notes\n`;
+      const bMarker = `---\npalee_schema: 1\nsession_id: S-takeover-b\ntopic_id: T-B\nstarted_at: "${bStarted}"\nupdated_at: 2026-12-14\n---\n# Active Session\n`;
+      let takeover = false;
+      const originalRename = fs.renameSync;
+      t.mock.method(fs, 'renameSync', (from: string, to: string) => {
+        originalRename(from, to);
+        // Pause A after its hot.md rename — the window between its projection
+        // and marker publication — and let B take over the session-state claim.
+        if (!takeover && String(to).endsWith('hot.md')) {
+          takeover = true;
+          staleSessionStateRecord(stateLockPath);
+          bLock.acquireSync();
+          fs.writeFileSync(hotPath, bHot);
+          fs.writeFileSync(markerPath, bMarker);
+        }
+      });
+
+      await sessionCommand('start', { topic: 'T-A' });
+
+      assert.ok(takeover, 'fixture setup: the takeover ran in the publication window');
+      assert.strictEqual(process.exitCode, 4, 'a lost state claim is a conflict, never a success');
+      try {
+        assert.ok(bLock.isHeldSync(), "B's session-state claim is still valid");
+        assert.strictEqual(fs.readFileSync(markerPath, 'utf8'), bMarker, "A never overwrites B's marker");
+        assert.strictEqual(fs.readFileSync(hotPath, 'utf8'), bHot, "A never rewrites B's projection");
+      } finally {
+        bLock.release();
+      }
+      // A's failure left no marker A believes it owns: topic-less recovery must
+      // select B, the session that actually holds the state.
+      process.exitCode = undefined;
+      await sessionCommand('end', {});
+      assert.strictEqual(process.exitCode, undefined);
+      const notes = loadSessions(vaultDir).filter(note => !note.isDraft);
+      assert.ok(
+        notes.some(note => note.frontmatter?.session_id === 'S-takeover-b' && note.frontmatter?.topic_id === 'T-B'),
+        'recovery ends B, not a phantom A'
+      );
+    });
+  }
+
+  test('a lost session-state claim alone refuses marker publication', async (t) => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedMarker('S-claim-holder', 'T-A', started);
+    const markerPath = path.join(vaultDir, '.palee', 'active-session.md');
+    const markerBefore = fs.readFileSync(markerPath, 'utf8');
+    const stateTarget = path.join(vaultDir, '.palee', 'session-state');
+    const stateLockPath = new Lock(vaultDir, stateTarget).lockPath;
+    const bLock = new Lock(vaultDir, stateTarget);
+    let takeover = false;
+    const originalRename = fs.renameSync;
+    t.mock.method(fs, 'renameSync', (from: string, to: string) => {
+      originalRename(from, to);
+      if (!takeover && String(to).endsWith('hot.md')) {
+        takeover = true;
+        // The claim moves to B, but B publishes nothing: only ownership is lost.
+        staleSessionStateRecord(stateLockPath);
+        bLock.acquireSync();
+      }
+    });
+
+    await sessionCommand('start', { topic: 'T-A' });
+
+    assert.ok(takeover);
+    assert.strictEqual(process.exitCode, 4, 'the on-disk ownership check catches a lagging heartbeat');
+    try {
+      assert.ok(bLock.isHeldSync(), "B's claim is valid while A resumes");
+      assert.strictEqual(fs.readFileSync(markerPath, 'utf8'), markerBefore, 'the old marker is not republished');
+    } finally {
+      bLock.release();
+    }
+  });
+
+  test('a spent-ID retry preserves a concurrent edit to the same marker ID', async (t) => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedMarker('S-spent', 'T-A', started);
+    await updateHotMemory(vaultDir, null, 'T-A', 'Notes', started);
+    const marker = path.join(vaultDir, '.palee', 'active-session.md');
+    const edited = fs.readFileSync(marker, 'utf8') + 'Concurrent edit\n';
+    const note = path.join(vaultDir, '.palee', 'sessions', 'S-spent.md');
+    fs.mkdirSync(path.dirname(note), { recursive: true });
+    const read = fs.readFileSync;
+    let probes = 0;
+    t.mock.method(fs, 'readFileSync', (file: string, encoding: BufferEncoding) => {
+      if (file === note && ++probes === 2) {
+        // The reuse check observes absence. Both files change before publication.
+        fs.writeFileSync(marker, edited);
+        fs.writeFileSync(note, '---\npalee_schema: 1\nsession_id: S-spent\ntopic_id: T-A\nstatus: completed\n---\n');
+        throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      }
+      return read(file, encoding);
+    });
+
+    await sessionCommand('start', { topic: 'T-A' });
+
+    assert.ok(probes >= 2);
+    assert.strictEqual(process.exitCode, 4);
+    assert.strictEqual(fs.readFileSync(marker, 'utf8'), edited);
+  });
+
+  test('marker replacement alone conflicts instead of overwriting the new owner', async (t) => {
+    const started = new Date(Date.now() - 60_000).toISOString();
+    await seedMarker('S-old-owner', 'T-A', started);
+    const markerPath = path.join(vaultDir, '.palee', 'active-session.md');
+    const newStarted = new Date().toISOString();
+    const newMarker = `---\npalee_schema: 1\nsession_id: S-new-owner\ntopic_id: T-B\nstarted_at: "${newStarted}"\nupdated_at: 2026-12-14\n---\n# Active Session\n`;
+    let replaced = false;
+    const originalRename = fs.renameSync;
+    t.mock.method(fs, 'renameSync', (from: string, to: string) => {
+      originalRename(from, to);
+      if (!replaced && String(to).endsWith('hot.md')) {
+        replaced = true;
+        // A writer that never touched this run's coordination claim still owns
+        // the marker: the captured expectation, not a fresh read, must refuse.
+        fs.writeFileSync(markerPath, newMarker);
+      }
+    });
+
+    await sessionCommand('start', { topic: 'T-A' });
+
+    assert.ok(replaced);
+    assert.strictEqual(process.exitCode, 4);
+    assert.strictEqual(fs.readFileSync(markerPath, 'utf8'), newMarker, 'the replacement marker survives');
+  });
+
+  test('a corrupt-hot repair refuses to delete the new owner after a takeover', async (t) => {
+    const markerPath = path.join(vaultDir, '.palee', 'active-session.md');
+    const hotPath = path.join(vaultDir, '.palee', 'hot.md');
+    fs.mkdirSync(path.dirname(hotPath), { recursive: true });
+    fs.writeFileSync(hotPath, '---\nmemory_id: [\n---\n# Corrupt\n', 'utf8');
+    const stateTarget = path.join(vaultDir, '.palee', 'session-state');
+    const stateLockPath = new Lock(vaultDir, stateTarget).lockPath;
+    const bLock = new Lock(vaultDir, stateTarget);
+    const bStarted = new Date().toISOString();
+    const bHot = `---\npalee_schema: 1\nmemory_id: H-B\nlast_session: null\nactive_topic: T-B\nstarted_at: "${bStarted}"\nupdated_at: 2026-12-14\n---\n# Active\n\nB notes\n`;
+    const bMarker = `---\npalee_schema: 1\nsession_id: S-reset-b\ntopic_id: T-B\nstarted_at: "${bStarted}"\nupdated_at: 2026-12-14\n---\n# Active Session\n`;
+    let takeover = false;
+    // The first probe is start's `hotExisted`; the second is resetHotMemory's
+    // pre-unlink check. The takeover lands exactly between decision and delete.
+    let hotProbes = 0;
+    const originalExists = fs.existsSync;
+    t.mock.method(fs, 'existsSync', (file: string) => {
+      if (!takeover && String(file) === hotPath) {
+        hotProbes += 1;
+        if (hotProbes === 2) {
+          takeover = true;
+          staleSessionStateRecord(stateLockPath);
+          bLock.acquireSync();
+          fs.writeFileSync(hotPath, bHot);
+          fs.writeFileSync(markerPath, bMarker);
+        }
+      }
+      return originalExists(file);
+    });
+
+    await sessionCommand('start', { topic: 'T-A' });
+
+    assert.ok(takeover, 'fixture setup: the takeover ran at the reset boundary');
+    assert.strictEqual(process.exitCode, 4, 'the reset is refused after its claim is lost');
+    try {
+      assert.ok(bLock.isHeldSync(), "B's claim is valid while A resumes");
+      assert.strictEqual(fs.readFileSync(hotPath, 'utf8'), bHot, "A never deletes B's projection");
+      assert.strictEqual(fs.readFileSync(markerPath, 'utf8'), bMarker, "A never overwrites B's marker");
+    } finally {
+      bLock.release();
+    }
   });
 });
