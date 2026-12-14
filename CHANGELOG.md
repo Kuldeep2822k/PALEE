@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Session recovery** ([#673](https://github.com/Kuldeep2822k/cli/pull/673)) treats an unclosed YAML header as incomplete history and allocates a fresh ID when a session note already occupies the intended path. Retrying Save recognizes earlier saves under legacy filenames when the text and checkpoint revision match.
+- **Vault writes** ([#673](https://github.com/Kuldeep2822k/cli/pull/673)) finish partial writes before publishing a file. Session rebuilds check their original lock before committing both hot memory and the index.
 - **Legacy session IDs** ([#673](https://github.com/Kuldeep2822k/cli/pull/673)) with dots or internal spaces now work in both `session end --session` and history scans. A prior completion under these IDs protects fresh drafts from accidental deletion.
 - **Recorded retries** ([#673](https://github.com/Kuldeep2822k/cli/pull/673)) trim `last_session` and prefer a matching retained checkpoint over a newer Save even when another note is unreadable. Incomplete history still blocks fuzzy selection when neither source identifies the topic.
 - **Concurrent session starts** ([#673](https://github.com/Kuldeep2822k/cli/pull/673)) exit `4` if another writer takes over the session lock or edits the marker before publication. This also protects edits that keep the same session ID during a retry.

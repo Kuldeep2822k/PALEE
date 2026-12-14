@@ -500,6 +500,7 @@ async function atomicWrite(
     // mutated the directory.
     reapStaleTempsForTarget(resolvedTarget, tempPath);
 
+    const bytes = Buffer.from(newContent, 'utf8');
     for (let attempt = 1; attempt <= WINDOWS_RETRY_ATTEMPTS; attempt++) {
       try {
         // The bound is re-asserted as the last step before the filesystem is
@@ -559,7 +560,13 @@ async function atomicWrite(
             if (statErr.code !== 'ENOENT') throw statErr;
           }
           fd = fs.openSync(tempPath, 'w');
-          fs.writeSync(fd, newContent);
+          // A short write can split a UTF-8 character. Resume at the byte offset.
+          let offset = 0;
+          while (offset < bytes.length) {
+            const written = fs.writeSync(fd, bytes, offset, bytes.length - offset);
+            if (written <= 0) throw new Error('Temporary file write made no progress');
+            offset += written;
+          }
           if (priorMode !== null) {
             // Before the fsync so the flushed metadata already carries the mode;
             // no-op on win32, where NTFS ignores these bits.

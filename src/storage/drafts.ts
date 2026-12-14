@@ -18,9 +18,10 @@ import path from 'path';
 import crypto from 'crypto';
 import { parseFrontmatter, updateFrontmatter, computeFingerprint } from './frontmatter';
 import { atomicWrite, isConflictError } from './atomic-write';
+import type { Lock } from './lock';
 import { assertContainedInVault } from './containment';
 import { getSessionsDir } from './palee-dirs';
-import { generateSessionId, isValidSessionId, writeSessionNote, deleteSessionNote } from './sessions';
+import { generateSessionId, isValidSessionId, parseSessionNote, writeSessionNote, deleteSessionNote } from './sessions';
 import { isConfirmedSession, acquireSessionState, rebuildUnderSessionLock } from './hot-index';
 import { DraftRecoveryAction } from '../types';
 
@@ -186,7 +187,7 @@ export async function recoverDraft(
 ): Promise<boolean> {
   const lock = action === 'save' ? await acquireSessionState(vaultPath) : undefined;
   try {
-    return await applyRecovery(vaultPath, draftPath, action, onSkip);
+    return await applyRecovery(vaultPath, draftPath, action, lock, onSkip);
   } finally {
     lock?.release();
   }
@@ -196,6 +197,7 @@ async function applyRecovery(
   vaultPath: string,
   draftPath: string,
   action: DraftRecoveryAction,
+  lock: Lock | undefined,
   onSkip?: (reason: 'locked' | 'fingerprint_mismatch') => void
 ): Promise<boolean> {
   if (!fs.existsSync(draftPath)) return true; // Already gone — the requested end state holds.
@@ -211,6 +213,7 @@ async function applyRecovery(
   }
 
   if (action === 'save') {
+    if (!lock) throw new Error('Saving a draft requires the session-state lock');
     const content = fs.readFileSync(draftPath, 'utf8');
     const { frontmatter, body } = parseFrontmatter(content);
     const newSessionId = generateSessionId();
@@ -328,9 +331,8 @@ async function applyRecovery(
     if (fs.existsSync(sessionsDir)) {
       // Ascending filename order, as every other scan in this module uses.
       for (const file of fs.readdirSync(sessionsDir).sort()) {
-        if (!file.endsWith('.md')) continue;
-        const candidateId = file.slice(0, -'.md'.length);
-        if (!isValidSessionId(candidateId)) continue;
+        // Historical Save evidence can predate the CLI's ID rules.
+        if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
         const candidatePath = path.join(sessionsDir, file);
         try {
           // A valid filename is not enough: the entry itself must still resolve
@@ -386,7 +388,7 @@ async function applyRecovery(
             const firstContentIndex = linesBeforeMarker.findIndex((line) => line.trim() !== '');
             const hasEnvelope =
               firstContentIndex !== -1 &&
-              linesBeforeMarker[firstContentIndex]?.trim() === `# Session: ${fm.session_id}`;
+              linesBeforeMarker[firstContentIndex]?.trim() === `# Session: ${fm.session_id.trimEnd()}`;
             const noteLines = hasEnvelope ? linesBeforeMarker.slice(firstContentIndex + 1) : linesBeforeMarker;
             // The notes may sit above or below the marker once a learner has edited the
             // note, so look for them anywhere outside it — line-aligned, with CRLF/CR
@@ -472,7 +474,7 @@ async function applyRecovery(
     // retired last, once the canonical note exists and the views agree with it; if
     // the unlink itself fails the draft survives and the pass above recognises the
     // session it already produced instead of minting a second one.
-    await rebuildUnderSessionLock(vaultPath);
+    await rebuildUnderSessionLock(vaultPath, lock);
     return deleteSessionNote(vaultPath, draftPath, draftFingerprint, onSkip);
   }
 
@@ -573,7 +575,7 @@ export function getRecordedDraftCheckpoints(
   // Guard the read: a direct caller must not parse a linked note outside the
   // vault and receive checkpoint metadata from it.
   assertContainedInVault(vaultPath, notePath);
-  const { frontmatter, body, error } = parseFrontmatter(fs.readFileSync(notePath, 'utf8'));
+  const { frontmatter, body, error } = parseSessionNote(fs.readFileSync(notePath, 'utf8'));
   // A malformed note has no trustworthy checkpoint list. Returning an empty list
   // would report "the note names no checkpoints" for a note this build could not
   // read; the caller's partial-import path is the honest outcome.

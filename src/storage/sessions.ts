@@ -33,7 +33,7 @@ import { relativeVaultPath } from './vault-walker';
 import { assertWithinDirectory, assertContainedInVault, containmentError } from './containment';
 import { getSessionsDir } from './palee-dirs';
 import { isConfirmedSession, readHotMemory } from './hot-index';
-import { CompletedSessionRecord } from '../types';
+import { CompletedSessionRecord, FrontmatterResult } from '../types';
 
 /**
  * A memory-subsystem component that could not be read during a scan.
@@ -383,34 +383,42 @@ export async function writeSessionNote(
   return filePath;
 }
 
-/**
- * Returns true when a completed session note with the supplied ID exists.
- *
- * @remarks
- * A note whose YAML cannot be parsed is a failed read, not a non-completion:
- * callers such as `session end` use this probe to decide whether an ID is spent,
- * and treating malformed bytes as proof of absence would authorize a write over
- * history this build cannot interpret. `ENOENT` keeps its existing meaning —
- * the ID names no note.
- */
-export function hasCompletedSession(vaultPath: string, sessionId: string): boolean {
-  if (!isValidSessionId(sessionId)) return false;
+/** Session history must distinguish a truncated YAML header from ordinary Markdown. */
+export function parseSessionNote(content: string): FrontmatterResult {
+  const parsed = parseFrontmatter(content);
+  if (parsed.raw === null && /^---(?:\r?\n|$)/.test(parsed.body) && !/\n---(?:\r?\n|$)/.test(parsed.body)) {
+    return { ...parsed, error: 'Unterminated session frontmatter' };
+  }
+  return parsed;
+}
+
+/** Only a missing note leaves the ID available for a create-only completion. */
+export function sessionNoteState(vaultPath: string, sessionId: string): 'missing' | 'completed' | 'occupied' {
+  if (!isValidSessionId(sessionId)) return 'occupied';
   const sessionPath = path.join(getSessionsDir(vaultPath), `${sessionId}.md`);
   // Guard the read itself: a linked note would otherwise be opened and parsed
   // out of the vault before any later identity check runs.
   assertContainedInVault(vaultPath, sessionPath);
   try {
-    const { frontmatter, error } = parseFrontmatter(fs.readFileSync(sessionPath, 'utf8'));
+    const { frontmatter, error } = parseSessionNote(fs.readFileSync(sessionPath, 'utf8'));
     if (error !== undefined) {
       throw new Error(`Unreadable session note ${sessionId}: malformed frontmatter`);
     }
-    return frontmatter?.session_id === sessionId && frontmatter.status === 'completed' && isConfirmedSession(frontmatter);
+    return frontmatter?.session_id === sessionId && frontmatter.status === 'completed' && isConfirmedSession(frontmatter)
+      ? 'completed' : 'occupied';
   } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      // A dangling link also yields ENOENT on read but blocks create-only writes.
+      return fs.lstatSync(sessionPath, { throwIfNoEntry: false }) ? 'occupied' : 'missing';
+    }
     throw err;
   }
 }
 
+/** Returns true only for a confirmed completion matching the requested ID. */
+export function hasCompletedSession(vaultPath: string, sessionId: string): boolean {
+  return sessionNoteState(vaultPath, sessionId) === 'completed';
+}
 
 /**
  * Safely unlinks a completed session note or draft checkpoint file within `.palee/sessions/`.

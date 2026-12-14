@@ -769,6 +769,7 @@ function scanSessions(vaultPath: string): SessionScan {
  *
  * @param vaultPath - Vault root path
  * @param scanned - The rebuild's shared session scan, when the caller has one
+ * @param beforeCommit - Recheck the rebuild's coordination claim under the index lock
  * @returns Absolute path to `index.md`
  * @remarks Reads all confirmed session files and aggregates them into a markdown index with frontmatter.
  * @example
@@ -776,7 +777,7 @@ function scanSessions(vaultPath: string): SessionScan {
  * const indexPath = await regenerateIndex('/vault');
  * ```
  */
-export async function regenerateIndex(vaultPath: string, scanned?: SessionScan): Promise<string> {
+export async function regenerateIndex(vaultPath: string, scanned?: SessionScan, beforeCommit?: () => void): Promise<string> {
   const paleeDir = getPaleeDir(vaultPath);
   const indexPath = path.join(paleeDir, 'index.md');
   const { sessions, skippedCount } = scanned ?? scanSessions(vaultPath);
@@ -827,7 +828,10 @@ export async function regenerateIndex(vaultPath: string, scanned?: SessionScan):
     }
   }
 
-  await atomicWrite(vaultPath, indexPath, content, expectedFingerprint, { expectExists });
+  await atomicWrite(vaultPath, indexPath, content, expectedFingerprint, {
+    expectExists,
+    ...(beforeCommit ? { beforeCommit } : {}),
+  });
   return indexPath;
 }
 
@@ -981,7 +985,7 @@ export async function rebuildHotAndIndex(
 ): Promise<void> {
   const lock = await acquireSessionState(vaultPath);
   try {
-    await rebuildUnderSessionLock(vaultPath, options);
+    await rebuildUnderSessionLock(vaultPath, lock, options);
   } finally {
     lock.release();
   }
@@ -994,9 +998,19 @@ export async function acquireSessionState(vaultPath: string): Promise<Lock> {
   return lock;
 }
 
+/** Check the original on-disk claim even when the heartbeat has not run since takeover. */
+export function sessionStateGuard(lock: Lock): () => void {
+  return () => {
+    if (!lock.isHeldSync()) {
+      throw Object.assign(new Error('OCC conflict: session-state lock was taken over'), { code: 'ECONFLICT' });
+    }
+  };
+}
+
 /** For callers already coordinating an end or Save. */
 export async function rebuildUnderSessionLock(
   vaultPath: string,
+  lock: Lock,
   options: RebuildHotAndIndexOptions = {}
 ): Promise<void> {
   // One scan feeds both views (#565 P2-09): its rows go to `index.md` below and
@@ -1007,37 +1021,12 @@ export async function rebuildUnderSessionLock(
   // it runs would otherwise be validated as the version those stale fields were
   // chosen against. The write below carries this fingerprint; any intervening
   // update conflicts.
-  let hotExpectation: HotMemoryWriteExpectation | undefined =
-    options.endingTopicId === undefined ? undefined : captureHotMemoryExpectation(vaultPath);
-
-  // The legacy state and the expectation must come from one read. If the file
-  // no longer names the topic captured by the caller, another process has
-  // already moved it on and the preservation is dropped.
-  let preserveActiveTopicId = options.preserveActiveTopicId;
-  let preserveStartedAt = options.preserveStartedAt ?? null;
-  if (preserveActiveTopicId !== undefined) {
-    try {
-      const content = fs.readFileSync(path.join(getPaleeDir(vaultPath), 'hot.md'), 'utf8');
-      const { frontmatter } = parseFrontmatter(content);
-      const active = frontmatter && typeof frontmatter.active_topic === 'string'
-        ? frontmatter.active_topic.trim()
-        : '';
-      const started = frontmatter && typeof frontmatter.started_at === 'string'
-        ? frontmatter.started_at.trim()
-        : null;
-      if (active.length > 0 && active.toLowerCase() !== '(none)') {
-        // Keep whatever the same snapshot now names — the captured topic or a
-        // newer markerless start that landed first — instead of clearing it.
-        preserveActiveTopicId = active;
-        preserveStartedAt = started;
-        hotExpectation = { fingerprint: computeFingerprint(content), expectExists: true };
-      } else {
-        preserveActiveTopicId = undefined;
-      }
-    } catch {
-      preserveActiveTopicId = undefined;
-    }
-  }
+  const beforeCommit = sessionStateGuard(lock);
+  const legacy = options.preserveActiveTopicId === undefined ? undefined : readHotMemory(vaultPath);
+  const hotExpectation = legacy?.expectation ?? captureHotMemoryExpectation(vaultPath);
+  const preserveActiveTopicId = legacy && resolveActiveTopic(legacy);
+  const legacyStart = legacy?.frontmatter?.started_at;
+  const preserveStartedAt = typeof legacyStart === 'string' ? legacyStart.trim() : null;
 
   const scanned = scanSessions(vaultPath);
   const derived = deriveHotFromScan(vaultPath, scanned);
@@ -1094,7 +1083,7 @@ export async function rebuildUnderSessionLock(
   if (options.lastSessionId !== undefined) {
     derived.lastSessionId = options.lastSessionId;
   }
-  if (preserveActiveTopicId !== undefined && readActiveSession(vaultPath) === null) {
+  if (preserveActiveTopicId && readActiveSession(vaultPath) === null) {
     // Bound to the snapshot checked above: the write below carries its
     // fingerprint, so an end that removed this legacy topic meanwhile conflicts
     // instead of being undone by the restoration.
@@ -1108,8 +1097,10 @@ export async function rebuildUnderSessionLock(
     derived.activeTopicId,
     derived.body,
     derived.startedAt,
-    hotExpectation
+    hotExpectation,
+    undefined,
+    beforeCommit
   );
 
-  await regenerateIndex(vaultPath, scanned);
+  await regenerateIndex(vaultPath, scanned, beforeCommit);
 }

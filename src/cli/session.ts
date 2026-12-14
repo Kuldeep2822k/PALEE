@@ -1,4 +1,6 @@
-import { acquireSessionState, rebuildUnderSessionLock, isConfirmedSession } from '../storage/hot-index';
+import { acquireSessionState, rebuildUnderSessionLock, isConfirmedSession, sessionStateGuard } from '../storage/hot-index';
+import { parseSessionNote, sessionNoteState } from '../storage/sessions';
+import type { Lock } from '../storage/lock';
 import readline from 'readline';
 import { loadConfig } from './config';
 import { isJsonOutput, emitError } from './onboarding';
@@ -263,29 +265,12 @@ function reportNoActiveSession(jsonMode: boolean): void {
   process.exitCode = ExitCode.Usage;
 }
 
-/**
- * Classifies the session note behind the active marker's ID.
- *
- * @param vaultPath - Absolute path to Obsidian vault root
- * @param sessionId - Session ID carried by the active-session marker
- * @returns `in-progress` when the ID's note proves it is not completed,
- *   `completed` when it does, `unreadable` when the note cannot be read
- * @remarks
- * {@link hasCompletedSession} rethrows every read failure except ENOENT so `session end`
- * never mistakes an unreadable note for an unrecorded one. A start has nothing to protect,
- * but it also has no proof: an unreadable note at the marker's ID could be a completed
- * session whose reuse would revive the silent-loss collision #565 fixed, so an unreadable
- * ID is treated as spent and the start mints a fresh one instead of failing.
- */
-function markerSessionState(
-  vaultPath: string,
-  sessionId: string
-): 'in-progress' | 'completed' | 'unreadable' {
+/** Start can allocate a fresh ID when it cannot prove that the marker's path is free. */
+function markerSessionState(vaultPath: string, sessionId: string): ReturnType<typeof sessionNoteState> {
   try {
-    return hasCompletedSession(vaultPath, sessionId) ? 'completed' : 'in-progress';
+    return sessionNoteState(vaultPath, sessionId);
   } catch {
-    // The marker's note cannot be read, so reuse is unprovable.
-    return 'unreadable';
+    return 'occupied';
   }
 }
 
@@ -347,6 +332,7 @@ function reportDraftCleanup(
  */
 async function acknowledgeRecordedSession(
   vaultPath: string,
+  stateLock: Lock,
   topicId: string,
   sessionId: string,
   jsonMode: boolean,
@@ -381,7 +367,7 @@ async function acknowledgeRecordedSession(
   // newer same-topic start may already own the marker, and its projection must
   // survive an older end that lost that race. `last_session` is re-derived from
   // the scan (the completed note is the newest session).
-  await rebuildUnderSessionLock(vaultPath, {
+  await rebuildUnderSessionLock(vaultPath, stateLock, {
     endingTopicId: topicId,
     endingSessionId: sessionId,
     ...(legacyActive
@@ -544,7 +530,7 @@ function completedSessionTopic(vaultPath: string, sessionId: string): string | n
   try {
     const notePath = path.join(vaultPath, '.palee', 'sessions', `${sessionId}.md`);
     assertContainedInVault(vaultPath, notePath);
-    const { frontmatter, error } = parseFrontmatter(fs.readFileSync(notePath, 'utf8'));
+    const { frontmatter, error } = parseSessionNote(fs.readFileSync(notePath, 'utf8'));
     // Invalid YAML is a failed read, never evidence that the note is something
     // other than a completion. Callers need to see the uncertainty so they can
     // preserve drafts and refuse a fuzzy action instead of writing.
@@ -623,7 +609,7 @@ function findPendingCompletion(
       readFailure ??= asError(error);
       continue;
     }
-    const { frontmatter: fm, error } = parseFrontmatter(content);
+    const { frontmatter: fm, error } = parseSessionNote(content);
     if (error !== undefined) {
       readFailure ??= new Error(`Unreadable session note ${id}: malformed frontmatter`);
       continue;
@@ -660,7 +646,7 @@ function findPendingCompletion(
  * ```
  */
 async function sessionCommand(action: string, options: SessionOptions = {}): Promise<void> {
-  let stateLock: Awaited<ReturnType<typeof acquireSessionState>> | undefined;
+  let stateLock: Lock | undefined;
   try {
     const config = loadConfig();
     const jsonMode = isJsonOutput(options);
@@ -860,25 +846,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       }
 
       stateLock = await acquireSessionState(vaultPath);
-      /**
-       * Refuses a publication once this run's session-state lock was taken over.
-       *
-       * @remarks
-       * `Lock.lockLost` is refreshed by the 15-second heartbeat, so a start
-       * suspended past the stale timeout can resume with the flag still false.
-       * The on-disk record is the authority: a takeover quarantines it, so a
-       * missing or replaced record means this run no longer owns the state and
-       * every dependent write must become exit-4 conflict — never a spent-ID
-       * retry, which would publish a fresh marker over the usurper's bytes.
-       */
-      const assertSessionStateHeld = (): void => {
-        if (stateLock?.isHeldSync()) return;
-        const err = new Error(
-          'OCC conflict: session-state lock was taken over during session start'
-        ) as NodeJS.ErrnoException & { code: string };
-        err.code = 'ECONFLICT';
-        throw err;
-      };
+      const assertSessionStateHeld = sessionStateGuard(stateLock);
       // Check / rebuild hot memory.
       //
       // WS7-004: `rebuildHotAndIndex` followed by `updateHotMemory` wrote
@@ -1027,9 +995,9 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         // write below must treat it.
         const markerState = activeSession
           ? markerSessionState(vaultPath, activeSession.session_id)
-          : 'in-progress';
+          : 'missing';
         const markerContinuation = Boolean(
-          activeSession && activeSession.topic_id === resolvedTopic && markerState === 'in-progress'
+          activeSession && activeSession.topic_id === resolvedTopic && markerState === 'missing'
         );
 
         // The start instant belongs to the session being continued. When the
@@ -1088,7 +1056,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
             const markerNow = readActiveSession(vaultPath);
             if (markerNow?.session_id === activeSession.session_id) {
               const stateNow = markerSessionState(vaultPath, activeSession.session_id);
-              if (markerContinuation && stateNow === 'in-progress') sessionIdToPersist = activeSession.session_id;
+              if (markerContinuation && stateNow === 'missing') sessionIdToPersist = activeSession.session_id;
               else if (stateNow === 'completed') lateCompleted = true;
             }
           } catch {
@@ -1128,7 +1096,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           new Error('OCC conflict: session completed while its marker was being published'),
           { code: 'ECONFLICT' }
         );
-        const assertMarkerStill = (expected: string): (() => void) => () => {
+        const assertMarkerStill = (expected: string): void => {
           const markerNow = readActiveSession(vaultPath);
           if (markerNow?.session_id !== expected) {
             const err = new Error(
@@ -1150,7 +1118,11 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
               expectation: markerExpectation,
               beforeCommit: () => {
                 assertSessionStateHeld();
-                if (markerSessionState(vaultPath, sessionIdToPersist) !== 'in-progress') throw spentConflict;
+                const state = markerSessionState(vaultPath, sessionIdToPersist);
+                if (state === 'completed') throw spentConflict;
+                if (state === 'occupied') {
+                  throw Object.assign(new Error('OCC conflict: session note path is occupied'), { code: 'ECONFLICT' });
+                }
               },
               onCommitted: (committed) => { committedMarkerExpectation = committed; },
             }
@@ -1188,7 +1160,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
               expectation: markerExpectation,
               beforeCommit: () => {
                 assertSessionStateHeld();
-                assertMarkerStill(spentAttemptId)();
+                assertMarkerStill(spentAttemptId);
               },
             }
           );
@@ -1198,13 +1170,8 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         // freshness check after the rename gives the continuation its own ID
         // instead of leaving the marker on a spent session.
         if (sessionIdToPersist === activeSession?.session_id) {
-          let spentAfterPublish = false;
-          try {
-            spentAfterPublish = hasCompletedSession(vaultPath, sessionIdToPersist);
-          } catch {
-            spentAfterPublish = true;
-          }
-          if (spentAfterPublish) {
+          const publishedState = markerSessionState(vaultPath, sessionIdToPersist);
+          if (publishedState !== 'missing') {
             const spentId = sessionIdToPersist;
             const markerNow = captureActiveSessionState(vaultPath).session;
             if (markerNow?.session_id !== spentId) {
@@ -1230,7 +1197,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
             // clear it. A conflict means the session is over: do not repair.
             await updateHotMemory(
               vaultPath,
-              spentId,
+              publishedState === 'completed' ? spentId : lastSessionToPersist,
               resolvedTopic,
               refreshed.body || '',
               startedAtToPersist,
@@ -1250,7 +1217,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
                 expectation: committedMarkerExpectation,
                 beforeCommit: () => {
                   assertSessionStateHeld();
-                  assertMarkerStill(spentId)();
+                  assertMarkerStill(spentId);
                 },
               }
             );
@@ -1368,7 +1335,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           process.exitCode = ExitCode.Usage;
           return;
         }
-        await acknowledgeRecordedSession(vaultPath, topic, sessionIdArg, jsonMode, warn, warnings, target, true);
+        await acknowledgeRecordedSession(vaultPath, stateLock, topic, sessionIdArg, jsonMode, warn, warnings, target, true);
         return;
       }
       // A failed index rebuild can leave `hot.md` with its active topic already
@@ -1403,6 +1370,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         // place for Save recovery instead of deleting the only copy of notes.
         await acknowledgeRecordedSession(
           vaultPath,
+          stateLock,
           topicId,
           activeSession.session_id,
           jsonMode,
@@ -1472,7 +1440,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           }
           const recordedId = findPendingCompletion(vaultPath, topicId, { directId });
           if (recordedId) {
-            await acknowledgeRecordedSession(vaultPath, topicId, recordedId, jsonMode, warn, warnings, target);
+            await acknowledgeRecordedSession(vaultPath, stateLock, topicId, recordedId, jsonMode, warn, warnings, target);
             return;
           }
           if (directFailure) throw directFailure;
@@ -1581,7 +1549,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           }
         }
         if (!alreadyCompleted) throw err;
-        await acknowledgeRecordedSession(vaultPath, topicId, sessionId, jsonMode, warn, warnings, target);
+        await acknowledgeRecordedSession(vaultPath, stateLock, topicId, sessionId, jsonMode, warn, warnings, target);
         return;
       }
 
@@ -1632,7 +1600,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // it under a second lock. A failed rebuild leaves the marker intact so a
       // retry finds the same session ID and reports `already_recorded` rather
       // than minting a duplicate.
-      await rebuildUnderSessionLock(vaultPath, {
+      await rebuildUnderSessionLock(vaultPath, stateLock, {
         endingTopicId: topicId,
         endingSessionId: sessionId,
         lastSessionId: sessionId,
