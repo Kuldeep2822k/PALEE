@@ -41,7 +41,9 @@ describe('Session canonical-marker semantics', () => {
   let originalWarn: typeof console.warn;
 
   before(() => {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-session-marker-'));
+    // Match atomicWrite's canonical paths in the open and rename hooks, even
+    // when the runner's temporary directory is a symlink (macOS /var).
+    tempDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palee-session-marker-')));
     vaultDir = path.join(tempDir, 'vault');
     fs.mkdirSync(vaultDir, { recursive: true });
     prevConfigDir = process.env.PALEE_CONFIG_DIR;
