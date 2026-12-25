@@ -82,3 +82,67 @@ Every invariant is addressed by its stable `INV-` ID (for example `INV-11`), nev
 ## Selected Note Read
 
 - **INV-50** — A command that resolved a note in one pass reads exactly that note's body back, and refuses instead of following: a path that resolves outside the vault is declined before it is opened, a path whose relative position below the canonical vault root changed is refused, and a path that cannot be resolved at all is classified by whether a retry can change the answer — momentary `EPERM` exits `4`, a permanent resolution failure exits `3`, and neither opens the file. The body read comes from the file whose identity was verified at open: the certified path is `lstat`ed, gated for type and size, opened, and the descriptor's `dev`/`ino` compared with that stat before the bytes are taken from the descriptor, so a substitution before the open is refused as `ECONFLICT` and no path is re-resolved at read time; where a volume reports `ino === 0` the identity comparison discriminates nothing and is skipped, which is a named limitation rather than a binding that held. A note that will not read back at all is reported as un-re-readable, never as a cause the boundary cannot distinguish, and a refusal never echoes the replacement's `palee_id` or title. The read is single-note and unguarded on the scan paths by design. Recorded in ADR-0040; pinned in `test/storage-loader.test.ts`, the `review`/`assess` removed-note fixtures, and the round-5 certified-path race fixture `test/storage-certified-read.test.ts`.
+
+## Implementation status
+
+This table is the register's status column and is enforced by `test/invariants-register-status.test.ts`.
+Every ID must appear exactly once. `implemented` and `known-defect` rows must name an existing
+file under `test/` or `src/` that owns the clause; `deferred` rows name the Phase-2 reason and
+must not be cited by a test (a cited deferred clause is a contradiction, not coverage).
+
+Status values: `implemented` — code and a pin exist; `known-defect` — the clause is stated but
+the shipped code contradicts it, with the owning audit finding; `deferred` — a Phase-2 clause
+with no implementation in this release.
+
+| ID | Status | Evidence | Note |
+| --- | --- | --- | --- |
+| INV-01 | implemented | `test/storage-frontmatter.test.ts` | Body byte-for-byte on a field update. |
+| INV-02 | implemented | `test/storage-frontmatter.test.ts` | Unknown keys, comments, order and tags survive. |
+| INV-03 | implemented | `test/storage-atomic-write.test.ts` | Changed fingerprint refuses and leaves the target untouched. |
+| INV-04 | implemented | `test/storage-lock.test.ts` | Second writer maps to exit 4. |
+| INV-05 | implemented | `test/storage-lock.test.ts` | Heartbeat 15 s; platform stale window owned here. |
+| INV-06 | implemented | `test/storage-lock.test.ts` | Stale lock is quarantined by rename before replacement. |
+| INV-07 | implemented | `test/storage-lock.test.ts` | Release paths are pinned; SIGKILL interruption is unobservable. |
+| INV-08 | implemented | `test/storage-atomic-write.test.ts` | Temp/rename failure leaves the target intact. |
+| INV-09 | known-defect | `test/storage-lock.test.ts` | A persistent EPERM exits 5, not 4 (WS4-001; fixed on the PR3 branch). |
+| INV-10 | implemented | `test/storage-walker.test.ts` | Excluded directories and symlinks are skipped. |
+| INV-11 | implemented | `test/validation-collect-vault.test.ts` | A malformed note warns without aborting the scan. |
+| INV-12 | implemented | `test/engine-sm2.test.ts` | Quality range and the null review defaults. |
+| INV-13 | implemented | `test/engine-sm2.test.ts` | Ease-factor delta formula. |
+| INV-14 | implemented | `test/engine-sm2.test.ts` | Ease-factor floor 1.30. |
+| INV-15 | implemented | `test/engine-sm2.test.ts` | Positive decimal half-up rounding. |
+| INV-16 | implemented | `test/engine-sm2.test.ts` | Failure resets repetition and interval. |
+| INV-17 | implemented | `test/engine-sm2.test.ts` | Intervals 1/6/round, capped at MAX_INTERVAL_DAYS. |
+| INV-18 | implemented | `test/engine-sm2.test.ts` | Lapses only after prior repetitions. |
+| INV-19 | implemented | `test/engine-sm2.test.ts` | Interval floor of 1. |
+| INV-20 | known-defect | `src/application/due-topics.ts` | No vault timezone; date-only due_at is read as a UTC instant (WS4-004; fixed on the PR2 branch). |
+| INV-21 | implemented | `test/engine-mastery.test.ts` | Weighted formula with feynman double-weighted. |
+| INV-22 | implemented | `test/cli-json-output.test.ts` | Archived topics excluded, paused included. |
+| INV-23 | implemented | `test/cli-json-output.test.ts` | Zero active topics yields null + no_data. |
+| INV-24 | implemented | `test/application-next-prerequisite-gate.test.ts` | Missing dependencies block and warn. |
+| INV-25 | implemented | `test/engine-dependency.test.ts` | Cycles quarantined with exact paths. |
+| INV-26 | implemented | `test/application-record-assessment.test.ts` | Unlock score is readyAfter - readyBefore. |
+| INV-27 | known-defect | `src/cli/topic-query.ts` | Exact ID then substring only; no exact-title rung (WS4-005; fixed on the PR2 branch). |
+| INV-28 | implemented | `test/cli-topic-resolution.test.ts` | Ambiguity is a deterministic non-interactive error. |
+| INV-29 | implemented | `test/ai-network-boundary.test.ts` | Only the AI connection path opens a socket. |
+| INV-30 | known-defect | `src/cli/display-safety.ts` | JSON string values are not escaped (WS4-002; fixed on the PR2 branch). |
+| INV-31 | implemented | `src/cli/roadmap.ts` | The importer performs no network or AI call. |
+| INV-32 | implemented | `test/cli-exit-codes.test.ts` | A roadmap is validated before any vault mutation. |
+| INV-33 | deferred | `—` | Phase 2 guided roadmap generation; no implementation (WS4-009). |
+| INV-34 | deferred | `—` | Phase 2 guided proposals; no implementation (WS4-009). |
+| INV-35 | implemented | `test/cli-exit-codes.test.ts` | Roadmap refuses without explicit confirmation. |
+| INV-36 | deferred | `—` | Phase 2 proposal generator does not exist; the importer validates its own formats. |
+| INV-37 | implemented | `test/ai-provider.test.ts` | Tool schemas carry no mutation. |
+| INV-38 | deferred | `—` | Phase 2 candidate assessment schema and score-range validation; no implementation. |
+| INV-39 | implemented | `test/ai-provider.test.ts` | At most one retry for unsupported structured output. |
+| INV-40 | implemented | `test/ai-provider.test.ts` | Fenced/repaired/extracted JSON is never executed. |
+| INV-41 | deferred | `—` | Phase 2 anomalous-score flag; no implementation (WS4-009). |
+| INV-42 | deferred | `—` | Phase 2 anomaly persistence; no implementation (WS4-009). |
+| INV-43 | implemented | `test/e2e/tier2-boundary-corner.test.ts` | All four recovery choices and the EOF exit-2 path are now pinned. |
+| INV-44 | implemented | `test/draft-recovery-transaction.test.ts` | Session note is written before derived views are rebuilt. |
+| INV-45 | implemented | `test/session-hot-reads.test.ts` | Corrupt/missing hot.md is rebuilt from canonical sessions. |
+| INV-46 | implemented | `test/engine-auto-chain.test.ts` | Tier-0 classification and ordering; CLI cycle rejection is pinned in `test/cli-adopt-autochain-chain.test.ts`. |
+| INV-47 | implemented | `test/cli-roadmap-skip-cycle.test.ts` | Order-based chaining, explicit depends_on wins, cycle edges skipped. |
+| INV-48 | implemented | `test/storage-wikilink.test.ts` | Fail-closed wikilink roadmap rules. |
+| INV-49 | implemented | `test/draft-cleanup-session-scoped.test.ts` | Only the drafts a session consumed are retired. |
+| INV-50 | implemented | `test/storage-certified-read.test.ts` | Selected reads check containment and file identity before reading the note. |

@@ -154,7 +154,7 @@ export interface ProviderOptions {
 }
 
 /** No request waits forever, and a local model on a loaded laptop is not a fast API. */
-export const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_TIMEOUT_MS = 30_000;
 
 /** Round trips in one attempt(): the initial try plus two retries. */
 export const DEFAULT_MAX_TRANSPORT_TRIES = 3;
