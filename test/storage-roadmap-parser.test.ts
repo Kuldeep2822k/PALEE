@@ -1,5 +1,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
+import path from 'path';
+import { spawnSync } from 'child_process';
+import { CLI_SPAWN_TIMEOUT_MS } from './cli-spawn-env';
 import { parseRoadmapContent, parseWikilinkSections } from '../src/storage/roadmap-parser';
 
 describe('Roadmap Multi-Format Parser', () => {
@@ -240,6 +243,44 @@ topics:
 
     assert.strictEqual(result.roadmap, null);
     assert.match(result.error ?? '', /Invalid topic at index 0: expected topic object, received null/);
+  });
+
+  test('a yaml load failure reaches the caller instead of reading as a format mismatch', () => {
+    // A package installed without its declared `yaml` dependency cannot parse a
+    // roadmap. Caught inside the format probes, that failure came back as
+    // "invalid roadmap input" for a perfectly good document; it must throw.
+    const parser = path.resolve('src', 'storage', 'roadmap-parser.ts');
+    const roadmapMd = [
+      '```yaml',
+      'topics:',
+      '  - id: T-1',
+      '    title: One',
+      '    path: one.md',
+      '```',
+      '',
+    ].join('\n');
+    const script = `
+      const Module = require('module');
+      const load = Module._load;
+      Module._load = function (request, parent, isMain) {
+        if (request === 'yaml') throw new Error('yaml is not installed');
+        return load.apply(this, arguments);
+      };
+      const { parseRoadmapContent } = require(${JSON.stringify(parser)});
+      try {
+        const result = parseRoadmapContent(${JSON.stringify(roadmapMd)}, 'roadmap.md');
+        console.log('returned: ' + result.error);
+      } catch (e) {
+        console.log('threw: ' + e.message);
+      }
+    `;
+    const run = spawnSync(process.execPath, ['--import', 'tsx', '-e', script], {
+      encoding: 'utf8',
+      timeout: CLI_SPAWN_TIMEOUT_MS,
+    });
+    assert.strictEqual(run.status, 0, run.stderr);
+    assert.match(run.stdout, /threw: yaml is not installed/, run.stdout);
+    assert.doesNotMatch(run.stdout, /returned:/, 'a broken installation must not read as bad roadmap input');
   });
 });
 
