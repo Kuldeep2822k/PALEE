@@ -77,14 +77,23 @@ describe('CLI config test-connection (#24)', () => {
   async function run(
     args: string[],
     configDir: string,
-    extraEnv: Record<string, string> = {}
+    extraEnv: Record<string, string | undefined> = {}
   ): Promise<{ status: number; stdout: string; stderr: string }> {
     return await new Promise((resolve) => {
       // PALEE_API_KEY outranks the stored key, so a value in the developer's own
       // environment would silently flip the key source and break the config-file-source
       // assertions. Strip it by default; the one test that needs it passes it explicitly.
-      const env: NodeJS.ProcessEnv = { ...process.env, PALEE_CONFIG_DIR: configDir, ...extraEnv };
+      // The notice stamp rewrites config.json on the success paths below, and a temp
+      // config dir on a Windows runner sits outside the profile the #316 guard checks.
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        PALEE_CONFIG_DIR: configDir,
+        PALEE_ALLOW_INSECURE_CONFIG_DIR: '1',
+        ...extraEnv,
+      };
       if (!('PALEE_API_KEY' in extraEnv)) delete env.PALEE_API_KEY;
+      delete env.PALEE_JSON;
+      delete env.PALEE_CANCEL_ON_EOF;
       const child = spawn(process.execPath, [...PALEE_ARGV, 'config', ...args], {
         cwd: path.resolve(__dirname, '..'),
         env,
@@ -97,11 +106,11 @@ describe('CLI config test-connection (#24)', () => {
       child.stderr.setEncoding('utf8');
       child.stdout.on('data', (chunk: string) => { stdout += chunk; });
       child.stderr.on('data', (chunk: string) => { stderr += chunk; });
+      child.stdin.end();
       child.on('close', (code) => {
         clearTimeout(timer);
         resolve({ status: code ?? 1, stdout, stderr });
       });
-      child.stdin.end();
     });
   }
 

@@ -59,6 +59,27 @@ function providerFor(handler: Handler, options: Record<string, unknown> = {}) {
 }
 
 describe('transient failure retries (#636 AC#4)', () => {
+  test('an elevated breaker threshold cannot raise the three-try transport limit', async () => {
+    const { p, calls } = providerFor(() => jsonResponse({}, 503), {
+      retry: { sleep: instant, maxTransportTries: 5, breakerThreshold: 10 },
+    });
+    await assert.rejects(p.complete({ messages: [{ role: 'user', content: 'ping' }] }), /HTTP 503/);
+    assert.strictEqual(calls.length, 3);
+  });
+
+  test('a non-transient failure interrupts the breaker streak', async () => {
+    const { p, calls } = providerFor(
+      (call) => call === 5 ? completion('OK') : jsonResponse({}, call === 3 ? 400 : 503),
+      { retry: { maxTransportTries: 1, now: () => 1000 } }
+    );
+    const request = { messages: [{ role: 'user' as const, content: 'ping' }] };
+    for (const status of [503, 503, 400, 503]) {
+      await assert.rejects(p.complete(request), new RegExp(`HTTP ${status}`));
+    }
+    assert.strictEqual((await p.complete(request)).text, 'OK');
+    assert.strictEqual(calls.length, 5);
+  });
+
   test('a 429 is retried once and the retry reply is returned', async () => {
     const { p, calls } = providerFor(
       (call) => (call === 1 ? jsonResponse({ error: 'rate limited' }, 429) : completion('OK')),
@@ -197,5 +218,86 @@ describe('transient failure retries (#636 AC#4)', () => {
         return true;
       }
     );
+  });
+
+  test('a non-retryable local refusal on the parse-recovery retry stays non-retryable', async () => {
+    // The oversized body is refused locally after the response was read; without
+    // preserving `retryable`, the wrapper's default relabels it as retryable.
+    const oversized = 'x'.repeat(300 * 1024);
+    const { p, calls } = providerFor(
+      (call) =>
+        call === 1
+          ? completion('prose')
+          : new Response(oversized, { status: 429, headers: { 'content-type': 'application/json' } }),
+      { retry: { sleep: instant, random: () => 0 } }
+    );
+
+    await assert.rejects(
+      () =>
+        p.complete({
+          messages: [{ role: 'user', content: 'json please' }],
+          expectJson: true,
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof ProviderError);
+        assert.strictEqual(err.kind, 'provider');
+        assert.strictEqual(err.status, 429);
+        assert.strictEqual(err.retryable, false);
+        assert.match(err.message, /the retry failed/);
+        return true;
+      }
+    );
+    assert.strictEqual(calls.length, 2, 'the local refusal on the retry is not re-sent');
+  });
+
+  test('prototype getters supply one consistent snapshot for the request and masking', async () => {
+    let keyReads = 0;
+    let urlReads = 0;
+    class Settings {
+      get baseUrl() { return ++urlReads === 1 ? 'https://gw.example/v1' : 'https://other.example/v1'; }
+      get apiKey() { return ++keyReads === 1 ? KEY : 'other-key'; }
+      get model() { return 'getter-model'; }
+      get keySource() { return 'config' as const; }
+    }
+    const { transport, calls } = recorder(() => completion(`echo ${KEY}`));
+    const p = new OpenAICompatibleProvider(new Settings(), { transport });
+    const reply = await p.complete({ messages: [{ role: 'user', content: 'ping' }] });
+    const call = calls[0];
+    assert.ok(call);
+    assert.strictEqual(call.url, 'https://gw.example/v1/chat/completions');
+    assert.strictEqual(new Headers(call.init.headers).get('authorization'), `Bearer ${KEY}`);
+    assert.strictEqual(JSON.parse(String(call.init.body)).model, 'getter-model');
+    assert.ok(!reply.text.includes(KEY));
+    assert.strictEqual(keyReads, 1);
+    assert.strictEqual(urlReads, 1);
+  });
+
+  test('mutating the settings object after construction cannot swap the credential or model', async () => {
+    const mutable = settings();
+    const SUCCESSOR_KEY = 'testkey-successor-00000000';
+    const { transport, calls } = recorder((call) => {
+      if (call === 1) {
+        mutable.apiKey = SUCCESSOR_KEY;
+        mutable.model = 'successor-model';
+        return jsonResponse({ error: 'rate limited' }, 429);
+      }
+      return completion('OK');
+    });
+    const p = new OpenAICompatibleProvider(mutable, {
+      transport,
+      retry: { sleep: instant, random: () => 0 },
+    });
+
+    const reply = await p.complete({ messages: [{ role: 'user', content: 'ping' }] });
+
+    assert.strictEqual(reply.text, 'OK');
+    assert.strictEqual(calls.length, 2);
+    const second = calls[1];
+    assert.ok(second, 'expected the retry to have been sent');
+    const headers = second.init.headers as Record<string, string>;
+    assert.strictEqual(headers.authorization, `Bearer ${KEY}`, 'the original key must not be replaced mid-flight');
+    const body = JSON.parse(String(second.init.body)) as Record<string, unknown>;
+    assert.strictEqual(body.model, 'test-model', 'the original model must not be replaced mid-flight');
+    assert.strictEqual(p.model, 'test-model');
   });
 });

@@ -8,6 +8,7 @@
  * for exactly one request.
  */
 
+import type { Readable } from 'node:stream';
 import {
   OpenAICompatibleProvider,
   type ChatReply,
@@ -16,7 +17,7 @@ import {
   resolveProviderSettings,
 } from '../ai/provider';
 import type { PaleeConfig } from '../types';
-import { requestAbortScope } from './request-abort';
+import { requestAbortScope, type RequestAbortScope } from './request-abort';
 
 /** The result of one probe call. */
 export interface ProbeResult {
@@ -31,12 +32,14 @@ export interface ProbeResult {
  *
  * @param settingsOrConfig - Either already-resolved settings or a config object.
  * @param options - Adapter options; `signal` overrides the internally created scope.
+ * `stdin` is an internal test seam forwarded to {@link requestAbortScope} and is
+ * stripped before the adapter is constructed.
  * @throws {@link ProviderError} exactly as the adapter classifies it — a cancellation
  * arrives as `kind: 'network'` with a "cancelled" message, never as a timeout.
  */
 export async function probeProvider(
   settingsOrConfig: ProviderSettings | PaleeConfig,
-  options: ProviderOptions = {}
+  options: ProviderOptions & { stdin?: Readable | null } = {}
 ): Promise<ProbeResult> {
   const settings =
     'baseUrl' in settingsOrConfig && 'keySource' in settingsOrConfig
@@ -45,28 +48,38 @@ export async function probeProvider(
 
   // A caller that brings its own signal owns it; otherwise this call owns one, and
   // disposal must happen even on failure so a later ctrl-c is not swallowed.
-  const ownedScope = options.signal === undefined ? requestAbortScope() : null;
+  let { signal } = options;
+  let ownedScope: RequestAbortScope | undefined;
+  if (signal === undefined) {
+    ownedScope = requestAbortScope(options);
+    signal = ownedScope.signal;
+  }
   try {
+    // Read declared properties directly so prototype getters work too.
+    const { transport, timeoutMs } = options;
     const providerOptions: ProviderOptions = {
-      ...options,
+      signal,
+      ...(transport !== undefined && { transport }),
+      ...(timeoutMs !== undefined && { timeoutMs }),
       // One transport try: this check has always been a single 30 s budget, and three
       // fresh budgets plus backoff would turn a diagnostic into a ~91 s wait.
       retry: { ...options.retry, maxTransportTries: 1 },
     };
-    if (ownedScope !== null) providerOptions.signal = ownedScope.signal;
     // The constructor re-validates hand-built settings and can throw, so it lives
     // inside the try: a scope created before it would otherwise keep its signal
     // listeners installed and swallow every later ctrl-c.
     const provider = new OpenAICompatibleProvider(settings, providerOptions);
+    if (ownedScope) await ownedScope.ready;
 
-    const startedAt = Date.now();
+    // Keep the same minimal wire shape as preflight. Some providers reject
+    // optional sampling parameters even for a one-word reply.
+    const startedAt = performance.now();
     const reply = await provider.complete({
       messages: [{ role: 'user', content: 'Reply with exactly the word OK.' }],
-      temperature: 0,
     });
     return {
       reply,
-      elapsedMs: Date.now() - startedAt,
+      elapsedMs: performance.now() - startedAt,
       endpoint: provider.url,
       model: provider.model,
     };

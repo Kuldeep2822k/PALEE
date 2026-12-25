@@ -127,11 +127,11 @@ export interface RetryPolicyOptions {
   sleep?: (ms: number) => Promise<void>;
   /** Full-jitter source. Defaults to `Math.random`. */
   random?: () => number;
-  /** Round trips in one attempt(): the initial try plus retries. Default 3. */
+  /** May lower the three-round-trip limit for a single attempt, including the initial try. */
   maxTransportTries?: number;
   /** Consecutive transient failures that open the breaker. Default 3. */
   breakerThreshold?: number;
-  /** How long the breaker stays open before one trial request. Default 1000 ms. */
+  /** How long the breaker stays open before admitting trial requests again. Default 1000 ms. */
   breakerCooldownMs?: number;
   /** Clock for the breaker cooldown, injectable so tests never wait. */
   now?: () => number;
@@ -165,7 +165,13 @@ export const RETRY_BASE_DELAY_MS = 250;
 /** Consecutive transient failures that stop the client from hammering the endpoint. */
 export const DEFAULT_BREAKER_THRESHOLD = 3;
 
-/** How long the breaker stays open before it allows a single trial request. */
+/**
+ * How long the breaker stays open before it admits trial requests again.
+ *
+ * @remarks
+ * It is a per-instance cooldown timestamp, not a serialized half-open state: after it
+ * expires every concurrent caller or retry on the instance may send its own trial.
+ */
 export const DEFAULT_BREAKER_COOLDOWN_MS = 1_000;
 
 /**
@@ -176,15 +182,45 @@ export function fullJitterDelay(tryIndex: number, random: () => number): number 
   return Math.round(random() * RETRY_BASE_DELAY_MS * 2 ** tryIndex);
 }
 
-/** A JSON-mode request that came back 400: the endpoint is refusing `response_format`. */
-function isFormatRejection(err: unknown): boolean {
+/** Require refusal wording next to the format name, in either order. */
+function rejectsFormat(message: unknown, param?: unknown): boolean {
+  if (typeof message !== 'string') return false;
+  const words = message.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  // Some gateways name the field only in error.param. Accept a refusal of
+  // that parameter, but never infer one from e.g. "This model is not supported".
+  if (param === 'response_format' && (
+    /^(?:(?:(?:this|the) )?(?:parameter|field|argument|value) (?:is )?)?(?:unsupported|not supported|not allowed|not implemented)(?:$| by | for | on | in )/.test(words) ||
+    /^(?:unsupported|unknown|unrecognized) (?:parameter|field|argument|value)$/.test(words)
+  )) return true;
   return (
-    err instanceof ProviderError &&
-    err.kind === 'provider' &&
-    err.status === 400 &&
-    err.retryable
+    /\b(?:unsupported|unknown|unrecognized|(?:does not|doesn t) support(?: the)?) (?:(?:request )?(?:parameter|field|argument|value) (?:supplied )?)?(?:response ?format|json ?mode|json object)\b/.test(words) ||
+    /\b(?:response ?format|json ?mode|json object) (?:(?:parameter|field|argument|value) )?(?:is |still )?(?:unsupported|not supported|not allowed|not implemented|unavailable)\b/.test(words)
   );
 }
+
+/** Inspect only the error diagnostic. Gateways may echo the whole request alongside it. */
+function isFormatRefusal(body: string): boolean {
+  const parsed = tryParseJson(body);
+  if (!parsed.ok) {
+    // Accept plain-text errors, but never scan a broken JSON envelope for keywords.
+    const text = body.trimStart();
+    return !text.startsWith('{') && !text.startsWith('[') && rejectsFormat(text);
+  }
+  const value = parsed.value;
+  if (typeof value === 'string') return rejectsFormat(value);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const diagnostic = 'error' in value ? value.error : value;
+  if (typeof diagnostic === 'string') return rejectsFormat(diagnostic);
+  if (!diagnostic || typeof diagnostic !== 'object' || Array.isArray(diagnostic)) return false;
+  const { message, param, code } = diagnostic as Record<string, unknown>;
+  return (
+    (param === 'response_format' && (code === 'unsupported_parameter' || code === 'unsupported_value')) ||
+    rejectsFormat(message, param)
+  );
+}
+
+/** Marks a provider's HTTP 400 format refusal without retaining the raw body. */
+class FormatRejection extends ProviderError {}
 
 /** A 429/503 is the provider asking for a later try, not a terminal refusal. */
 function isTransientFailure(err: unknown): boolean {
@@ -593,6 +629,7 @@ function messagesFor(request: ChatRequest): ChatTurn[] {
  * ```
  */
 export class OpenAICompatibleProvider {
+  private readonly settings: ProviderSettings;
   private readonly transport: Transport;
   private readonly timeoutMs: number;
   /** Absent when the caller supplied no abort signal. */
@@ -607,18 +644,34 @@ export class OpenAICompatibleProvider {
   private readonly breakerCooldownMs: number;
   /** Transient failures since the last successful reply, across calls. */
   private consecutiveTransientFailures = 0;
-  /** Epoch ms before which no request is sent; 0 when the breaker is closed. */
+  /**
+   * Epoch ms before which no request is sent; 0 when the breaker is closed.
+   *
+   * @remarks
+   * The breaker is a cooldown timestamp, not a serialized half-open state: once it
+   * expires, every concurrent caller or retry on this instance may send its own trial
+   * request. Single-trial recovery holds only for a sequential caller.
+   */
   private breakerOpenUntil = 0;
 
   constructor(
-    private readonly settings: ProviderSettings,
+    settings: ProviderSettings,
     options: ProviderOptions = {}
   ) {
+    // Snapshot the settings: a direct caller that mutates its object after construction
+    // must not swap the credential or model between retries of a request already sent.
+    // Read each field once, including inherited getters on class instances.
+    const { baseUrl, model, keySource, apiKey, providerName } = settings;
+    this.settings = {
+      baseUrl, model, keySource,
+      ...(apiKey !== undefined && { apiKey }),
+      ...(providerName !== undefined && { providerName }),
+    };
     // Validated here as well as at resolution: a caller that builds settings by hand
     // must not get an unchecked URL into the socket layer.
-    const endpoint = normalizeProviderEndpoint(settings.baseUrl);
+    const endpoint = normalizeProviderEndpoint(baseUrl);
     this.requestUrl = completionsUrl(endpoint);
-    this.host = describeForeignText(settings.apiKey, endpoint.host);
+    this.host = describeForeignText(apiKey, endpoint.host);
     this.transport = options.transport ?? ((url, init) => fetch(url, init));
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.retrySleep =
@@ -629,7 +682,10 @@ export class OpenAICompatibleProvider {
         }));
     this.retryRandom = options.retry?.random ?? Math.random;
     this.retryNow = options.retry?.now ?? Date.now;
-    this.maxTransportTries = options.retry?.maxTransportTries ?? DEFAULT_MAX_TRANSPORT_TRIES;
+    const tries = options.retry?.maxTransportTries;
+    this.maxTransportTries = tries !== undefined && Number.isInteger(tries)
+      ? Math.max(1, Math.min(tries, DEFAULT_MAX_TRANSPORT_TRIES))
+      : DEFAULT_MAX_TRANSPORT_TRIES;
     this.breakerThreshold = options.retry?.breakerThreshold ?? DEFAULT_BREAKER_THRESHOLD;
     this.breakerCooldownMs = options.retry?.breakerCooldownMs ?? DEFAULT_BREAKER_COOLDOWN_MS;
     if (options.signal !== undefined) this.callerSignal = options.signal;
@@ -681,7 +737,7 @@ export class OpenAICompatibleProvider {
       // That is the one case where the single INV-39 retry is spent on the format
       // instead of on a parse: no reply ever reached a parser, so there is nothing
       // to re-parse. The retry is rationed — a request gets one or the other.
-      if (!request.expectJson || !isFormatRejection(err)) throw err;
+      if (!request.expectJson || !(err instanceof FormatRejection)) throw err;
       usedRetrySlot = true;
       first = await this.attempt(request, true);
     }
@@ -703,12 +759,14 @@ export class OpenAICompatibleProvider {
       second = await this.attempt(request);
     } catch (err) {
       if (err instanceof ProviderError) {
-        // Keep the second failure's own kind and status: it is the truer report, and a
-        // 401 or 429 here must not be laundered into a generic network error.
+        // Keep the second failure's own kind, status and retryable flag: it is the truer
+        // report, and a 401 or 429 here must not be laundered into a generic network
+        // error, nor a non-retryable local refusal laundered into a retryable one.
         throw new ProviderError(
           err.kind,
           `${parsed.reason}; the retry failed instead: ${err.message}`,
-          err.status
+          err.status,
+          err.retryable
         );
       }
       throw err;
@@ -764,7 +822,10 @@ export class OpenAICompatibleProvider {
         this.consecutiveTransientFailures = 0;
         return reply;
       } catch (err) {
-        if (!isTransientFailure(err)) throw err;
+        if (!isTransientFailure(err)) {
+          this.consecutiveTransientFailures = 0;
+          throw err;
+        }
         this.consecutiveTransientFailures += 1;
         if (this.consecutiveTransientFailures >= this.breakerThreshold) {
           // Open the breaker and report this failure to the caller: the next call
@@ -779,7 +840,14 @@ export class OpenAICompatibleProvider {
     }
   }
 
-  /** Throws the documented cooldown failure while the breaker is open. */
+  /**
+   * Throws the documented cooldown failure while the breaker is open.
+   *
+   * @remarks
+   * Once the cooldown has expired this gate admits every caller and retry on the
+   * instance; it does not reserve a single half-open probe. Concurrent callers sharing
+   * one instance can therefore each send their own recovery trial.
+   */
   private assertBreakerClosed(): void {
     const remainingOpen = this.breakerOpenUntil - this.retryNow();
     if (remainingOpen <= 0) return;
@@ -805,17 +873,12 @@ export class OpenAICompatibleProvider {
       await this.retrySleep(ms);
       return;
     }
-    if (signal.aborted) {
-      throw new ProviderError(
-        'network',
-        `Request to ${this.host} was cancelled before it completed.`
-      );
-    }
+    if (signal.aborted) throw this.cancellationError();
 
     let onAbort: (() => void) | undefined;
     const aborted = new Promise<never>((_resolve, reject) => {
       onAbort = (): void => {
-        reject(new ProviderError('network', `Request to ${this.host} was cancelled before it completed.`));
+        reject(this.cancellationError());
       };
       signal.addEventListener('abort', onAbort, { once: true });
     });
@@ -853,10 +916,9 @@ export class OpenAICompatibleProvider {
     // manager's own API rather than in something a remote reply can steer.
 
     const controller = new AbortController();
-    // Honour a signal that was already aborted when the call began: the listener below
-    // only fires on a *transition* to aborted, so without this the request would be sent
-    // and run the full timeout before being reported as cancelled.
-    if (this.callerSignal?.aborted) controller.abort();
+    // Cancellation during CLI setup must prevent dispatch even when a custom
+    // transport subscribes only to future abort events.
+    if (this.callerSignal?.aborted) throw this.cancellationError();
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
@@ -885,13 +947,15 @@ export class OpenAICompatibleProvider {
     }
   }
 
+  private cancellationError(): ProviderError {
+    return new ProviderError('network', `Request to ${this.host} was cancelled before it completed.`);
+  }
+
   /** Turns whatever the transport threw into a classified failure with no secrets in it. */
   private transportFailure(err: unknown, timedOut: boolean): ProviderError {
     if (err instanceof ProviderError) return err;
     const secret = this.settings.apiKey;
-    if (this.callerSignal?.aborted) {
-      return new ProviderError('network', `Request to ${this.host} was cancelled before it completed.`);
-    }
+    if (this.callerSignal?.aborted) return this.cancellationError();
     if (timedOut) {
       return new ProviderError(
         'network',
@@ -919,11 +983,11 @@ export class OpenAICompatibleProvider {
 
     if (!response.ok) {
       const snippet = describeForeignText(secret, rawText);
-      throw new ProviderError(
-        'provider',
-        `Provider returned HTTP ${response.status} at ${this.url}${snippet ? `: ${snippet}` : '.'}`,
-        response.status
-      );
+      const message = `Provider returned HTTP ${response.status} at ${this.url}${snippet ? `: ${snippet}` : '.'}`;
+      if (response.status === 400 && isFormatRefusal(rawText)) {
+        throw new FormatRejection('provider', message, response.status);
+      }
+      throw new ProviderError('provider', message, response.status);
     }
 
     const envelope = tryParseJson(rawText);
