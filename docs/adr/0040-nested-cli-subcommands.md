@@ -28,3 +28,17 @@ Keep the existing configuration handler as the owner of value validation and the
 ## Consequences
 
 Each config action has a Commander help entry and a named dispatch path. The existing handler continues to enforce the exit, output, and credential-redaction contracts. Before migrating another group, pin its existing invocations, option placement, help exit status, and machine-readable errors.
+
+### Positive
+
+- Help now matches how the actions differ. `palee config --help` lists each action with its own usage line, and an action's help shows only the flags that affect it: `set-vault --help` names the `<path>` it needs, and `set-api-key --help` shows `--from-env` and the accepted input sources without `--keep-key`.
+- Existing scripts keep working. A flag may sit before or after the action, bare `palee config` still shows the settings, and tokens after `--` are still values.
+- Validation keeps one owner, and it is the handler that did not change. A missing setter value still exits `2` with `{error}`, and an unknown action still reports `valid_actions`, in JSON or in prose, so no second set of usage errors grows beside [ADR-0024](./0024-exit-codes-and-error-contract.md).
+
+### Negative / Tradeoffs
+
+- **An action is now described in three hand-maintained places.** The handler's dispatch and its `valid_actions` list predate this record; the `configAction(...)` registration in `bin/palee.ts` is new, and nothing ties it to the other two. An action added to the handler without a registration is absent from `palee config --help`, and no test reddens.
+- **Compatibility rests on declarations that serve only the old forms.** The group keeps unnamed `[action]` and `[value]` arguments so bare `palee config` and an unknown action still reach the handler, and hidden `--from-env` and `--keep-key` options so those flags still parse before an action. `--json` is declared on the group and again on every action. The shared help strings keep each duplicate identical.
+- **Help promises more than the parser enforces.** `set-vault --help` shows `<path>`, but the argument is optional to Commander, so a missing value reaches the handler and exits `2` with the `{error}` payload instead of Commander's plain usage error. The usage line and the check that backs it live in different files.
+- **The wiring is longer and needs its own guard exception.** The registration block is larger than the positional form it replaced, and the lazy-handler guard in `test/cli-lazy-handlers.test.ts` now special-cases the one handler the group shares with its actions.
+- **Two help shapes coexist.** Until `session` meets the threshold, `config` lists subcommands while `session` documents one positional action with all of its flags.
