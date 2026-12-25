@@ -242,7 +242,10 @@ Critical operations require explicit user approval:
 - Provider downtime
 - Graceful fallback messaging
 - Run an AI-provider preflight with a short configurable timeout (default 2.5 seconds)
-- Abort clearly with exit code `5` when the provider is unavailable; never hang waiting indefinitely
+- Abort clearly when the provider is unavailable; never hang waiting indefinitely. The
+  concrete exit code is `exitCodeFor`'s (`src/cli/exit-codes.ts`): a configuration or
+  credential refusal is `2`, an unreachable endpoint or a 5xx is `5`, and a reply that
+  fails the output contract is `3`
 - Suggest deterministic offline commands such as `palee review` or `palee progress`
 - An offline flashcard/self-assessment mode remains a later feature, not a hidden fallback
 
@@ -272,6 +275,10 @@ Critical operations require explicit user approval:
 - Retry logic with exponential backoff
 - Full-jitter retries for transient `429` and `503` responses
 - Circuit breaker after three consecutive transient provider failures, with a short cooldown
+  - The breaker is a per-instance cooldown timestamp, not a serialized half-open state:
+    after the cooldown expires, every concurrent caller or retry sharing one provider
+    instance may send its own recovery trial. Single-trial recovery holds only for a
+    sequential caller; serialized half-open recovery is not implemented.
 
 ### Streaming
 - Real-time response streaming when supported
