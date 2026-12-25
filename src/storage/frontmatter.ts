@@ -19,7 +19,12 @@ import { FrontmatterResult, NodeError } from '../types';
  * If frontmatter is absent or malformed, gracefully returns body text with error diagnostics.
  *
  * @param content - Full text content of the Markdown file
- * @returns {@link FrontmatterResult} object with parsed frontmatter JSON dictionary, raw YAML string, CST doc, and body
+ * @returns {@link FrontmatterResult} object with parsed frontmatter JSON dictionary, raw YAML string, and body
+ *
+ * @remarks
+ * `FrontmatterResult.doc` is still produced below for compatibility, but it is
+ * deprecated and unread (#548 A36): the parsed `frontmatter` mapping is this
+ * function's contract. Treat `doc` as absent in new code.
  *
  * @example
  * ```typescript
@@ -37,8 +42,7 @@ function parseFrontmatter(content: string): FrontmatterResult {
   // Case 1: Empty frontmatter fences with no intermediate content (---\n---)
   const emptyMatch = stripped.match(/^---\r?\n---(?:\r?\n)?([\s\S]*)$/);
   if (emptyMatch) {
-    // Group 1 (`[\s\S]*`) always matches, possibly empty; the fallback keeps
-    // the type honest rather than asserting it.
+    // Group 1 (`[\s\S]*`) always matches, possibly empty
     return { frontmatter: null, body: emptyMatch[1] ?? '', raw: '' };
   }
 
@@ -51,9 +55,8 @@ function parseFrontmatter(content: string): FrontmatterResult {
 
   const raw = fmMatch[1];
   const body = fmMatch[2];
-  // Both groups (`[\s\S]*?` and `[\s\S]*`) always match, possibly empty; the
-  // guard keeps the type honest rather than asserting it, and falls back to
-  // the no-frontmatter shape this function already uses.
+  // Both groups (`[\s\S]*?` and `[\s\S]*`) always match, possibly empty; a
+  // miss falls back to the no-frontmatter shape this function already uses.
   if (raw === undefined || body === undefined) {
     return { frontmatter: null, body: stripped, raw: null };
   }
@@ -85,6 +88,9 @@ function parseFrontmatter(content: string): FrontmatterResult {
       return { frontmatter: null, body, raw, error: 'Frontmatter must be a YAML mapping, not a sequence' };
     }
     const frontmatter = parsed as Record<string, unknown>;
+    // `doc` is @deprecated and unread (#548 A36): kept because dropping a field
+    // from a re-exported interface is a breaking change, not because a caller
+    // wants it. Do not add one.
     return { frontmatter, body, raw, doc };
   } catch (e: unknown) {
     const err = e as NodeError;

@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
 
       - name: Use Node.js 24.x
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.x
           cache: 'npm'
@@ -68,7 +68,7 @@ jobs:
           persist-credentials: false
 
       - name: Use Node.js 24.x
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.x
           cache: 'npm'
@@ -91,7 +91,7 @@ jobs:
           persist-credentials: false
 
       - name: Use Node.js 24.x
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.x
           cache: 'npm'
@@ -140,7 +140,7 @@ jobs:
           persist-credentials: false
 
       - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node-version }}
           cache: 'npm'
@@ -179,7 +179,7 @@ jobs:
           persist-credentials: false
 
       - name: Use Node.js 24.x
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.x
           cache: 'npm'
@@ -260,7 +260,7 @@ jobs:
           "
 
       - name: Use Node.js ${{ steps.floor.outputs.node }}
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ steps.floor.outputs.node }}
           cache: 'npm'
@@ -275,9 +275,40 @@ jobs:
       - name: Run the built artifact on the declared floor
         run: node dist/bin/palee.js --version
 
+  # C3-H1 (issue #522): the lock-conflict tests hold a real lock and spawn the
+  # real CLI, so under full-suite load they once failed intermittently and never
+  # in isolation. They are excluded from the parallel suite's glob and run here,
+  # alone, with no retry — a concurrency test that needs a second attempt has
+  # not passed. One platform is enough: the variable being isolated is runner
+  # load, and the retry budget they exercise is platform-independent.
+  lock-conflicts:
+    name: Lock Conflicts (isolated, no retry)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js 24.x
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.x
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts --no-workspaces
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Run the isolated lock-conflict suite
+        run: npm run test:lock-conflicts
+
   ci-success:
     if: always()
-    needs: [quality-check, commit-history-typecheck, docs-check, test-matrix, smoke-install, engines-floor-smoke]
+    needs: [quality-check, commit-history-typecheck, docs-check, test-matrix, smoke-install, engines-floor-smoke, lock-conflicts]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

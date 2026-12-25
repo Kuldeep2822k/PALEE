@@ -3,8 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
-import { PALEE_ARGV, CLI_SPAWN_TIMEOUT_MS } from './palee-cli';
+import { runCLI } from './harness';
 
 /**
  * The vault echo names the config file and the vault a mutating command acts
@@ -17,7 +16,6 @@ import { PALEE_ARGV, CLI_SPAWN_TIMEOUT_MS } from './palee-cli';
  * pretending the vector exists.
  */
 describe('CLI vault echo is display-sanitised (#548 A15/A43)', () => {
-  const ROOT = path.resolve(__dirname, '..');
   let tempDir: string;
 
   before(() => {
@@ -28,20 +26,13 @@ describe('CLI vault echo is display-sanitised (#548 A15/A43)', () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  function runCLI(
-    args: string[],
-    configDir: string,
-    env: Record<string, string> = {}
-  ): { status: number; stdout: string; stderr: string } {
-    const result = spawnSync(process.execPath, [...PALEE_ARGV, ...args], {
-      cwd: ROOT,
-      env: { ...process.env, PALEE_CONFIG_DIR: configDir, ...env },
-      encoding: 'utf8',
-      stdio: 'pipe',
-      timeout: CLI_SPAWN_TIMEOUT_MS,
-    });
-    return { status: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
-  }
+  test('set-vault escapes an ESC even when the requested directory does not exist', () => {
+    const missing = path.join(tempDir, 'missing-\u001b[31m');
+    const result = runCLI(['config', 'set-vault', missing], tempDir);
+    assert.strictEqual(result.status, 2, result.stderr);
+    assert.ok(!result.stderr.includes('\u001b'));
+    assert.match(result.stderr, /U\+001B/);
+  });
 
   test('an ESC in the config path is escaped in the echoed lines', (t) => {
     if (process.platform === 'win32') {
@@ -107,7 +98,7 @@ describe('CLI vault echo is display-sanitised (#548 A15/A43)', () => {
     // `adopt --undo` is a human-only command, so PALEE_JSON must not turn its refusal
     // into JSON above prose results — but the prose it does print must not carry the
     // configured path verbatim either.
-    const result = runCLI(['adopt', '--undo'], configDir, { PALEE_JSON: '1' });
+    const result = runCLI(['adopt', '--undo'], { configDir, env: { PALEE_JSON: '1' } });
     assert.strictEqual(result.status, 2, result.stderr);
     assert.match(result.stderr, /Error: Vault path not found:/);
     assert.ok(!result.stderr.includes('\u001b'), `ESC reached stderr raw: ${JSON.stringify(result.stderr)}`);

@@ -3,8 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
-import { PALEE_ARGV, CLI_SPAWN_TIMEOUT_MS } from './palee-cli';
+import { runCLI } from './harness';
 
 /**
  * #548 A20: `assess` and `review` refuse an empty or whitespace-only topic
@@ -19,8 +18,6 @@ import { PALEE_ARGV, CLI_SPAWN_TIMEOUT_MS } from './palee-cli';
  * never resolved.
  */
 describe('CLI empty-topic refusals (#548 A20)', () => {
-  /** Repository root the spawned CLI runs from. */
-  const ROOT = path.resolve(__dirname, '..');
   let tempDir: string;
 
   before(() => {
@@ -30,23 +27,6 @@ describe('CLI empty-topic refusals (#548 A20)', () => {
   after(() => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
-
-  /**
-   * Runs the real CLI through the shared launch prefix (`PALEE_ARGV`: the
-   * prebuilt dist entry normally, the TypeScript sources behind tsx under
-   * coverage) with `PALEE_CONFIG_DIR` pointed at `configDir`, capturing exit
-   * status, stdout and stderr instead of throwing on a non-zero exit.
-   */
-  function runCLI(args: string[], configDir: string): { status: number; stdout: string; stderr: string } {
-    const result = spawnSync(process.execPath, [...PALEE_ARGV, ...args], {
-      cwd: ROOT,
-      env: { ...process.env, PALEE_CONFIG_DIR: configDir },
-      encoding: 'utf8',
-      stdio: 'pipe',
-      timeout: CLI_SPAWN_TIMEOUT_MS,
-    });
-    return { status: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
-  }
 
   /** The four refusals every test below exercises, with a label for failures. */
   const EMPTY_INVOCATIONS: Array<{ args: string[]; label: string }> = [

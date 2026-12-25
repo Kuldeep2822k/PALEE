@@ -363,9 +363,12 @@ describe('SM-2 Algorithm', () => {
   test('computeDueDate takes no epoch-number baseline', () => {
     // `new Date(1700000000000)` is a UTC instant, and its local calendar day can be
     // the day before the stamped one west of UTC. Excluded at the type level rather
-    // than normalized, because no caller or test ever passed one.
+    // than normalized, because no caller or test ever passed one. The assignment is
+    // never passed to computeDueDate; it exists so the compiler pins the parameter
+    // type. If the type widens, the directive becomes unused and `tsc` fails.
     // @ts-expect-error - fromDate accepts Date | string only
-    computeDueDate(1_700_000_000_000, 1);
+    const numericBaseline: Parameters<typeof computeDueDate>[0] = 1_700_000_000_000;
+    assert.strictEqual(typeof numericBaseline, 'number');
   });
 });
 

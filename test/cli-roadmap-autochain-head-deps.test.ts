@@ -3,8 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
-import { PALEE_ARGV } from './palee-cli';
+import { runCLI } from './harness';
 import { parseFrontmatter } from '../src/storage/frontmatter';
 
 /**
@@ -31,17 +30,6 @@ describe('roadmap --auto-chain preserves the chain head\'s on-disk dependencies 
   after(() => {
     for (const dir of created) fs.rmSync(dir, { recursive: true, force: true });
   });
-
-  /** Runs the real CLI in a child process against a throwaway vault. */
-  function runCLI(configDir: string, args: string[]): { status: number | null; out: string } {
-    const result = spawnSync(process.execPath, [...PALEE_ARGV, ...args], {
-      cwd: path.resolve(__dirname, '..'),
-      env: { ...process.env, PALEE_CONFIG_DIR: configDir },
-      encoding: 'utf8',
-      stdio: 'pipe',
-    });
-    return { status: result.status, out: (result.stdout ?? '') + (result.stderr ?? '') };
-  }
 
   /**
    * Builds a vault whose future chain head already depends on a note outside
@@ -99,10 +87,10 @@ describe('roadmap --auto-chain preserves the chain head\'s on-disk dependencies 
 
   test('--auto-chain leaves the head note\'s existing dependency in place', () => {
     const { base, vault, yaml } = makeVault('chain');
-    const result = runCLI(base, ['roadmap', '--from', yaml, '--auto-chain', '--yes']);
+    const result = runCLI(['roadmap', '--from', yaml, '--auto-chain', '--yes'], base);
 
-    assert.strictEqual(result.status, 0, `expected exit 0: ${result.out}`);
-    assert.match(result.out, /Auto-chain: 1 chain edge\(s\) synthesized across 2 roadmap topics\./);
+    assert.strictEqual(result.status, 0, `expected exit 0: ${result.stdout + result.stderr}`);
+    assert.match(result.stdout + result.stderr, /Auto-chain: 1 chain edge\(s\) synthesized across 2 roadmap topics\./);
     // The head keeps its hand-authored edge to the out-of-roadmap note —
     // at base this was erased to `[]` (the #322 defect).
     assert.deepStrictEqual(dependsOn(vault, 'head.md'), ['T-out']);
@@ -112,8 +100,8 @@ describe('roadmap --auto-chain preserves the chain head\'s on-disk dependencies 
 
   test('the head with and without --auto-chain resolve identically', () => {
     const { base, vault, yaml } = makeVault('parity');
-    const plain = runCLI(base, ['roadmap', '--from', yaml, '--yes']);
-    assert.strictEqual(plain.status, 0, plain.out);
+    const plain = runCLI(['roadmap', '--from', yaml, '--yes'], base);
+    assert.strictEqual(plain.status, 0, plain.stdout + plain.stderr);
     assert.deepStrictEqual(dependsOn(vault, 'head.md'), ['T-out']);
     // Without the flag nothing is chained; with it (test above) the head is
     // unchanged too. The flag may only ADD chain edges, never remove authored
@@ -125,8 +113,8 @@ describe('roadmap --auto-chain preserves the chain head\'s on-disk dependencies 
     // User intent is untouched by the #322 fix: an explicit empty list in the
     // ROADMAP FILE is the learner's own "clear" claim and must still win.
     const { base, vault, yaml } = makeVault('declared-clear', ['    depends_on: []']);
-    const result = runCLI(base, ['roadmap', '--from', yaml, '--auto-chain', '--yes']);
-    assert.strictEqual(result.status, 0, result.out);
+    const result = runCLI(['roadmap', '--from', yaml, '--auto-chain', '--yes'], base);
+    assert.strictEqual(result.status, 0, result.stdout + result.stderr);
     assert.deepStrictEqual(dependsOn(vault, 'head.md'), []);
     assert.deepStrictEqual(dependsOn(vault, 'second.md'), ['T-head']);
   });
@@ -136,8 +124,8 @@ describe('roadmap --auto-chain preserves the chain head\'s on-disk dependencies 
     // topic behind the id, preservation still resolves to `[]`.
     const { base, vault, yaml } = makeVault('fresh-head');
     fs.rmSync(path.join(vault, 'head.md'));
-    const result = runCLI(base, ['roadmap', '--from', yaml, '--auto-chain', '--yes']);
-    assert.strictEqual(result.status, 0, result.out);
+    const result = runCLI(['roadmap', '--from', yaml, '--auto-chain', '--yes'], base);
+    assert.strictEqual(result.status, 0, result.stdout + result.stderr);
     assert.deepStrictEqual(dependsOn(vault, 'head.md'), []);
     assert.deepStrictEqual(dependsOn(vault, 'second.md'), ['T-head']);
   });

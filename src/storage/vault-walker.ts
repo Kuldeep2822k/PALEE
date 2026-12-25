@@ -113,12 +113,27 @@ function walkVault(vaultPath: string, options: WalkOptions = {}): string[] {
   const visited = new Set<string>();
   const customExcluded = new Set([...EXCLUDED_DIRS, ...excludeDirs]);
   const absoluteVault = path.resolve(vaultPath);
-  const resolvedVaultPath = fs.existsSync(absoluteVault) ? fs.realpathSync(absoluteVault) : absoluteVault;
+  // One probe chain instead of four (WS7-005): `realpathSync` resolves the root
+  // or throws when it is missing, `statSync` answers existence, type and size,
+  // and `accessSync` answers readability. The `existsSync` pair this replaces
+  // asked the same question twice and, on a missing root, could only report
+  // `false` — a state `statSync` reports as `ENOENT` with the same outcome.
+  // Every error still resolves to the same message it always did: an
+  // unreadable root is what `existsSync` (which swallows every errno) used to
+  // report as "does not exist", so a failed stat keeps that wording.
+  let resolvedVaultPath: string;
+  try {
+    resolvedVaultPath = fs.realpathSync(absoluteVault);
+  } catch {
+    resolvedVaultPath = absoluteVault;
+  }
 
-  if (!fs.existsSync(resolvedVaultPath)) {
+  let rootStat: fs.Stats;
+  try {
+    rootStat = fs.statSync(resolvedVaultPath);
+  } catch {
     throw new Error(`Vault path does not exist: ${resolvedVaultPath}`);
   }
-  const rootStat = fs.statSync(resolvedVaultPath);
   if (!rootStat.isDirectory()) {
     throw new Error(`Vault path is not a directory: ${resolvedVaultPath}`);
   }
@@ -273,22 +288,11 @@ function ensureVaultDirectory(vaultPath: string, targetPath: string): string {
   const absoluteTarget = path.isAbsolute(targetPath) ? path.resolve(targetPath) : path.resolve(resolvedVault, targetPath);
   const targetDir = path.extname(absoluteTarget) ? path.dirname(absoluteTarget) : absoluteTarget;
 
-  // Boundary check: ensure targetDir does not escape vault across relative or cross-drive paths
-  const relative = path.relative(resolvedVault, targetDir);
-  if (
-    path.isAbsolute(relative) ||
-    relative === '..' ||
-    relative.startsWith('..' + path.sep) ||
-    relative.startsWith('../') ||
-    relative.split(path.sep).includes('..')
-  ) {
-    throw new Error(`Path escapes vault boundary: ${targetPath}`);
-  }
-
-  // Pre-creation containment assertion (#335): canonicalise the path that is about to
-  // be made — existing prefix resolved, missing leaf re-attached — and refuse it here,
-  // before any `mkdirSync` runs. Creating first and checking the result afterwards
-  // left the out-of-vault directories on disk for a refusal that came too late.
+  // Canonicalise the whole destination through the shared guard. Its
+  // `canonicalExistingPrefix` resolves existing ancestors and re-attaches the
+  // missing tail, so `..`, cross-drive paths and a mid-path junction are all
+  // refused here (ECONTAINMENT, exit 3) instead of by a second lexical
+  // comparison that could disagree with it.
   const certified = assertContainedInVault(resolvedVault, targetDir);
 
   if (!fs.existsSync(certified)) {

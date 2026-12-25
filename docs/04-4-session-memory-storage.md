@@ -42,7 +42,6 @@ The system uses unique, immutable identifiers for sessions and drafts to prevent
 - **Frontmatter**: Includes `palee_schema: 1`, `memory_id: "H-active"`, `active_topic`, `started_at` (ISO timestamp of active study initiation), `last_session`, and `updated_at` (date only: `YYYY-MM-DD`) [src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts).
 - **Safe Reset (`resetHotMemory`)**: Safely unlinks `hot.md` during reinitialization or corrupt state recovery [src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts).
 
-Sources: [src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts)[planning/memory_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/memory_design.md?plain=1)
 
 ---
 
@@ -80,7 +79,6 @@ flowchart TD
     UH --> HOT_FILE
 ```
 
-Sources: [src/cli/session.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/session.ts)[src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts)
 
 ---
 
@@ -113,7 +111,6 @@ The `recoverDraft` function handles four distinct actions [src/storage/memory.ts
 | `discard` | Permanently and safely deletes the draft file via `deleteSessionNote` (returns `false` if locked). |
 | `ignore` | Leaves the draft file in place without taking action. |
 
-Sources: [src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts) · [src/cli/session.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/session.ts)
 
 ---
 
@@ -144,4 +141,3 @@ flowchart LR
     T3 --> E3
 ```
 
-Sources: [src/cli/session.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/session.ts)[src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts)

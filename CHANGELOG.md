@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Lock and containment refusals exit on their documented classes** (`4` and `3`): an exhausted transient-handle budget is a lock conflict, and every containment refusal is built by one constructor. See ADR-0039.
+
+### Added
+
+- **AI prompt templates** ([#642](https://github.com/Kuldeep2822k/cli/issues/642)): `src/ai/prompts.ts` holds the Socratic tutor and session-summary templates as plain data, one shared prompt-injection guard, and `wrapUntrusted`, which escapes fence markers found in learner material.
+
+## [1.2.1] - 2026-12-01
+
 ### Added
 
 - **Contributor path**: `AGENTS.md` points new contributors at the actual clone-to-green steps, and the README shows the CLI in a demo GIF ([#627](https://github.com/Kuldeep2822k/cli/pull/627), [#633](https://github.com/Kuldeep2822k/cli/pull/633)).
@@ -20,10 +30,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **One topic rule, one vault notice, one retry trial**: in `review`, `assess` and `progress --topic`, a padded `--topic` keeps the note it already matched instead of retargeting onto the trimmed exact id, and a path-shaped query resolves that vault path rather than any note whose text merely contains it — a stale paste stays refused, an exact `palee_id` spelling the same string still resolves when no note lives there, and an id/path collision is reported as ambiguous; the vault and config notice escapes the control characters it names instead of deleting them, so paths that differ by one of those characters cannot print alike before a batch approval; a vault refusal escapes the path it names; and the half-open breaker trial stays exclusive, bound to the cooldown it tests, across retries ([#667](https://github.com/Kuldeep2822k/cli/pull/667)).
+- **One topic rule, one vault notice, one retry trial**: in `review`, `assess` and `progress --topic`, a padded `--topic` keeps the note it already matched instead of retargeting onto the trimmed exact id, and a path-shaped query resolves that vault path rather than any note whose text merely contains it — a stale paste stays refused, an exact `palee_id` spelling the same string still resolves when no note lives there, and an id/path collision is reported as ambiguous; the vault and config notice escapes the control characters it names instead of deleting them, so paths that differ by one of those characters cannot print alike before a batch approval; vault validation errors escape the paths they name; and the half-open breaker trial stays exclusive, bound to the cooldown it tests, across retries ([#667](https://github.com/Kuldeep2822k/cli/pull/667)).
 - **Draft retirement is safe**: `session` retires only the drafts it consumed, under lock, with versioned checkpoint markers ([#611](https://github.com/Kuldeep2822k/cli/pull/611)).
 - **`adopt` treats a non-string `palee_id` consistently** via `isValidPaleeId` ([#618](https://github.com/Kuldeep2822k/cli/pull/618)).
 - **Release and CI plumbing**: tarball assertions run on the local publish path, the docs build is pinned to Node 24, `test:unit` covers the application and validation suites, and the issue labeler no longer guesses labels from free-text bodies ([#624](https://github.com/Kuldeep2822k/cli/pull/624), [#625](https://github.com/Kuldeep2822k/cli/pull/625), [#626](https://github.com/Kuldeep2822k/cli/pull/626), [#648](https://github.com/Kuldeep2822k/cli/pull/648)).
+- **Security audit green again** ([#656](https://github.com/Kuldeep2822k/cli/pull/656)): cross-spawn moves to 7.1.2 and glob to 14.0.7 via an override, clearing the advisories that turned the audit job on `main` red.
+- **Lint harness keeps pace with eslint 10.16** ([#658](https://github.com/Kuldeep2822k/cli/pull/658)): the exit-code guard test asserts the resolved config exists before reading its rules, so the lockfile bump no longer fails typecheck.
 
 ## [1.2.0] - 2026-11-12
 

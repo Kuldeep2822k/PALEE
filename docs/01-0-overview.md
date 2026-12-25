@@ -91,7 +91,6 @@ flowchart TD
     SRI --> Sessions
 ```
 
-Sources: [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)[README.md](https://github.com/Kuldeep2822k/cli/blob/main/README.md?plain=1)[planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)
 
 ## Navigation and Learning Paths
 
@@ -99,12 +98,12 @@ To explore the PALEE codebase and documentation, follow these paths:
 
 ### Setup and Usage
 
-- [Getting Started](./01-1-getting-started.md): Learn how to install the `@kuldeep2822k/palee` package via NPM [package.json](https://github.com/Kuldeep2822k/cli/blob/main/package.json) configure your vault path using `palee config set-vault`[README.md](https://github.com/Kuldeep2822k/cli/blob/main/README.md?plain=1) and set up AI providers [README.md](https://github.com/Kuldeep2822k/cli/blob/main/README.md?plain=1)
+- [Getting Started](./01-1-getting-started.md): Learn how to install the `@kuldeep2822k/palee` package via NPM [package.json](https://github.com/Kuldeep2822k/cli/blob/main/package.json) configure your vault path using `palee config set-vault` [README.md](https://github.com/Kuldeep2822k/cli/blob/main/README.md?plain=1) and set up AI providers [README.md](https://github.com/Kuldeep2822k/cli/blob/main/README.md?plain=1)
 
 ### Technical Deep Dives
 
 - [Architecture Overview](./01-2-architecture-overview.md): A detailed look at the layered architecture, the file-safety contract (atomic writes and locking), and the "Obsidian-Native" storage strategy [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)
-- CLI Commands: Comprehensive reference for commands like `palee next`[bin/palee.ts](https://github.com/Kuldeep2822k/cli/blob/main/bin/palee.ts)`palee plan`[bin/palee.ts](https://github.com/Kuldeep2822k/cli/blob/main/bin/palee.ts) and `palee session`[bin/palee.ts](https://github.com/Kuldeep2822k/cli/blob/main/bin/palee.ts)
+- CLI Commands: Comprehensive reference for commands like `palee next` [bin/palee.ts](https://github.com/Kuldeep2822k/cli/blob/main/bin/palee.ts)`palee plan` [bin/palee.ts](https://github.com/Kuldeep2822k/cli/blob/main/bin/palee.ts) and `palee session` [bin/palee.ts](https://github.com/Kuldeep2822k/cli/blob/main/bin/palee.ts)
 
 ### Implementation Details
 
@@ -139,4 +138,3 @@ sequenceDiagram
     CLI-->>User: Visual CLI output / explicit --json or PALEE_JSON
 ```
 
-Sources: [bin/palee.ts](https://github.com/Kuldeep2822k/cli/blob/main/bin/palee.ts)[planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)[README.md](https://github.com/Kuldeep2822k/cli/blob/main/README.md?plain=1)

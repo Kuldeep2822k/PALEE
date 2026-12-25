@@ -8,6 +8,7 @@ import { planCommand } from '../src/cli/plan';
 import { dashboardCommand } from '../src/cli/dashboard';
 import { progressCommand } from '../src/cli/progress';
 import { saveConfig } from '../src/cli/config';
+import { withFsSpyAsync } from './harness/fs-spy';
 
 /**
  * P3-06 — `next`, `plan`, `dashboard` and `progress` never read a note body,
@@ -97,26 +98,24 @@ describe('read-only commands load metadata only (P3-06)', () => {
    * skips dot-dirs, so it is not part of the vault scan, and `loadConfig`
    * must keep working for the handler to reach the loader at all.
    */
-  function withVaultReadsForbidden<T>(body: () => T): T {
+  function withVaultReadsForbidden<T>(body: () => Promise<T>): Promise<T> {
     const vaultRoot = fs.realpathSync(tmpDir);
     const configRoot = fs.realpathSync(tmpConfigDir) + path.sep;
-    const original = fs.readFileSync;
-    const holder = fs as unknown as { readFileSync: typeof fs.readFileSync };
-    holder.readFileSync = ((filePath: unknown, ...rest: unknown[]): unknown => {
-      if (
-        typeof filePath === 'string' &&
-        !filePath.startsWith(configRoot) &&
-        (filePath === vaultRoot || filePath.startsWith(vaultRoot + path.sep))
-      ) {
-        throw new Error(`full-body readFileSync attempted on ${filePath}`);
-      }
-      return (original as unknown as (...args: unknown[]) => unknown).apply(fs, [filePath, ...rest]);
-    }) as typeof fs.readFileSync;
-    try {
-      return body();
-    } finally {
-      holder.readFileSync = original;
-    }
+    return withFsSpyAsync(
+      {
+        readFileSync: (original, filePath, ...rest) => {
+          if (
+            typeof filePath === 'string' &&
+            !filePath.startsWith(configRoot) &&
+            (filePath === vaultRoot || filePath.startsWith(vaultRoot + path.sep))
+          ) {
+            throw new Error(`full-body readFileSync attempted on ${filePath}`);
+          }
+          return original(filePath, ...rest);
+        },
+      },
+      body
+    );
   }
 
   test('next reports the topic without reading the vault\u2019s bodies', async () => {

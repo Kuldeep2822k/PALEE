@@ -87,11 +87,11 @@ Only exits a command can produce are listed; codes it never returns are omitted.
 
 | Command | Exit | Behavior |
 | :--- | :---: | :--- |
-| `palee config` | 0 | Successfully printed or updated configuration; a declined interactive `set-base-url` origin confirmation (nothing written); `test-connection` reached the provider and printed its reply; a syntactically corrupt `config.json` (see the exit 5 row). |
-| `palee config` | 2 | Missing value for `set-*`, unknown action, non-existent vault directory, a `set-base-url` value that is unparseable, non-HTTP(S), HTTP to a non-loopback host, or carries a query/fragment/userinfo, `set-api-key` given its key as an argument, a `set-base-url` origin change while a stored key is configured in a non-interactive or `--json` run without `--keep-key`, a confirmed interactive `set-base-url` whose stored `apiKey` or `baseUrl` changed while the confirmation prompt was open (nothing is written), `test-connection` with no usable endpoint configured, or `test-connection` rejected by the provider with `401`/`403` (the credential, not the connection, failed). |
+| `palee config` | 0 | Successfully printed or updated configuration; a declined interactive `set-base-url` origin confirmation (nothing written); `test-connection` reached the provider and printed its reply; a non-fatal warning that the privacy-notice stamp could not be written (the notice is shown, the probe still runs, and the exit code is unchanged); a syntactically corrupt `config.json` on an action that can run on defaults (see the exit 5 row; `test-connection` is covered in the exit 2 row). |
+| `palee config` | 2 | Missing value for `set-*`, unknown action, non-existent vault directory, a `set-base-url` value that is unparseable, non-HTTP(S), HTTP to a non-loopback host, or carries a query/fragment/userinfo, `set-api-key` given its key as an argument, a `set-base-url` origin change while a stored key is configured in a non-interactive or `--json` run without `--keep-key`, a confirmed interactive `set-base-url` whose stored `apiKey` or `baseUrl` changed while the confirmation prompt was open (nothing is written), `test-connection` with no usable endpoint configured (including a syntactically corrupt `config.json`, whose fallback to defaults names no endpoint and whose corrupt file is left untouched), or `test-connection` rejected by the provider with `401`/`403` (the credential, not the connection, failed). |
 | `palee config` | 3 | A provider reply that failed the output contract (INV-38) during `test-connection`. |
-| `palee config` | 4 | A mutating action could not acquire the config lock within its wait budget (30 seconds) — `ECONFLICT`; this command did not update `config.json`. The lock is `config.lock`, next to `config.json`: another command usually holds it, but the timeout can also be reached with no lock file present, because a persistent Windows `EPERM`/`EBUSY` handle denial on the entry is treated as contention. Lock and quarantine entries the command touched may remain on disk. |
-| `palee config` | 5 | Missing `LOCALAPPDATA` on Windows, or `test-connection` failing to reach the provider (timeout, refused redirect, `5xx`, or an otherwise unreachable host). A corrupt `config.json` is not an exit-5 condition (#326): `loadConfig` catches the `SyntaxError`, prints `Warning: Corrupted configuration at <path>. Falling back to default configuration.`, and the command runs on defaults and exits `0` — a script cannot detect a broken config from the exit code. |
+| `palee config` | 4 | A mutating action could not acquire the config lock within its wait budget (30 seconds) — `ECONFLICT`; this command did not update `config.json`. The lock is `config.lock`, next to `config.json`: another command usually holds it, but the timeout can also be reached with no lock file present, because a persistent Windows `EPERM`/`EBUSY` handle denial on the entry is treated as contention. Lock and quarantine entries the command touched may remain on disk. `test-connection`'s notice stamp is best-effort rather than a mutating action: a lock conflict while stamping warns on stderr and the probe still runs with its own exit code. |
+| `palee config` | 5 | Missing `LOCALAPPDATA` on Windows, or `test-connection` failing to reach the provider (timeout, refused redirect, `5xx`, or an otherwise unreachable host). A corrupt `config.json` is not an exit-5 condition (#326): `loadConfig` catches the `SyntaxError`, prints `Warning: Corrupted configuration at <path>. Falling back to default configuration.`, and the command runs on defaults — commands that can proceed that way exit `0`, while `test-connection` has no usable endpoint left and exits `2` (see the exit 2 row). |
 | `palee adopt` | 0 | Single note or batch adopted, dry-run rendered, or user declined confirmation (`N`). |
 | `palee adopt` | 2 | Missing/unconfigured vault, target note path escapes vault, note already adopted, a `palee_id` that is present but not a usable string (single-file mode; nothing written, the one repair path is printed), a note over the 512 KiB read cap named on its own (nothing written), invalid `--difficulty`, invalid glob pattern, missing path without `--all`, a single file that batch mode cannot take (a non-markdown name, or any file passed with `--all`), or non-interactive stdin without `-y`. |
 | `palee adopt` | 3 | `--auto-chain` planned dependency graph contains a cycle (reported with the exact cycle path); no notes adopted. |
@@ -149,18 +149,19 @@ PALEE is built for seamless integration into developer pipelines, shell scripts,
 
 ```typescript
 export function isJsonOutput(options?: { json?: boolean }): boolean {
-  if (options?.json) return true;
-  const env = process.env.PALEE_JSON;
-  return env === '1' || env?.toLowerCase() === 'true';
+  if (options?.json === false) return false;
+  if (options?.json === true) return true;
+  return isAffirmativeEnvFlag(process.env.PALEE_JSON);
 }
 ```
 
 ### JSON Selection Rules
 
 1. **Explicit Flag (`--json`)**: When `--json` is supplied, PALEE always outputs structured JSON to `stdout`.
-2. **Environment Variable (`PALEE_JSON`)**: Setting `PALEE_JSON=1` (or `true`, case-insensitive) selects JSON output without the flag — useful for scripts and cron jobs. This check is strict: only `1` and `true` select JSON, so `PALEE_JSON=yes` does nothing. (`PALEE_DEBUG` deliberately uses a looser rule — it enables on any value except empty or `0`.)
-3. **Piping Does Not Switch Formats**: Redirecting or piping `stdout` (`palee dashboard > metrics.txt`, `palee next | less`) keeps the human-readable report. This is deliberate: a redirected report stays readable, and machine consumers opt in explicitly (#357).
-4. **Structured Error Emission on `stderr`**: When JSON mode is active (via `--json` or `PALEE_JSON`) and a configuration/argument error occurs, PALEE formats the error message as a JSON payload on `stderr` and exits with code `2`:
+2. **Explicit Human Override (`json: false`)**: The human-only commands (`review`, `adopt`, `assess`, `roadmap`, `migrate`, `update`) pass `{ json: false }` to their vault resolution. That explicit false wins over `PALEE_JSON`, so an ambient environment variable cannot turn their output or failures into JSON.
+3. **Environment Variable (`PALEE_JSON`)**: Setting `PALEE_JSON=1` (or `true`, case-insensitive) selects JSON output without the flag — useful for scripts and cron jobs. This check is strict: only `1` and `true` select JSON, so `PALEE_JSON=yes` does nothing. (`PALEE_DEBUG` deliberately uses a looser rule — it enables on any value except empty or `0`.)
+4. **Piping Does Not Switch Formats**: Redirecting or piping `stdout` (`palee dashboard > metrics.txt`, `palee next | less`) keeps the human-readable report. This is deliberate: a redirected report stays readable, and machine consumers opt in explicitly (#357).
+5. **Structured Error Emission on `stderr`**: When JSON mode is active (via `--json` or `PALEE_JSON`) and a configuration/argument error occurs, PALEE formats the error message as a JSON payload on `stderr` and exits with code `2`:
    ```bash
    $ palee validate --json
    # If vault is unconfigured:

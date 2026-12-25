@@ -3,8 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
-import { PALEE_ARGV } from './palee-cli';
+import { runCLI } from './harness';
 
 /**
  * Issue #267 — a skipped topic can leave the vault in a cycle the validator rejected.
@@ -34,21 +33,6 @@ describe('a roadmap skip that closes a cycle writes nothing', () => {
     else process.env.PALEE_CONFIG_DIR = origConfigDir;
     for (const dir of created) fs.rmSync(dir, { recursive: true, force: true });
   });
-
-  /** Runs the CLI in a child process against a throwaway vault. */
-  function runCLI(configDir: string, args: string[]): { status: number | null; out: string } {
-    const result = spawnSync(
-      process.execPath,
-      [...PALEE_ARGV, ...args],
-      {
-        cwd: path.resolve(__dirname, '..'),
-        env: { ...process.env, PALEE_CONFIG_DIR: configDir },
-        encoding: 'utf8',
-        stdio: 'pipe',
-      }
-    );
-    return { status: result.status, out: (result.stdout ?? '') + (result.stderr ?? '') };
-  }
 
   /**
    * Builds `<base>/vault` — T-1 on disk, T-2's real note carrying `backwardEdge`, and a
@@ -110,12 +94,12 @@ describe('a roadmap skip that closes a cycle writes nothing', () => {
     const { base, vault, yaml } = makeVault('cycle', ['T-1']);
     const before = fs.readFileSync(path.join(vault, 'n', '1.md'), 'utf8');
 
-    const result = runCLI(base, ['roadmap', '--from', yaml, '--yes']);
+    const result = runCLI(['roadmap', '--from', yaml, '--yes'], base);
 
-    assert.strictEqual(result.status, 3, `a skip that invalidates the verdict is a validation refusal: ${result.out}`);
-    assert.match(result.out, /refusing to import/, 'the refusal has to say what it is');
-    assert.match(result.out, /T-2/, 'the unreadable id is the reason the plan changed and must be named');
-    assert.match(result.out, /T-1 → T-2/, 'the cycle that would have landed must be printed');
+    assert.strictEqual(result.status, 3, `a skip that invalidates the verdict is a validation refusal: ${result.stdout + result.stderr}`);
+    assert.match(result.stdout + result.stderr, /refusing to import/, 'the refusal has to say what it is');
+    assert.match(result.stdout + result.stderr, /T-2/, 'the unreadable id is the reason the plan changed and must be named');
+    assert.match(result.stdout + result.stderr, /T-1 → T-2/, 'the cycle that would have landed must be printed');
     assert.strictEqual(
       fs.readFileSync(path.join(vault, 'n', '1.md'), 'utf8'),
       before,
@@ -129,10 +113,10 @@ describe('a roadmap skip that closes a cycle writes nothing', () => {
     // along with the dangling-edge report that exists to name it.
     const { base, vault, yaml } = makeVault('nocycle', []);
 
-    const result = runCLI(base, ['roadmap', '--from', yaml, '--yes']);
+    const result = runCLI(['roadmap', '--from', yaml, '--yes'], base);
 
-    assert.match(result.out, /Skipped T-2: n\/2\.md is not a regular file/, 'the skip is still reported per topic');
-    assert.strictEqual(result.status, 1, `a partial import still exits 1: ${result.out}`);
+    assert.match(result.stdout + result.stderr, /Skipped T-2: n\/2\.md is not a regular file/, 'the skip is still reported per topic');
+    assert.strictEqual(result.status, 1, `a partial import still exits 1: ${result.stdout + result.stderr}`);
     assert.match(
       fs.readFileSync(path.join(vault, 'n', '1.md'), 'utf8'),
       /T-2/,

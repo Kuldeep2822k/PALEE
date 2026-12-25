@@ -29,7 +29,6 @@ PALEE is designed with a strict separation of concerns, ensuring that the engine
 | Tool Interface | Validated mutation contract for state changes. | `src/types.ts` |
 | CLI Layer | Deterministic commands (e.g., `next`, `plan`, `review`). | `src/cli/`, `bin/palee.ts` |
 
-Sources: [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)
 
 ### 1.2 Data Flow: Command Execution
 
@@ -59,7 +58,6 @@ flowchart LR
     AW --> User
 ```
 
-Sources: [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)[planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)[planning/invariants.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)
 
 ---
 
@@ -76,11 +74,10 @@ Invariants are non-negotiable rules that the codebase must satisfy to ensure dat
 
 ### 2.2 SM-2 and Mastery Invariants
 
-- SM-2 Bounds: The `ease_factor` must never drop below `1.30`[planning/invariants.md — INV-14](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)
+- SM-2 Bounds: The `ease_factor` must never drop below `1.30` [planning/invariants.md — INV-14](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)
 - Interval Logic: A `quality < 3` result resets repetition to 0 and interval to 1 [planning/invariants.md — INV-16](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)
-- Mastery Calculation: `topic_mastery` is calculated as `round((conceptual + practical + debug + (feynman * 2)) / 5, 4)`[planning/invariants.md — INV-21](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)
+- Mastery Calculation: `topic_mastery` is calculated as `round((conceptual + practical + debug + (feynman * 2)) / 5, 4)` [planning/invariants.md — INV-21](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)
 
-Sources: [planning/invariants.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)[planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)
 
 ---
 
@@ -90,14 +87,14 @@ Phase 1 implements a set of deterministic commands designed for both human use a
 
 | Command | Purpose | Output/Contract |
 | --- | --- | --- |
-| `adopt` | Injects `palee_id` and schema into a note. | Adds `palee_schema: 1`[planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1) |
+| `adopt` | Injects `palee_id` and schema into a note. | Adds `palee_schema: 1` [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1) |
 | `next` | Suggests the next topic based on due date and dependencies. | Supports `--json` for automation [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1) |
 | `plan` | Generates an ordered study session. | Respects `depends_on` graph [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1) |
 | `validate` | Checks for cycles and missing dependencies. | Reports exact cycle paths [planning/invariants.md — INV-25](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1) |
 
 ### Topic Identification Logic
 
-The system uses a stable `palee_id` as the primary identifier. Topic matching is one shared resolver, `resolveTopicQuery` (`src/cli/topic-query.ts`), used by `review`, `assess`, `progress` and `session`: a query shaped like a vault path — it carries a separator or ends in `.md` — is resolved as that exact path and nothing else, because a pasted path whose note is gone must stay refused rather than slide onto a note whose title happens to contain the same words (#548 A13); an exact `palee_id` spelling the same string still resolves when no note lives at that path, an id/path collision is reported as ambiguous, and every other query takes the ordinary ladder — an exact `palee_id` wins outright, and otherwise a partial ID substring or a case-insensitive title substring must match exactly one topic. No match, or several candidates, errors with exit code 2 and lists the candidates (`src/cli/review.ts`, `src/cli/assess.ts`, `src/cli/progress.ts`). The path comparison is exact after separator folding, case-folded only on win32, and outside the path-shaped branch it can never shadow an ID/title match; `next`, `plan` and `adopt` print that path as a topic's identifier, so refusing it back was a defect of the same size as accepting it (#313). `session start`/`session draft`/`session end` resolve `--topic` through the same resolver (#302), so a query naming nothing or several things is refused at exit 2 instead of being written into `.palee/sessions/` verbatim, and a query that resolves is recorded as the topic's canonical `palee_id` rather than the words the learner typed. When the flag is omitted the fallback stays hot memory's `active_topic` and is deliberately not re-resolved (`resolveSessionTopic` in `src/cli/session.ts`): `hot.md` is canonical, and a learner must still be able to end a session whose note was renamed or deleted mid-flight. The full precedence ladder — exact ID, exact title/filename, legacy alias, normalized slug, then token-distance match — is the specified contract [planning/invariants.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1) with the interactive disambiguation contract in [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1), and is tracked as Planned in [08-2](https://github.com/Kuldeep2822k/cli/blob/main/docs/08-2-future-ai-module-and-phase-2-design.md)
+The system uses a stable `palee_id` as the primary identifier. Topic matching is one shared resolver, `resolveTopicQuery` (`src/cli/topic-query.ts`), used by `review`, `assess`, `progress` and `session`: a query shaped like a vault path — it carries a separator or ends in `.md` — is resolved as that exact path and nothing else, because a pasted path whose note is gone must stay refused rather than slide onto a note whose title happens to contain the same words (#548 A13); an exact `palee_id` spelling the same string still resolves when no note lives at that path, an id/path collision is reported as ambiguous, and every other query takes the ordinary ladder — an exact `palee_id` wins outright, and otherwise a partial ID substring or a case-insensitive title substring must match exactly one topic. No match, or several candidates, errors with exit code 2 and lists the candidates (`src/cli/review.ts`, `src/cli/assess.ts`, `src/cli/progress.ts`). The path comparison is exact after separator folding, case-folded only on win32, and outside the path-shaped branch it can never shadow an ID/title match; `next`, `plan` and `adopt` print that path as a topic's identifier, so refusing it back was a defect of the same size as accepting it (#313). `session start`/`session draft`/`session end` resolve `--topic` through the same resolver (#302), so a query naming nothing or several things is refused at exit 2 instead of being written into `.palee/sessions/` verbatim, and a query that resolves is recorded as the topic's canonical `palee_id` rather than the words the learner typed. An empty or whitespace-only `--topic` acts like an omitted flag. The session uses the active topic from `hot.md` without looking up the note again. For `session end`, a surviving active-session marker takes precedence so a retry can finish even after the note was renamed or deleted. The full precedence ladder — exact ID, exact title/filename, legacy alias, normalized slug, then token-distance match — is the specified contract [planning/invariants.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1) with the interactive disambiguation contract in [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1), and is tracked as Planned in [08-2](https://github.com/Kuldeep2822k/cli/blob/main/docs/08-2-future-ai-module-and-phase-2-design.md)
 
 Entity Mapping: Natural Language to Code
 
@@ -121,7 +118,6 @@ flowchart TD
     DepGraph --> GraphEngine
 ```
 
-Sources: [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)[src/engine/sm2.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/sm2.ts)[src/engine/dependency.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/dependency.ts)[src/storage/vault-walker.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/vault-walker.ts)
 
 ---
 
@@ -142,4 +138,3 @@ All Phase 1 gates have been verified as of August 2026.
 - AI Integration: `test` and `tutor` are not shipped; they exist only as Phase 2 design. See [Future AI Module & Phase 2 Design](./08-2-future-ai-module-and-phase-2-design.md) and [planning/PHASE_2_GAPS.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/PHASE_2_GAPS.md?plain=1).
 - Broader Auto-Fix: `validate --fix` ships three conservative repairs - rebuilding `.palee/hot.md` and `.palee/index.md`, recomputing `topic_mastery` when all four pillars are present, and resetting invalid SM-2 fields to adopt defaults via OCC-safe atomic writes. A general transactional fix engine for every `fixable` finding remains future work; see [ADR-0035](https://github.com/Kuldeep2822k/cli/blob/main/docs/adr/0035-validate-fix-partial-pillar-eligibility.md) and [ADR-0008](https://github.com/Kuldeep2822k/cli/blob/main/docs/adr/0008-validation-framework-decisions.md).
 
-Sources: [planning/invariants.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)[planning/PHASE_2_GAPS.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/PHASE_2_GAPS.md?plain=1)

@@ -3,8 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
-import { PALEE_ARGV } from './palee-cli';
+import { runCLI } from './harness';
 import roadmapCommand from '../src/cli/roadmap';
 import { MAX_NOTE_SOURCE_BYTES } from '../src/storage/source-cap';
 import { ExitCode } from '../src/cli/exit-codes';
@@ -44,21 +43,6 @@ describe('roadmap import reports edges to notes that do not exist', () => {
     }
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
-
-  /** Runs the CLI in a child process against this suite's vault. */
-  function runCLI(args: string[]): { status: number | null; stdout: string; stderr: string } {
-    const result = spawnSync(
-      process.execPath,
-      [...PALEE_ARGV, ...args],
-      {
-        cwd: path.resolve(__dirname, '..'),
-        env: { ...process.env, PALEE_CONFIG_DIR: tempDir },
-        encoding: 'utf8',
-        stdio: 'pipe',
-      }
-    );
-    return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
-  }
 
   test('a partial import names the dangling edge and still exits 1', () => {
     // A directory in the topic's place makes exactly one write fail (EISDIR),

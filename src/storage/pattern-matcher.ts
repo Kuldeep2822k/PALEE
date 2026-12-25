@@ -45,8 +45,7 @@ export function globValidationRegex(glob: string): RegExp {
   let inGroup = false;
 
   for (let i = 0; i < trimmed.length; i++) {
-    // `i` is in bounds, so this exists; the guard keeps the type honest
-    // rather than asserting it.
+    // `i` is in bounds, so this exists
     const char = trimmed[i];
     if (char === undefined) continue;
     const next = trimmed[i + 1];
@@ -157,8 +156,7 @@ function compileSegment(pattern: string): RegExp {
   let regStr = '';
   let inGroup = false;
   for (let i = 0; i < pattern.length; i++) {
-    // `i` is in bounds, so this exists; the guard keeps the type honest
-    // rather than asserting it.
+    // `i` is in bounds, so this exists
     const c = pattern[i];
     if (c === undefined) continue;
     if (c === '[' && !inGroup) {
@@ -214,20 +212,45 @@ function matchSegmentWildcard(pattern: string, str: string): boolean {
  * @remarks
  * Immune to exponential catastrophic backtracking (ReDoS) across multi-band `**\/` globs.
  *
+ * The target is trimmed for the segment walk but **not** for the single-filename arm.
+ * A note's filename may begin or end with whitespace — `walkVault` hands such a name
+ * back verbatim and nothing in the contract forbids it — so trimming it before the
+ * filename comparison makes that name unreachable: `normalizePattern` already trimmed
+ * the pattern, which leaves a `?` wildcard as the only spelling that can consume the
+ * space, and it can only do so against the name as the volume spelled it (#659).
+ *
  * @param glob - Normalized glob pattern string
- * @param target - Normalized target path string
+ * @param target - Target path string; its filename's edge whitespace is significant
  * @returns `true` if path matches glob
  */
 export function matchPathGlob(glob: string, target: string): boolean {
   const gNorm = glob.replace(/\\/g, '/').replace(/^\.\//, '').trim();
-  const tNorm = target.replace(/\\/g, '/').replace(/^\.\//, '').trim();
+  // Separator-normalized but untrimmed: the filename keeps the whitespace the volume
+  // gave it. `tNorm` drops it, which is right for segment comparison — a padded segment
+  // would otherwise stop matching the anchored pattern a caller wrote — and wrong for
+  // the filename, which no other arm can express.
+  const tRaw = target.replace(/\\/g, '/').replace(/^\.\//, '');
+  const tNorm = tRaw.trim();
 
   if (!gNorm) return !tNorm;
 
-  // Single-filename glob matching (no '/')
+  // Single-filename glob matching (no '/'). Both spellings of the basename are tried:
+  // the trimmed one, because the segment walk below only ever matches a
+  // pattern-without-`/` against a root-level file and would otherwise lose
+  // `notes/note.md ` to `*.md`; and the raw one, because a name whose edge whitespace
+  // is significant is reachable no other way (#659).
   if (!gNorm.includes('/')) {
-    const basename = tNorm.split('/').pop() || tNorm;
-    if (matchSegmentWildcard(gNorm, basename)) return true;
+    const trimmedBasename = tNorm.split('/').pop() || tNorm;
+    // `path.posix.basename` rather than a `split('/').pop()`: a path spelled `a/`
+    // has the basename `a`, and that is how the caller's own basename was derived
+    // when this arm lived in `patternHitsFile`.
+    const rawBasename = path.posix.basename(tRaw) || trimmedBasename;
+    if (
+      matchSegmentWildcard(gNorm, trimmedBasename) ||
+      (rawBasename !== trimmedBasename && matchSegmentWildcard(gNorm, rawBasename))
+    ) {
+      return true;
+    }
   }
 
   const gParts = gNorm.split('/').filter(Boolean);
@@ -240,16 +263,14 @@ export function matchPathGlob(glob: string, target: string): boolean {
   );
 
   const dp: boolean[][] = Array.from({ length: gParts.length + 1 }, () => Array(tParts.length + 1).fill(false));
-  // The table is built with `gParts.length + 1` rows, so the first row exists;
-  // the guard keeps the type honest rather than asserting it.
+  // The table is built with `gParts.length + 1` rows, so the first row exists
   const firstRow = dp[0];
   if (firstRow !== undefined) {
     firstRow[0] = true;
   }
 
   for (let i = 1; i <= gParts.length; i++) {
-    // Rows `i - 1` and `i` are in bounds by construction; the guard keeps the
-    // type honest rather than asserting it.
+    // Rows `i - 1` and `i` are in bounds by construction
     const row = dp[i];
     const prevRow = dp[i - 1];
     if (row === undefined || prevRow === undefined) continue;
@@ -264,8 +285,7 @@ export function matchPathGlob(glob: string, target: string): boolean {
       // Safe: only '**' segments compile to null, and this branch excludes '**'.
       const re = compiledParts[i - 1] as RegExp;
       for (let j = 1; j <= tParts.length; j++) {
-        // `j - 1` is in bounds, so this exists; the guard keeps the type
-        // honest rather than asserting it.
+        // `j - 1` is in bounds, so this exists
         const t = tParts[j - 1];
         if (t === undefined) continue;
         // Mirrors matchSegmentWildcard's fast-paths (literal and `*`) using the
@@ -277,7 +297,7 @@ export function matchPathGlob(glob: string, target: string): boolean {
   }
 
   // The table holds `gParts.length + 1` rows of `tParts.length + 1` cells, so
-  // the final cell exists; the fallback keeps the type honest.
+  // the final cell exists.
   const lastRow = dp[gParts.length];
   return lastRow?.[tParts.length] ?? false;
 }
@@ -330,11 +350,6 @@ function normalizePattern(pattern: string): string {
 function patternHitsFile(trimmedPattern: string, normalizedPath: string, basename: string): boolean {
   // Linear DP glob match
   if (matchPathGlob(trimmedPattern, normalizedPath)) {
-    return true;
-  }
-
-  // Basename matching: allowed when pattern is a pure filename pattern (no '/')
-  if (!trimmedPattern.includes('/') && matchSegmentWildcard(trimmedPattern, basename)) {
     return true;
   }
 

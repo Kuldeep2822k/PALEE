@@ -3,7 +3,7 @@ description: "This section serves as a central index for the planning/ directory
 ---
 
 
-# 8. Planning and Design Documents
+# Planning and Design Documents
 ::: details Relevant Source Files
 
 - [planning/PHASE_2_GAPS.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/PHASE_2_GAPS.md?plain=1)
@@ -116,7 +116,6 @@ flowchart TD
     C_DAG --> V_Note
 ```
 
-Sources:[planning/invariants.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)[planning/storage_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/storage_design.md?plain=1)[src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 
 ### Storage & Memory Lifecycle
 
@@ -140,7 +139,6 @@ sequenceDiagram
     Storage->>Hot: Regenerate (250-word cap)
 ```
 
-Sources:[planning/memory_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/memory_design.md?plain=1)[planning/ai_module_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/ai_module_design.md?plain=1)[src/storage/memory.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/memory.ts)
 
 ## Planning Resource Matrix
 
@@ -154,4 +152,3 @@ Sources:[planning/memory_design.md](https://github.com/Kuldeep2822k/cli/blob/mai
 | `product_validation.md` | Product feedback | first-run checklist, friction triage, return check |
 | ~~`PHASE_1_ISSUES.md`~~ (removed) | Bug Tracking | Superseded by the GitHub issue tracker and closed-issue history |
 
-Sources:[planning/invariants.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/invariants.md?plain=1)[planning/storage_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/storage_design.md?plain=1)[planning/ai_module_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/ai_module_design.md?plain=1)[planning/memory_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/memory_design.md?plain=1)[planning/roadmap_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/roadmap_design.md?plain=1)[planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)

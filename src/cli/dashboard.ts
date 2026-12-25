@@ -32,8 +32,8 @@ interface DashboardTopic {
  *
  * @param options - Dashboard display options including optional `--json` format.
  * @returns Promise resolving when dashboard output finishes.
- * @remarks Sets process.exitCode = 2 on missing/invalid vault path,
- * and process.exitCode = 5 on unexpected exceptions.
+ * @remarks Read-only. Sets process.exitCode = 2 when the vault path is missing
+ * or invalid, and 5 on unexpected failures; the dashboard never writes a note.
  *
  * @example
  * ```typescript
@@ -176,7 +176,7 @@ async function dashboardCommand(options: DashboardOptions = {}): Promise<void> {
     console.log();
 
     console.log(`Total Topics:      ${total}${archivedCount > 0 ? ` (${archivedCount} archived)` : ''}`);
-    console.log(`Mastered (≥70%):   ${mastered} (${masteredPct}%)`);
+    console.log(`Mastered (≥${Math.round(MASTERY_THRESHOLD * 100)}%):   ${mastered} (${masteredPct}%)`);
     console.log(`Learning:          ${learning} (${learningPct}%)`);
     console.log(`New:               ${newTopics} (${newPct}%)`);
     console.log(`Due for Review:    ${due}`);

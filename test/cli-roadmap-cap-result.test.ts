@@ -3,8 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
-import { PALEE_ARGV, CLI_SPAWN_TIMEOUT_MS } from './palee-cli';
+import { runCLI } from './harness';
 import { MAX_NOTE_SOURCE_BYTES } from '../src/storage/source-cap';
 
 /**
@@ -32,22 +31,6 @@ describe('a roadmap result that crosses the read cap cannot leave a cycle', () =
     else process.env.PALEE_CONFIG_DIR = origConfigDir;
     for (const dir of created) fs.rmSync(dir, { recursive: true, force: true });
   });
-
-  /** Runs the CLI in a child process against a throwaway vault. */
-  function runCLI(configDir: string, args: string[]): { status: number | null; out: string } {
-    const result = spawnSync(
-      process.execPath,
-      [...PALEE_ARGV, ...args],
-      {
-        cwd: path.resolve(__dirname, '..'),
-        env: { ...process.env, PALEE_CONFIG_DIR: configDir },
-        encoding: 'utf8',
-        stdio: 'pipe',
-        timeout: CLI_SPAWN_TIMEOUT_MS,
-      }
-    );
-    return { status: result.status, out: (result.stdout ?? '') + (result.stderr ?? '') };
-  }
 
   /**
    * A note whose *source* is legal — `slack` bytes under the ceiling — so every
@@ -138,17 +121,17 @@ describe('a roadmap result that crosses the read cap cannot leave a cycle', () =
       '',
     ]);
 
-    const result = runCLI(base, ['roadmap', '--from', yaml, '--yes']);
+    const result = runCLI(['roadmap', '--from', yaml, '--yes'], base);
 
-    assert.strictEqual(result.status, 3, `a skip that invalidates the verdict is a validation refusal: ${result.out}`);
-    assert.match(result.out, /refusing to import/, 'the refusal has to say what it is');
+    assert.strictEqual(result.status, 3, `a skip that invalidates the verdict is a validation refusal: ${result.stdout + result.stderr}`);
+    assert.match(result.stdout + result.stderr, /refusing to import/, 'the refusal has to say what it is');
     assert.match(
-      result.out,
+      result.stdout + result.stderr,
       /T-alpha \(would be written past the read cap\)/,
       'the reason the plan changed must be named, not just the id'
     );
     assert.match(
-      result.out,
+      result.stdout + result.stderr,
       /Cycle the skipped notes would leave behind: .*T-alpha.*T-bravo/,
       'the cycle that would have landed must be printed'
     );
@@ -184,12 +167,12 @@ describe('a roadmap result that crosses the read cap cannot leave a cycle', () =
       '',
     ]);
 
-    const dry = runCLI(base, ['roadmap', '--from', yaml, '--dry-run']);
+    const dry = runCLI(['roadmap', '--from', yaml, '--dry-run'], base);
 
-    assert.strictEqual(dry.status, 3, `the dry run must predict the refusal, not the plan: ${dry.out}`);
-    assert.match(dry.out, /refusing to import/, 'with the same refusal the import reports');
-    assert.match(dry.out, /T-alpha \(would be written past the read cap\)/, 'naming the same blocked note');
-    assert.doesNotMatch(dry.out, /Dry-run complete/, 'and no plan printed for an import that cannot proceed');
+    assert.strictEqual(dry.status, 3, `the dry run must predict the refusal, not the plan: ${dry.stdout + dry.stderr}`);
+    assert.match(dry.stdout + dry.stderr, /refusing to import/, 'with the same refusal the import reports');
+    assert.match(dry.stdout + dry.stderr, /T-alpha \(would be written past the read cap\)/, 'naming the same blocked note');
+    assert.doesNotMatch(dry.stdout + dry.stderr, /Dry-run complete/, 'and no plan printed for an import that cannot proceed');
     assert.strictEqual(fs.readFileSync(path.join(vault, 'n/a.md'), 'utf8'), aBefore, 'a refused dry run writes nothing');
     assert.strictEqual(fs.readFileSync(path.join(vault, 'n/b.md'), 'utf8'), bBefore, 'still nothing');
   });
@@ -213,15 +196,15 @@ describe('a roadmap result that crosses the read cap cannot leave a cycle', () =
       '',
     ]);
 
-    const result = runCLI(base, ['roadmap', '--from', yaml, '--yes']);
+    const result = runCLI(['roadmap', '--from', yaml, '--yes'], base);
 
-    assert.strictEqual(result.status, 1, `a partial import still exits 1: ${result.out}`);
+    assert.strictEqual(result.status, 1, `a partial import still exits 1: ${result.stdout + result.stderr}`);
     assert.match(
-      result.out,
+      result.stdout + result.stderr,
       /Oversized result: the managed keys would grow this note/,
       'the skip is still reported per topic'
     );
-    assert.match(result.out, /Failed to import 1 topics/);
+    assert.match(result.stdout + result.stderr, /Failed to import 1 topics/);
     assert.strictEqual(
       fs.readFileSync(path.join(vault, 'n/a.md'), 'utf8'),
       aBefore,

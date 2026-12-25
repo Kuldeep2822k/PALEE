@@ -42,10 +42,10 @@ const completion = (content: string, status = 200): Response =>
 
 const KEY = 'testkey-fallback-55ae12';
 
-function providerFor(handler: Handler) {
+function providerFor(handler: Handler, baseUrl = 'https://gw.example/v1') {
   const { transport, calls } = recorder(handler);
   const settings = resolveProviderSettings(
-    { baseUrl: 'https://gw.example/v1', apiKey: KEY, model: 'test-model' },
+    { baseUrl, apiKey: KEY, model: 'test-model' },
     {}
   );
   const p = new OpenAICompatibleProvider(settings, { transport });
@@ -76,7 +76,7 @@ describe('structured-output fallback (#636 AC#5)', () => {
   });
 
   test('the fallback consumes the single retry: a second 400 surfaces as a provider error', async () => {
-    const { p, calls } = providerFor(() => json({ error: 'still unsupported' }, 400));
+    const { p, calls } = providerFor(() => json({ error: 'response_format still unsupported' }, 400));
 
     await assert.rejects(
       () => p.complete(jsonRequest()),
@@ -125,18 +125,128 @@ describe('structured-output fallback (#636 AC#5)', () => {
     );
   });
 
-  test('an oversized 400 is a local refusal, so it does not spend the fallback slot', async () => {
-    const oversized = 'x'.repeat(300 * 1024);
+  test('a generic 400 without format-refusal wording is not retried', async () => {
+    for (const error of ['model not found', 'malformed JSON in request']) {
+      const { p, calls } = providerFor(() => json({ error }, 400));
+
+      await assert.rejects(
+        () => p.complete(jsonRequest()),
+        (err: unknown) => {
+          assert.ok(err instanceof ProviderError);
+          assert.strictEqual(err.kind, 'provider');
+          assert.strictEqual(err.status, 400);
+          return true;
+        }
+      );
+      assert.strictEqual(calls.length, 1, `a generic 400 must not spend a second request: ${error}`);
+      assert.deepStrictEqual(calls[0]?.body.response_format, { type: 'json_object' });
+    }
+  });
+
+  for (const [reason, payload] of Object.entries({
+    'echoed request': { error: 'model not found', request: { response_format: { type: 'json_object' } } },
+    'unrelated nested error': { error: { message: 'model not found' }, debug: 'response_format unsupported' },
+    'model name': { error: 'Unsupported JSON model' },
+    'incidental mention': { error: 'Invalid model for this request with response_format enabled' },
+    'a separate format mention': { error: 'This model does not support the temperature parameter with response_format enabled' },
+    'missing diagnostic': { request: { message: 'response_format unsupported' } },
+    'a different rejected parameter': { error: { message: 'Unrecognized request argument supplied: model. Using response_format' } },
+    'no refusal': { error: { param: 'response_format', code: null, message: 'The response_format parameter is required' } },
+    'an unsupported model': { error: { param: 'response_format', message: 'This model is not supported.' } },
+    'a different parameter': { error: { param: 'temperature', message: 'This parameter is not supported by the model.' } },
+    'no parameter name': { error: { message: 'This parameter is not supported by the model.' } },
+  })) {
+    test(`a 400 with ${reason} does not spend the format fallback`, async () => {
+      const { p, calls } = providerFor(() => json(payload, 400));
+      await assert.rejects(() => p.complete(jsonRequest()), { kind: 'provider', status: 400 });
+      assert.strictEqual(calls.length, 1);
+    });
+  }
+
+  test('json-mode in the endpoint URL does not turn a model error into a format rejection', async () => {
     const { p, calls } = providerFor(
-      () => new Response(oversized, { status: 400, headers: { 'content-type': 'application/json' } })
+      () => json({ error: 'model not found' }, 400),
+      'https://gw.example/json-mode/v1'
     );
 
-    await assert.rejects(() => p.complete(jsonRequest()));
+    await assert.rejects(() => p.complete(jsonRequest()), /model not found/);
+    assert.strictEqual(calls.length, 1);
+  });
+
+  test('format-refusal wordings from the provider trigger the single fallback retry', async () => {
+    const rejections = [
+      { error: { message: "Unsupported parameter: 'response_format'" } },
+      { error: 'JSON mode is not supported' },
+      { message: 'This model does not support JSON mode' },
+      { error: { param: 'response_format', code: null, message: 'This model does not support the response_format parameter' } },
+      { error: "This model doesn't support the 'response_format' parameter" },
+      { error: { param: 'response_format', code: 'unsupported_parameter' } },
+      { error: { param: 'response_format', message: 'This parameter is not supported by the model.' } },
+      { error: { param: 'response_format', message: 'Unsupported parameter' } },
+      { error: { param: 'response_format', message: 'Not supported by this model' } },
+      { error: { param: 'response_format', code: null, message: 'The response_format parameter is not supported by this model' } },
+      { error: { param: 'response_format', code: null, message: 'Unrecognized request argument supplied: response_format' } },
+      { error: 'response_format: json_object is unsupported' },
+      { error: 'x'.repeat(350) + ' response_format unsupported' },
+    ];
+    for (const rejection of rejections) {
+      const { p, calls } = providerFor((call) =>
+        call === 1 ? json(rejection, 400) : completion('{"ok":true}')
+      );
+
+      const reply = await p.complete(jsonRequest());
+
+      assert.deepStrictEqual(reply.json, { ok: true });
+      assert.strictEqual(calls.length, 2);
+      assert.strictEqual(
+        Object.prototype.hasOwnProperty.call(calls[1]?.body ?? {}, 'response_format'),
+        false,
+        'the fallback must not send response_format again'
+      );
+    }
+  });
+
+  test('plain-text refusals qualify, but malformed envelopes and mismatched parameters do not', async () => {
+    for (const [body, retry] of [
+      ['Unsupported parameter: response_format', true],
+      ['{"request":"response_format unsupported"', false],
+      ['[{"message":"response_format unsupported"}]', false],
+      ['{"error":{"param":"model","code":"unsupported_parameter"}}', false],
+      ['{"error":null}', false],
+    ] as const) {
+      const { p, calls } = providerFor(() => new Response(body, { status: 400 }));
+      await assert.rejects(() => p.complete(jsonRequest()), { kind: 'provider', status: 400 });
+      assert.strictEqual(calls.length, retry ? 2 : 1, body);
+    }
+  });
+
+  test('an oversized 400 is a local refusal, so it does not spend the fallback slot', async () => {
+    const oversized = 'x'.repeat(300 * 1024);
+    const { p, calls } = providerFor(() => {
+      const response = new Response(oversized, {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      });
+      // The diagnostic URL mentions response_format even though the body was refused locally.
+      Object.defineProperty(response, 'url', { value: 'https://gw.example/response_format' });
+      return response;
+    });
+
+    await assert.rejects(
+      () => p.complete(jsonRequest()),
+      (err: unknown) => {
+        assert.ok(err instanceof ProviderError);
+        assert.strictEqual(err.kind, 'provider');
+        assert.strictEqual(err.status, 400);
+        assert.strictEqual(err.retryable, false);
+        return true;
+      }
+    );
     assert.strictEqual(calls.length, 1, 're-sending a body the client refused is pointless');
   });
 
   test('a non-JSON request is never given a fallback attempt', async () => {
-    const { p, calls } = providerFor(() => json({ error: 'bad request' }, 400));
+    const { p, calls } = providerFor(() => json({ error: 'response_format unsupported' }, 400));
 
     await assert.rejects(() => p.complete({ messages: [{ role: 'user', content: 'hi' }] }));
     assert.strictEqual(calls.length, 1, 'expectJson is what makes a 400 a format rejection');

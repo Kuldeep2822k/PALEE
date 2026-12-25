@@ -238,6 +238,18 @@ describe('topic path resolution (#313)', () => {
     );
   });
 
+  test('a leading dot and separator cannot redirect a stale path to a title', async () => {
+    await runInTempVault({ 'other.md': note('Alpha', 'T-other') }, async (vaultPath) => {
+      const loaded = loadTopics(vaultPath);
+      for (const query of ['./alpha', '.\\alpha']) {
+        const topics = loaded.map(topic => ({ ...topic, title: query + ' reference' }));
+        assert.strictEqual(resolveTopicQuery(topics, query).kind, 'none');
+        const exact = topics.map(topic => ({ ...topic, palee_id: query }));
+        assert.strictEqual(resolveTopicQuery(exact, query).kind, 'single');
+      }
+    });
+  });
+
   test('a path-shaped exact id still resolves, and a path collision is refused', async () => {
     // A `palee_id` may end in `.md`, and the CLI prints it, so it has to resolve. When that
     // spelling also names another note's vault path, neither reading may win silently.

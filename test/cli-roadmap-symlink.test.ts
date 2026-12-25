@@ -3,8 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
-import { PALEE_ARGV } from './palee-cli';
+import { runCLI } from './harness';
 import { readBoundNote } from '../src/cli/roadmap';
 
 /**
@@ -45,21 +44,6 @@ describe('roadmap import refuses a symlinked note path', () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
     fs.rmSync(outsideDir, { recursive: true, force: true });
   });
-
-  /** Runs the CLI in a child process against this suite's vault. */
-  function runCLI(args: string[]): { status: number | null; stdout: string; stderr: string } {
-    const result = spawnSync(
-      process.execPath,
-      [...PALEE_ARGV, ...args],
-      {
-        cwd: path.resolve(__dirname, '..'),
-        env: { ...process.env, PALEE_CONFIG_DIR: tempDir },
-        encoding: 'utf8',
-        stdio: 'pipe',
-      }
-    );
-    return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
-  }
 
   /** Writes a roadmap YAML importing `path` as a single topic. */
   function roadmapWith(pathValue: string): string {

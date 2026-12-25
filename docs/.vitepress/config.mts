@@ -5,7 +5,7 @@ const require = createRequire(import.meta.url)
 const pkg = require('../../package.json')
 
 const config = defineConfig({
-    base: '/cli/',
+    base: '/PALEE/',
     title: 'PALEE CLI',
     description: 'Personal Active Learning & Evaluation Engine — Smart, AI-powered study tracker for Obsidian vaults.',
     lastUpdated: true,
@@ -16,7 +16,7 @@ const config = defineConfig({
       transformItems(items) {
         return items.map((item) => ({
           ...item,
-          url: item.url === '' ? '/cli/' : `/cli/${item.url.replace(/^\//, '')}`
+          url: item.url === '' ? '/PALEE/' : `/PALEE/${item.url.replace(/^\//, '')}`
         }))
       }
     },
@@ -41,11 +41,11 @@ const config = defineConfig({
     transformHead({ pageData }) {
       const url =
         pageData.relativePath === 'index.md'
-          ? 'https://kuldeep2822k.github.io/cli/'
-          : `https://kuldeep2822k.github.io/cli/${pageData.relativePath.replace(/\.md$/, '').replace(/\/index$/, '/')}`
+          ? 'https://kuldeep2822k.github.io/PALEE/'
+          : `https://kuldeep2822k.github.io/PALEE/${pageData.relativePath.replace(/\.md$/, '').replace(/\/index$/, '/')}`
       const title = pageData.title ? `${pageData.title} | PALEE CLI` : 'PALEE CLI'
       const description = pageData.description || 'Personal Active Learning & Evaluation Engine for Obsidian vaults.'
-      const image = 'https://kuldeep2822k.github.io/cli/palee-logo.png'
+      const image = 'https://kuldeep2822k.github.io/PALEE/palee-logo.png'
       return [
         ['link', { rel: 'canonical', href: url }],
         ['meta', { property: 'og:type', content: 'website' }],
@@ -102,7 +102,9 @@ const config = defineConfig({
             { text: 'Topic Management Commands', link: '/02-1-topic-management-commands' },
             { text: 'Review and Scheduling Commands', link: '/02-2-review-and-scheduling-commands' },
             { text: 'Reporting Commands', link: '/02-3-reporting-commands' },
-            { text: 'Session Management Command', link: '/02-4-session-management-command' }
+            { text: 'Session Management Command', link: '/02-4-session-management-command' },
+            { text: 'Application Layer', link: '/02-5-application-layer' },
+            { text: 'Curriculum Chaining', link: '/02-6-curriculum-chaining' }
           ]
         },
         {
@@ -120,7 +122,9 @@ const config = defineConfig({
             { text: 'Frontmatter Parser and Atomic Writes', link: '/04-1-frontmatter-parser-and-atomic-writes' },
             { text: 'File Locking', link: '/04-2-file-locking' },
             { text: 'Vault Walker and File Cache', link: '/04-3-vault-walker-and-file-cache' },
-            { text: 'Session Memory Storage', link: '/04-4-session-memory-storage' }
+            { text: 'Session Memory Storage', link: '/04-4-session-memory-storage' },
+            { text: 'Validation Architecture', link: '/04-5-validation-architecture' },
+            { text: 'Safety Model', link: '/04-6-safety-model' }
           ]
         },
         {

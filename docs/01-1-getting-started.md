@@ -19,7 +19,7 @@ This page provides a technical guide for installing and configuring PALEE (Perso
 
 ## Installation
 
-PALEE is distributed as a global npm package. It requires Node.js ≥ 22[planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)
+PALEE is distributed as a global npm package. It requires Node.js ≥ 22 [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)
 
 ```
 npm install -g @kuldeep2822k/palee
@@ -28,7 +28,6 @@ npm install -g @kuldeep2822k/palee
 Upgrade that global install later with `palee update` (`--dry-run` reports without installing).
 Upon installation, the `palee` binary becomes available. The CLI uses standard exit codes for scripting: `0` for success, `2` for usage errors and confirmation-time configuration races, and `4` for optimistic concurrency conflicts during file writes [README.md#exit-codes](https://github.com/Kuldeep2822k/cli/blob/main/README.md#exit-codes)
 
-Sources:[README.md](https://github.com/Kuldeep2822k/cli/blob/main/README.md?plain=1)[planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)[planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)
 
 ---
 
@@ -74,7 +73,6 @@ construction, and a test over `src/` fails if a second socket site is ever added
 
 Use `palee config show` to view the active configuration. For security, the `api_key` is never printed to the console — it shows as `••••••••` [src/cli/config.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config.ts)
 
-Sources:[src/cli/config.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config.ts)[README.md](https://github.com/Kuldeep2822k/cli/blob/main/README.md?plain=1)[planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1)
 
 ---
 
@@ -90,7 +88,6 @@ The configuration is managed by the `configCommand` handler and persisted in a p
 | Unix/macOS | `~/.config/palee/config.json` |
 | Override | `process.env.PALEE_CONFIG_DIR` |
 
-Sources:[src/cli/config.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config.ts)[README.md](https://github.com/Kuldeep2822k/cli/blob/main/README.md?plain=1)
 
 ### Implementation Diagram: Configuration Logic
 
@@ -124,7 +121,6 @@ flowchart TD
     F -.-> H
 ```
 
-Sources:[src/cli/config.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config.ts)[src/cli/config.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config.ts)[src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts)
 
 ---
 
@@ -139,7 +135,7 @@ palee adopt "Docker Fundamentals.md" --difficulty beginner
 ### The Adoption Process
 
 1. Path Validation: The CLI ensures the file is within the configured vault and prevents path traversal [test/cli-commands.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/cli-commands.test.ts)
-2. Frontmatter Injection: The `updateFrontmatter` utility adds `palee_id`, `palee_schema`, and initial SM-2 metrics (e.g., `ease_factor: 2.5`) [src/cli/review.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/review.ts)[planning/example_workflows.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/example_workflows.md?plain=1)
+2. Frontmatter Injection: The `updateFrontmatter` utility adds `palee_id`, `palee_schema`, and initial SM-2 metrics (e.g., `ease_factor: 2.5`) [src/cli/review.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/review.ts) [planning/example_workflows.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/example_workflows.md?plain=1)
 3. Atomic Write: The system uses `atomicWrite` with a SHA-256 fingerprint check to prevent overwriting concurrent manual edits in Obsidian [src/cli/review.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/review.ts)
 
 ### Data Entity Relationship: CLI to Topic
@@ -168,7 +164,6 @@ flowchart LR
     Write --> Note
 ```
 
-Sources:[src/cli/review.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/review.ts)[src/cli/review.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/review.ts)[src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts)[src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/atomic-write.ts)
 
 ---
 
@@ -181,4 +176,3 @@ Sources:[src/cli/review.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cl
 | `palee progress` | Scans the vault via `walkVault` and aggregates `topic_mastery` across all tracks. | [README.md](https://github.com/Kuldeep2822k/cli/blob/main/README.md?plain=1) |
 | `palee dashboard` | Provides a high-level summary of vault health, including total topics and due reviews. | [test/cli-commands.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/cli-commands.test.ts) |
 
-Sources:[README.md](https://github.com/Kuldeep2822k/cli/blob/main/README.md?plain=1)[test/cli-commands.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/cli-commands.test.ts)[src/cli/review.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/review.ts)

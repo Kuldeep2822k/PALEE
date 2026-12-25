@@ -12,9 +12,10 @@
  *    the destination's prior permission mode on the temp fd before rename (#318).
  * 6. Calls `fsyncSync` on the temp fd, flushing the file's data and metadata.
  * 7. Atomically renames temporary file over the destination file.
- * 8. Best-effort `fsyncSync` of the destination's containing directory, because on POSIX the
- *    rename is not durable until the directory entry is flushed; platforms that refuse a
- *    directory open or fsync (Windows raises `EPERM`/`EISDIR`) are ignored (#333).
+ * 8. Best-effort `fsyncSync` of the destination's containing directory on POSIX, because there
+ *    the rename is not durable until the directory entry is flushed; win32 has no such
+ *    primitive exposed and its `fsync` on a directory always raises `EPERM`, so the attempt
+ *    is skipped there rather than paid for (#333, WS7-008).
  * 9. Handles Windows filesystem locking (`EPERM`/`EBUSY`) using exponential backoff with jitter.
  */
 
@@ -23,14 +24,9 @@ import path from 'path';
 import crypto from 'crypto';
 import { computeFingerprint } from './frontmatter';
 import { Lock } from './lock';
-import { assertContainedInVault, isContainmentError } from './containment';
+import { assertContainedInVault, resolveVaultRoot } from './containment';
 import { NodeError } from '../types';
-
-const WINDOWS_RETRY_ATTEMPTS = 5;
-const WINDOWS_RETRY_INITIAL_DELAY = 50; // ms
-const WINDOWS_RETRY_MULTIPLIER = 2;
-const WINDOWS_RETRY_JITTER = 0.25; // ±25%
-const WINDOWS_RETRY_MAX_DELAY = 300; // ms
+import { WINDOWS_RETRY_ATTEMPTS, windowsRetryDelay } from './retry-policy';
 
 /**
  * Minimum age before a stale temporary file of the *current* target is reclaimed.
@@ -142,25 +138,20 @@ function reapStaleTempsForTarget(resolvedTarget: string, selfTempPath: string): 
   }
 }
 /**
- * Asynchronously pauses execution for a randomized duration to implement retry backoff.
+ * Asynchronously pauses execution before the next write attempt.
  *
- * @param baseDelay - Base delay duration in milliseconds
- * @param jitter - Fraction (e.g. 0.25 for ±25%) of random jitter to apply
- * @returns Promise that resolves after the computed backoff delay
- *
- * @remarks
- * Caps the total sleep duration at `WINDOWS_RETRY_MAX_DELAY` (300 ms).
+ * @param ms - Milliseconds to wait; callers pass {@link windowsRetryDelay}'s
+ * already-jittered, already-capped value
+ * @returns Promise that resolves after the pause
  *
  * @example
  * ```typescript
- * await sleep(50, 0.25);
+ * await sleep(windowsRetryDelay(attempt));
  * ```
  */
-function sleep(baseDelay: number, jitter: number = 0): Promise<void> {
-  const jitterAmount = baseDelay * jitter;
-  const delay = baseDelay + (Math.random() * 2 - 1) * jitterAmount;
+function sleep(ms: number): Promise<void> {
   return new Promise(resolve => {
-    setTimeout(resolve, Math.min(delay, WINDOWS_RETRY_MAX_DELAY));
+    setTimeout(resolve, ms);
   });
 }
 
@@ -267,6 +258,53 @@ function entryExists(target: string): boolean {
 }
 
 /**
+ * Re-tests the caller's read of `target`: the destination must still exist and
+ * still carry `expectedFingerprint`.
+ *
+ * @param target - Resolved destination, already certified inside the vault
+ * @param expectedFingerprint - Fingerprint the caller read (or was handed) before the lock
+ * @param wording - How the conflict names each failure: `absent` when the
+ * destination is gone, `modified` when its content changed
+ *
+ * @remarks
+ * The pre-write check and the post-write re-check (#479) ask the same question
+ * about the same file at two moments, so they share this one probe → read →
+ * compare path and differ only in the sentence. `ENOENT` from either step is a
+ * conflict rather than a propagated `fs` error: the destination held the
+ * caller's bytes when it was read, so its disappearance is a lost update, not a
+ * missing-file bug in the caller.
+ *
+ * The probe and the read are both kept because they answer different questions.
+ * {@link entryExists} asks about the entry itself — `lstatSync`, so a dangling
+ * symlink planted between the caller's read and this check still counts as
+ * present rather than as absence — and the read is what produces the bytes to
+ * hash. A destination deleted between the two is caught by the read's own
+ * `ENOENT`.
+ */
+function assertUnchangedOnDisk(
+  target: string,
+  expectedFingerprint: string,
+  wording: { absent: string; modified: string }
+): void {
+  if (!entryExists(target)) {
+    throw occConflict(`${target} ${wording.absent}`);
+  }
+  let content: string;
+  try {
+    content = fs.readFileSync(target, 'utf8');
+  } catch (e: unknown) {
+    const readErr = e as NodeError;
+    if (readErr.code === 'ENOENT') {
+      throw occConflict(`${target} ${wording.absent}`);
+    }
+    throw readErr;
+  }
+  if (computeFingerprint(content) !== expectedFingerprint) {
+    throw occConflict(`${target} ${wording.modified}`);
+  }
+}
+
+/**
  * Atomically writes content to a target file within a vault with OCC verification and lock synchronization.
  *
  * @param vaultPath - Absolute path to the Obsidian vault root
@@ -299,9 +337,10 @@ function entryExists(target: string): boolean {
  *    the destination's prior permission mode on the temp fd before rename (#318).
  * 5. Calls `fsyncSync` on the temp fd, flushing the file's data and metadata.
  * 6. Atomically renames temporary file over the destination file.
- * 7. Best-effort `fsyncSync` of the destination's containing directory, because on POSIX the
- *    rename is not durable until the directory entry is flushed; platforms that refuse a
- *    directory open or fsync (Windows raises `EPERM`/`EISDIR`) are ignored (#333).
+ * 7. Best-effort `fsyncSync` of the destination's containing directory on POSIX, because there
+ *    the rename is not durable until the directory entry is flushed; win32 raises `EPERM` on a
+ *    directory handle every time, so the attempt is platform-gated off rather than swallowed
+ *    (#333, WS7-008).
  * 8. Handles Windows filesystem locking (`EPERM`/`EBUSY`) using exponential backoff with jitter.
  *
  * Two of those steps exist because the rename swaps the destination inode and the
@@ -329,7 +368,7 @@ function entryExists(target: string): boolean {
  * inherit it instead of each re-implementing it badly.
  *
  * It is the write path's last line, not its only one: the `.palee` tree is asserted
- * where it is created (`getPaleeDir`/`getSessionsDir` in `src/storage/memory.ts`,
+ * where it is created (`getPaleeDir`/`getSessionsDir` in `src/storage/palee-dirs.ts`,
  * `getLockDir` in `src/storage/lock.ts`), because a refusal raised only at the note
  * would still have let `mkdirSync` make a directory outside the vault on the way
  * there. Every site runs the same `assertContainedInVault` → `isWithinVault`
@@ -382,9 +421,25 @@ async function atomicWrite(
   // splitting one note across two names — and the fingerprint the caller verified
   // would belong to the file the write then ignored. A link that resolves *out* of
   // the vault is refused here, with the link left intact.
-  const resolvedTarget = assertContainedInVault(vaultPath, targetPath);
+  // The guard resolves the vault root on every call, and this function asks it
+  // three times: the destination here, the lock tree inside `Lock`, and the
+  // destination again immediately before the rename. Four to five
+  // `fs.realpathSync` calls on the *same root string* inside one write measured
+  // as the single largest per-write cost (#WS7-001), so the root is resolved
+  // once here and handed to the first two. Every assertion still canonicalises
+  // its own destination and still compares it against this root with the one
+  // `isWithinVault` predicate — the memo removes repeated work, not a check. The
+  // pre-rename assertion is the exception on purpose: see there.
+  const resolvedVault = resolveVaultRoot(vaultPath);
+  const resolvedTarget = assertContainedInVault(vaultPath, targetPath, resolvedVault);
 
-  const lock = new Lock(vaultPath, resolvedTarget);
+  // The lock needs the same two paths this function has just certified; handing
+  // them over stops `getLockDir` from resolving a root it was already given and
+  // a target that is canonical by construction.
+  const lock = new Lock(vaultPath, resolvedTarget, {
+    vaultRoot: resolvedVault,
+    target: resolvedTarget,
+  });
 
   let lockAcquired = false;
   try {
@@ -401,7 +456,10 @@ async function atomicWrite(
     // someone else's bytes. Failing now is what turns that lost update into a retryable
     // conflict. An uncontested first creation still succeeds — nothing raced it.
     if (options.expectExists === false) {
-      if (entryExists(resolvedTarget)) {
+      // `existsSync` is the cheap fast path; `entryExists` is the strict lstat
+      // check that also catches a dangling symlink (a directory entry that
+      // exists even though the path it names does not).
+      if (fs.existsSync(resolvedTarget) || entryExists(resolvedTarget)) {
         throw occConflict(`${resolvedTarget} was created by another process`);
       }
 
@@ -415,31 +473,10 @@ async function atomicWrite(
     } else if (options.expectExists === true && expectedFingerprint === null) {
       throw occConflict(`${resolvedTarget} exists and this overwrite carries no expectedFingerprint`);
     } else if (expectedFingerprint !== null) {
-      if (!entryExists(resolvedTarget)) {
-        const conflictErr = new Error(`OCC conflict: ${resolvedTarget} does not exist (was deleted or missing)`) as NodeError;
-        conflictErr.code = 'ECONFLICT';
-        throw conflictErr;
-      }
-
-      let currentContent: string;
-      try {
-        currentContent = fs.readFileSync(resolvedTarget, 'utf8');
-      } catch (e: unknown) {
-        const readErr = e as NodeError;
-        if (readErr.code === 'ENOENT') {
-          const conflictErr = new Error(`OCC conflict: ${resolvedTarget} does not exist`) as NodeError;
-          conflictErr.code = 'ECONFLICT';
-          throw conflictErr;
-        }
-        throw readErr;
-      }
-
-      const currentFingerprint = computeFingerprint(currentContent);
-      if (currentFingerprint !== expectedFingerprint) {
-        const conflictErr = new Error(`OCC conflict: ${resolvedTarget} was modified by another process`) as NodeError;
-        conflictErr.code = 'ECONFLICT';
-        throw conflictErr;
-      }
+      assertUnchangedOnDisk(resolvedTarget, expectedFingerprint, {
+        absent: 'does not exist (was deleted or missing)',
+        modified: 'was modified by another process',
+      });
     }
 
     const tempPath = `${resolvedTarget}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
@@ -472,12 +509,16 @@ async function atomicWrite(
         // files, which is the split the resolve-once design exists to prevent, so a
         // destination that moved is a retryable conflict: the next call re-resolves,
         // locks the path it now resolves to, and re-reads that file's fingerprint.
-        if (assertContainedInVault(vaultPath, resolvedTarget) !== resolvedTarget) {
-          const movedErr = new Error(
-            `OCC conflict: ${resolvedTarget} resolves elsewhere after the lock was taken`
-          ) as NodeError;
-          movedErr.code = 'ECONFLICT';
-          throw movedErr;
+        // The bound is re-asserted as the last step before the filesystem is
+        // touched, on every attempt, and the root is resolved again here rather
+        // than memoised: a `vaultPath` that reaches the vault through a link
+        // swapped for a different directory during `lock.acquire()` would leave
+        // this write certified against a root it no longer belongs to. OCC cannot
+        // see that — the note's own bytes are unchanged — so this is the only
+        // check that can. An unchanged root resolves to the same path above, so
+        // the ordinary case costs one `realpathSync` and still succeeds.
+        if (assertContainedInVault(vaultPath, resolvedTarget, fs.realpathSync(vaultPath)) !== resolvedTarget) {
+          throw occConflict(`${resolvedTarget} resolves elsewhere after the lock was taken`);
         }
 
         // #479: re-check that the lock is still ours between the OCC read and
@@ -488,9 +529,7 @@ async function atomicWrite(
         // different content, so the fingerprint match is meaningless). Abort
         // with ECONFLICT so the caller retries on fresh state.
         if (lock.lockLost) {
-          const lostErr = new Error(`OCC conflict: ${resolvedTarget} lock was taken over mid-write`) as NodeError;
-          lostErr.code = 'ECONFLICT';
-          throw lostErr;
+          throw occConflict(`${resolvedTarget} lock was taken over mid-write`);
         }
         let fd: number | null = null;
         // Permission mode of the destination that is about to be replaced (#318).
@@ -528,58 +567,37 @@ async function atomicWrite(
         // rename catches the synchronous takeover window: if the target's
         // existence state or content changed since the OCC read, the rename
         // would be a lost update over the takeover's bytes.
-        const targetExistsPostWrite = entryExists(resolvedTarget);
-        if (options.expectExists === false && targetExistsPostWrite) {
-          const staleConflict = new Error(
-            `OCC conflict: ${resolvedTarget} was created by a concurrent write during the write`
-          ) as NodeError;
-          staleConflict.code = 'ECONFLICT';
-          throw staleConflict;
+        if (options.expectExists === false && entryExists(resolvedTarget)) {
+          throw occConflict(`${resolvedTarget} was created by a concurrent write during the write`);
         }
         if (expectedFingerprint !== null) {
-          if (!targetExistsPostWrite) {
-            const staleConflict = new Error(
-              `OCC conflict: ${resolvedTarget} was deleted by a concurrent write during the write`
-            ) as NodeError;
-            staleConflict.code = 'ECONFLICT';
-            throw staleConflict;
-          }
-          let postWriteContent: string;
-          try {
-            postWriteContent = fs.readFileSync(resolvedTarget, 'utf8');
-          } catch (e: unknown) {
-            const readErr = e as NodeError;
-            if (readErr.code === 'ENOENT') {
-              const staleConflict = new Error(
-                `OCC conflict: ${resolvedTarget} was deleted by a concurrent write during the write`
-              ) as NodeError;
-              staleConflict.code = 'ECONFLICT';
-              throw staleConflict;
-            }
-            throw readErr;
-          }
-          const postWriteFingerprint = computeFingerprint(postWriteContent);
-          if (postWriteFingerprint !== expectedFingerprint) {
-            const staleConflict = new Error(
-              `OCC conflict: ${resolvedTarget} was modified by a concurrent takeover during the write`
-            ) as NodeError;
-            staleConflict.code = 'ECONFLICT';
-            throw staleConflict;
-          }
+          assertUnchangedOnDisk(resolvedTarget, expectedFingerprint, {
+            absent: 'was deleted by a concurrent write during the write',
+            modified: 'was modified by a concurrent takeover during the write',
+          });
         }
 
         fs.renameSync(tempPath, resolvedTarget);
 
         // Durability of the rename itself (#333): on POSIX the directory entry is
         // only on physical storage once the containing directory is fsynced, even
-        // though the data fd above was. Best-effort — a platform that refuses to
-        // open a directory or fsync the handle (win32 raises `EPERM`/`EISDIR`) is
-        // no worse off than before the flush existed, and the write still succeeds.
+        // though the data fd above was. Best-effort on POSIX — a filesystem that
+        // refuses to open a directory or fsync the handle is no worse off than
+        // before the flush existed, and the write still succeeds.
+        //
+        // win32 never even attempts it (WS7-008): opening a directory there can
+        // succeed, but `fsyncSync` on the handle raises `EPERM` on every write, so
+        // the open + failing fsync + close were three syscalls that could never
+        // do anything. The durability guarantee this implements is POSIX-only
+        // either way — NTFS has no directory-entry flush primitive exposed here —
+        // so the platform gate states that instead of paying for the failure.
         // Same shape and idiom as `saveConfig` in `src/cli/config.ts`.
-        try {
-          const dirFd = fs.openSync(path.dirname(resolvedTarget), 'r');
-          try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
-        } catch {}
+        if (process.platform !== 'win32') {
+          try {
+            const dirFd = fs.openSync(path.dirname(resolvedTarget), 'r');
+            try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
+          } catch {}
+        }
 
         break;
       } catch (e: unknown) {
@@ -588,8 +606,7 @@ async function atomicWrite(
         // Windows EPERM/EBUSY - retry with exponential backoff
         if (process.platform === 'win32' && (err.code === 'EPERM' || err.code === 'EBUSY')) {
           if (attempt < WINDOWS_RETRY_ATTEMPTS) {
-            const delay = WINDOWS_RETRY_INITIAL_DELAY * Math.pow(WINDOWS_RETRY_MULTIPLIER, attempt - 1);
-            await sleep(delay, WINDOWS_RETRY_JITTER);
+            await sleep(windowsRetryDelay(attempt));
             continue;
           }
         }
@@ -607,5 +624,5 @@ async function atomicWrite(
   }
 }
 
-export { atomicWrite, isContainmentError };
+export { atomicWrite };
 

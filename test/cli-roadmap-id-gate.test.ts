@@ -3,8 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
-import { PALEE_ARGV } from './palee-cli';
+import { runCLI } from './harness';
 import { parseFrontmatter } from '../src/storage/frontmatter';
 import { isValidTopicId } from '../src/engine/topic-id';
 
@@ -49,17 +48,6 @@ describe('roadmap import enforces the topic ID format before any write (#308)', 
     }
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
-
-  /** Runs the real CLI against this suite's vault without throwing on non-zero exit. */
-  function runCLI(args: string[]): { status: number | null; stdout: string; stderr: string } {
-    const result = spawnSync(process.execPath, [...PALEE_ARGV, ...args], {
-      cwd: path.resolve(__dirname, '..'),
-      env: { ...process.env, PALEE_CONFIG_DIR: tempDir },
-      encoding: 'utf8',
-      stdio: 'pipe',
-    });
-    return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
-  }
 
   /** Writes a roadmap fixture outside the vault and returns its path. */
   function writeFixture(name: string, content: string): string {

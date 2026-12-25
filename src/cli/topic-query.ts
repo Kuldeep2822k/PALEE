@@ -258,8 +258,8 @@ function resolveById<T extends TopicMetadata>(candidates: T[]): TopicQueryResolu
  * whatever other note carries the same text.
  */
 function isPathShaped(value: string): boolean {
-  const folded = normalizeTopicPath(value.trim());
-  return folded.includes('/') || /\.md$/i.test(folded);
+  // A leading ./ or .\ is itself a path marker, even after resolution strips it.
+  return /[\\/]/.test(value) || /\.md$/i.test(value.trim());
 }
 
 export { normalizeTopicOption, resolveTopicQuery };

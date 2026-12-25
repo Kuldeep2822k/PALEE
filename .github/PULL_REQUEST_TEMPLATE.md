@@ -4,7 +4,7 @@
 
 #### Prerequisites checklist
 
-- [ ] I have read the [contributing guidelines](https://kuldeep2822k.github.io/cli/).
+- [ ] I have read the [contributing guidelines](https://kuldeep2822k.github.io/PALEE/).
 - [ ] I have searched for related issues / PRs to avoid duplicates.
 
 #### AI acknowledgment

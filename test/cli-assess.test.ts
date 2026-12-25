@@ -3,9 +3,12 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { PALEE_ARGV, CLI_SPAWN_TIMEOUT_MS } from './palee-cli';
 import { assessCommand } from '../src/cli/assess';
 import { planCommand } from '../src/cli/plan';
 import { parseFrontmatter } from '../src/storage';
+import { buildNote, withConsoleCaptureAsync } from './harness';
 
 /**
  * Isolated temp vault + PALEE config, mirroring `cli-mastery-fallback.test.ts`:
@@ -39,22 +42,13 @@ async function runInTempVault(
 
 /** A note with the four pillars and an optional prerequisite list. */
 function note(title: string, deps: string[] = [], mastery = 0, pillars = '0'): string {
-  return [
-    '---',
-    'palee_schema: 1',
-    `palee_id: T-${title.toLowerCase().replace(/\s+/g, '-')}`,
-    `title: ${title}`,
-    `depends_on: [${deps.join(', ')}]`,
-    `topic_mastery: ${mastery}`,
-    `conceptual: ${pillars}`,
-    `practical: ${pillars}`,
-    `debug: ${pillars}`,
-    `feynman: ${pillars}`,
-    '---',
-    '',
-    `# ${title}`,
-    '',
-  ].join('\n');
+  return buildNote({
+    id: `T-${title.toLowerCase().replace(/\s+/g, '-')}`,
+    title,
+    deps,
+    mastery,
+    extra: [`conceptual: ${pillars}`, `practical: ${pillars}`, `debug: ${pillars}`, `feynman: ${pillars}`],
+  });
 }
 
 function readFrontmatter(vaultPath: string, filename: string): Record<string, unknown> {
@@ -68,38 +62,20 @@ function readFrontmatter(vaultPath: string, filename: string): Record<string, un
  * that never moved the list would not have made anything reachable.
  */
 async function readyIds(): Promise<string[]> {
-  const lines: string[] = [];
-  const original = console.log;
-  console.log = (...args: unknown[]): void => {
-    lines.push(args.map(String).join(' '));
-  };
-  try {
+  const text = await withConsoleCaptureAsync(async (capture) => {
     await planCommand({ json: true });
-  } finally {
-    console.log = original;
-  }
-  const payload = JSON.parse(lines.join('\n'));
+    return capture.log.join('\n');
+  });
+  const payload = JSON.parse(text);
   return (payload.ready_to_learn as { id: string }[]).map((t) => t.id);
 }
 
 /** Captures stdout and stderr while `fn` runs. */
-async function captureOutput(fn: () => Promise<void>): Promise<string> {
-  const chunks: string[] = [];
-  const log = console.log;
-  const err = console.error;
-  console.log = (...a: unknown[]): void => {
-    chunks.push(a.map(String).join(' '));
-  };
-  console.error = (...a: unknown[]): void => {
-    chunks.push(a.map(String).join(' '));
-  };
-  try {
+function captureOutput(fn: () => Promise<void>): Promise<string> {
+  return withConsoleCaptureAsync(async (capture) => {
     await fn();
-  } finally {
-    console.log = log;
-    console.error = err;
-  }
-  return chunks.join('\n');
+    return capture.text();
+  });
 }
 
 describe('CLI assess — making topic_mastery reachable', () => {
@@ -529,6 +505,85 @@ describe('CLI assess — previewing a lowering and naming what it re-hides (#269
 
       assert.strictEqual(effect(preview), effect(recorded), 'the preview must say what the write will say');
       assert.ok(effect(recorded).length > 0, 'the filter matched nothing, so the comparison above is vacuous');
+    });
+  });
+
+  test('--dry-run wins over --force: a preview has nothing to silence', async () => {
+    // The two flags answer different questions. `--dry-run` previews an
+    // assessment that was never written; `--force` silences the "this lowered
+    // mastery" warning that only a *recording* prints. Combining them must
+    // therefore behave exactly like the preview alone — not record, not warn,
+    // and not let the flag quietly disarm the preview.
+    await runInTempVault(gateVault(), async (vaultPath) => {
+      const file = path.join(vaultPath, 'strong.md');
+      const before = fs.readFileSync(file, 'utf8');
+      const beforeMtime = fs.statSync(file).mtimeMs;
+
+      const preview = await captureOutput(() => assessCommand('Strong Topic', { ...zeroed, dryRun: true }));
+      const combined = await captureOutput(() =>
+        assessCommand('Strong Topic', { ...zeroed, dryRun: true, force: true })
+      );
+
+      assert.strictEqual(process.exitCode ?? 0, 0, combined);
+      assert.strictEqual(combined, preview, '--force must not change a single line of the preview');
+      assert.match(combined, /Dry-run complete\. No files were modified\./);
+      assert.doesNotMatch(combined, /Assessment recorded/, 'the combination still writes nothing');
+      assert.doesNotMatch(combined, /⚠/, 'a preview prints no lowering warning for --force to silence');
+      assert.strictEqual(fs.readFileSync(file, 'utf8'), before, 'and leaves the note byte-identical');
+      assert.strictEqual(fs.statSync(file).mtimeMs, beforeMtime, 'and does not even rewrite its mtime');
+      assert.deepStrictEqual(
+        await readyIds(),
+        ['T-gated-lesson'],
+        'nothing was lowered, so the dependent is still offered'
+      );
+    });
+  });
+
+  test('the CLI parses --dry-run and --force together, and still previews', async () => {
+    // The handler test above proves the *precedence*; this one proves the wiring
+    // between commander and the handler. It can fail where the unit test cannot:
+    // a dropped option declaration rejects the flag, and a handler called without
+    // its options would record instead of preview.
+    await runInTempVault(gateVault(), async (vaultPath) => {
+      const file = path.join(vaultPath, 'strong.md');
+      const before = fs.readFileSync(file, 'utf8');
+      const configDir = path.dirname(vaultPath);
+      const baseArgs = [
+        'assess',
+        'Strong Topic',
+        '--conceptual',
+        '0',
+        '--practical',
+        '0',
+        '--debug',
+        '0',
+        '--feynman',
+        '0',
+      ];
+      const run = (extra: string[]) =>
+        spawnSync(process.execPath, [...PALEE_ARGV, ...baseArgs, ...extra], {
+          cwd: path.resolve(__dirname, '..'),
+          env: { ...process.env, PALEE_CONFIG_DIR: configDir },
+          encoding: 'utf8',
+          stdio: 'pipe',
+          timeout: CLI_SPAWN_TIMEOUT_MS,
+        });
+
+      const preview = run(['--dry-run', '--force']);
+      const previewOut = preview.stdout ?? '';
+      assert.strictEqual(preview.status, 0, preview.stderr);
+      assert.match(previewOut, /Assessment preview for Strong Topic/);
+      assert.doesNotMatch(previewOut, /Assessment recorded/);
+      assert.strictEqual(fs.readFileSync(file, 'utf8'), before, 'the combined flags wrote nothing');
+
+      // Without --force the recording is the observable proof that the flag was
+      // forwarded at all: the preview suppresses the warning it would silence.
+      const forced = run(['--force']);
+      const forcedOut = forced.stdout ?? '';
+      assert.strictEqual(forced.status, 0, forced.stderr);
+      assert.match(forcedOut, /Assessment recorded for Strong Topic/);
+      assert.doesNotMatch(forcedOut, /⚠/, 'the CLI forwarded --force: no lowering warning');
+      assert.strictEqual(readFrontmatter(vaultPath, 'strong.md').topic_mastery, 0);
     });
   });
 

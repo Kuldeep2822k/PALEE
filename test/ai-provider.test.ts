@@ -530,6 +530,21 @@ describe('provider reply handling (#24)', () => {
     assert.ok(!acquired, 'no reader may be acquired for a response that arrived after the deadline');
   });
 
+  test('a transport rejection past the deadline aborts before the timer fires', async (t) => {
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    const { p, calls } = providerFor(() => {
+      now += 11;
+      throw new ProviderError('provider', 'late response', 400);
+    }, { timeoutMs: 10 });
+    await assert.rejects(
+      p.complete({ messages: [{ role: 'user', content: 'json' }], expectJson: true }),
+      /within 10 ms/
+    );
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0]?.init.signal?.aborted, true);
+  });
+
   test('a stream of always-ready reads cannot starve the request deadline', async () => {
     // A read that is always ready resolves through microtasks, so the timer above never
     // gets a turn. The read loop has to enforce the deadline itself, or a slow drip of

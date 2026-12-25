@@ -2,8 +2,10 @@
  * Dependency Graph Engine
  *
  * @remarks
- * Analyzes topic prerequisite dependency graphs, executes depth-first cycle detection,
- * verifies prerequisite satisfaction thresholds, and determines which topics are ready for study.
+ * Analyzes topic prerequisite dependency graphs: cycle detection over iterative
+ * Tarjan strongly connected components (plus Johnson-style enumeration when every
+ * distinct loop is needed, and a direct search when one answer suffices),
+ * prerequisite-satisfaction thresholds, and the readiness frontier.
  */
 
 import { TopicNode, ValidationError, MissingDependencyValidationError, ValidationResult, isAdvisoryDependsOnSource } from '../types';
@@ -53,8 +55,7 @@ function canonicalizeCycle(path: string[]): string[] {
   if (nodes.length <= 1) return path.slice();
   let minIndex = 0;
   for (let i = 1; i < nodes.length; i++) {
-    // Both indices are in bounds by construction; the guards keep the type
-    // honest rather than asserting it.
+    // Both indices are in bounds by construction
     const candidate = nodes[i];
     const current = nodes[minIndex];
     if (candidate === undefined || current === undefined) continue;
@@ -147,8 +148,7 @@ function enumerateSccCycles(
 ): boolean {
   const order = Array.from(scc).sort();
   for (let startIndex = 0; startIndex < order.length; startIndex++) {
-    // `startIndex` is in bounds, so this exists; the guard keeps the type
-    // honest rather than asserting it.
+    // `startIndex` is in bounds, so this exists
     const start = order[startIndex];
     if (start === undefined) continue;
 
@@ -386,8 +386,7 @@ function detectCyclesCore(
   for (const scc of sccs) {
     if (cycles.length >= probeBudget) break;
     if (scc.length === 1) {
-      // A single-node SCC holds exactly one node; the guard keeps the type
-      // honest rather than asserting it.
+      // A single-node SCC holds exactly one node
       const node = scc[0];
       if (node === undefined) continue;
       if ((edges.get(node) ?? []).includes(node)) {
@@ -464,8 +463,7 @@ function computeSccs(edges: Map<string, string[]>): string[][] {
       const neighbors = edges.get(node) ?? [];
       let descended = false;
       while (frame[1] < neighbors.length) {
-        // `frame[1]` is a live cursor into `neighbors` (the `while`
-        // condition), so this exists; the guard keeps the type honest.
+        // `frame[1]` is a live cursor into `neighbors` (the `while` condition), so this exists
         const next = neighbors[frame[1]];
         if (next === undefined) {
           // Advance the cursor even on the (unreachable) narrowing miss, so
@@ -497,8 +495,7 @@ function computeSccs(edges: Map<string, string[]>): string[][] {
       }
       frames.pop();
       if (frames.length > 0) {
-        // Non-empty after the pop above, so this exists; the guard keeps the
-        // type honest rather than asserting it.
+        // Non-empty after the pop above, so this exists
         const parent = frames[frames.length - 1];
         if (parent === undefined) continue;
         lowlink.set(parent[0], Math.min(lowlink.get(parent[0])!, lowlink.get(node)!));
@@ -517,9 +514,13 @@ function computeSccs(edges: Map<string, string[]>): string[][] {
  * output — the lexicographically smallest canonical path — but finds it by
  * direct search instead of enumerating every cycle, in O(V·(V+E)) worst
  * case (cycle length × per-step feasibility scan), never exponential in the
- * cycle count. `roadmap` and the `no-dependency-cycle` validation rule feed
- * CLI commands, so this wrapper must stay bounded no matter how dense the
- * graph is (#79).
+ * cycle count (#79).
+ *
+ * No CLI command reaches this one-answer form: `roadmap`, `adopt-plan`, the
+ * interactive `plan` and the `no-dependency-cycle` validation rule all call
+ * {@link detectCyclesBounded}, which caps the enumeration and reports
+ * `truncated`. This is the library-level helper for a caller that wants a
+ * single cycle without a cap.
  *
  * Why the smallest cyclic node leads: every canonical cycle is rotated to
  * start at its minimum member, so the overall winner starts at the minimum
@@ -558,8 +559,7 @@ function detectCycle(topics: Map<string, TopicNode>): string[] | null {
         if (start === null || id < start) start = id;
       }
     } else {
-      // A single-node SCC holds exactly one node; the guard keeps the type
-      // honest rather than asserting it.
+      // A single-node SCC holds exactly one node
       const node = scc[0];
       if (node === undefined) continue;
       if ((edges.get(node) ?? []).includes(node) && (start === null || node < start)) {
@@ -691,8 +691,7 @@ function findCyclicSccNodes(
     if (scc.length > 1) {
       for (const id of scc) cyclic.add(id);
     } else if (scc.length === 1) {
-      // A one-node SCC holds exactly one node; the guard keeps the type
-      // honest rather than asserting it.
+      // A one-node SCC holds exactly one node
       const node = scc[0];
       if (node === undefined) continue;
       if ((edges.get(node) ?? []).includes(node)) {
