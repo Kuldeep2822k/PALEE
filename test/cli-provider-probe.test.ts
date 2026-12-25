@@ -212,7 +212,8 @@ describe('probeProvider passes the signal to the adapter (#636 AC#6)', () => {
     try {
       await probeProvider(settings(), { transport, stdin });
       assert.strictEqual(stdin.readableFlowing, false);
-      assert.deepStrictEqual(stdin.read(), Buffer.from('before\nduring\n'));
+      // Node 26 can return one write per unsized read. Check the entire buffer in order.
+      assert.deepStrictEqual(stdin.read(stdin.readableLength), Buffer.from('before\nduring\n'));
     } finally {
       stdin.destroy();
     }
