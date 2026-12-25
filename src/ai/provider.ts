@@ -32,11 +32,22 @@ export class ProviderError extends Error {
   readonly kind: ProviderErrorKind;
   /** Absent when there was no HTTP status (config, network, or schema failure). */
   readonly status?: number;
+  /**
+   * False when sending the same request again cannot help.
+   *
+   * @remarks
+   * A size-limit refusal happens after the client already read and rejected the body,
+   * yet it carries the upstream status — so without this flag the retry policy sees a
+   * 429/503 and re-sends the prompt and credential to the same endpoint for a decision
+   * the server never made.
+   */
+  readonly retryable: boolean;
 
-  constructor(kind: ProviderErrorKind, message: string, status?: number) {
+  constructor(kind: ProviderErrorKind, message: string, status?: number, retryable = true) {
     super(message);
     this.name = 'ProviderError';
     this.kind = kind;
+    this.retryable = retryable;
     if (status !== undefined) this.status = status;
   }
 }
@@ -110,9 +121,27 @@ export interface ProviderSettings {
   providerName?: string;
 }
 
+/** Knobs for the transient-failure policy. Injected in tests so nothing waits. */
+export interface RetryPolicyOptions {
+  /** Sleeps between transport tries. Defaults to a real timer. */
+  sleep?: (ms: number) => Promise<void>;
+  /** Full-jitter source. Defaults to `Math.random`. */
+  random?: () => number;
+  /** May lower the three-round-trip limit for a single attempt, including the initial try. */
+  maxTransportTries?: number;
+  /** Consecutive transient failures that open the breaker. Default 3. */
+  breakerThreshold?: number;
+  /** How long the breaker stays open before admitting trial requests again. Default 1000 ms. */
+  breakerCooldownMs?: number;
+  /** Clock for the breaker cooldown, injectable so tests never wait. */
+  now?: () => number;
+}
+
 /** Options for one provider instance. */
 export interface ProviderOptions {
   transport?: Transport;
+  /** Overrides the transient 429/503 policy. Tests inject `sleep` and `random`. */
+  retry?: RetryPolicyOptions;
   /** Wall-clock budget for a single request. Default {@link DEFAULT_TIMEOUT_MS}. */
   timeoutMs?: number;
   /** Environment the credential override is read from. Defaults to `process.env`. */
@@ -126,6 +155,82 @@ export interface ProviderOptions {
 
 /** No request waits forever, and a local model on a loaded laptop is not a fast API. */
 export const DEFAULT_TIMEOUT_MS = 30_000;
+
+/** Round trips in one attempt(): the initial try plus two retries. */
+export const DEFAULT_MAX_TRANSPORT_TRIES = 3;
+
+/** Full-jitter ceiling for try `n`: `random() * BASE * 2^n`. */
+export const RETRY_BASE_DELAY_MS = 250;
+
+/** Consecutive transient failures that stop the client from hammering the endpoint. */
+export const DEFAULT_BREAKER_THRESHOLD = 3;
+
+/**
+ * How long the breaker stays open before it admits trial requests again.
+ *
+ * @remarks
+ * It is a per-instance cooldown timestamp, not a serialized half-open state: after it
+ * expires every concurrent caller or retry on the instance may send its own trial.
+ */
+export const DEFAULT_BREAKER_COOLDOWN_MS = 1_000;
+
+/**
+ * Full-jitter backoff: the delay is drawn uniformly from `[0, ceiling)`, so one
+ * client cannot re-synchronise every retry it just made with the same provider.
+ */
+export function fullJitterDelay(tryIndex: number, random: () => number): number {
+  return Math.round(random() * RETRY_BASE_DELAY_MS * 2 ** tryIndex);
+}
+
+/** Require refusal wording next to the format name, in either order. */
+function rejectsFormat(message: unknown, param?: unknown): boolean {
+  if (typeof message !== 'string') return false;
+  const words = message.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  // Some gateways name the field only in error.param. Accept a refusal of
+  // that parameter, but never infer one from e.g. "This model is not supported".
+  if (param === 'response_format' && (
+    /^(?:(?:(?:this|the) )?(?:parameter|field|argument|value) (?:is )?)?(?:unsupported|not supported|not allowed|not implemented)(?:$| by | for | on | in )/.test(words) ||
+    /^(?:unsupported|unknown|unrecognized) (?:parameter|field|argument|value)$/.test(words)
+  )) return true;
+  return (
+    /\b(?:unsupported|unknown|unrecognized|(?:does not|doesn t) support(?: the)?) (?:(?:request )?(?:parameter|field|argument|value) (?:supplied )?)?(?:response ?format|json ?mode|json object)\b/.test(words) ||
+    /\b(?:response ?format|json ?mode|json object) (?:(?:parameter|field|argument|value) )?(?:is |still )?(?:unsupported|not supported|not allowed|not implemented|unavailable)\b/.test(words)
+  );
+}
+
+/** Inspect only the error diagnostic. Gateways may echo the whole request alongside it. */
+function isFormatRefusal(body: string): boolean {
+  const parsed = tryParseJson(body);
+  if (!parsed.ok) {
+    // Accept plain-text errors, but never scan a broken JSON envelope for keywords.
+    const text = body.trimStart();
+    return !text.startsWith('{') && !text.startsWith('[') && rejectsFormat(text);
+  }
+  const value = parsed.value;
+  if (typeof value === 'string') return rejectsFormat(value);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const diagnostic = 'error' in value ? value.error : value;
+  if (typeof diagnostic === 'string') return rejectsFormat(diagnostic);
+  if (!diagnostic || typeof diagnostic !== 'object' || Array.isArray(diagnostic)) return false;
+  const { message, param, code } = diagnostic as Record<string, unknown>;
+  return (
+    (param === 'response_format' && (code === 'unsupported_parameter' || code === 'unsupported_value')) ||
+    rejectsFormat(message, param)
+  );
+}
+
+/** Marks a provider's HTTP 400 format refusal without retaining the raw body. */
+class FormatRejection extends ProviderError {}
+
+/** A 429/503 is the provider asking for a later try, not a terminal refusal. */
+function isTransientFailure(err: unknown): boolean {
+  return (
+    err instanceof ProviderError &&
+    err.kind === 'provider' &&
+    err.retryable &&
+    (err.status === 429 || err.status === 503)
+  );
+}
 
 /** The environment variable that supplies the credential without touching disk. */
 export const API_KEY_ENV = 'PALEE_API_KEY';
@@ -522,24 +627,65 @@ function messagesFor(request: ChatRequest): ChatTurn[] {
  * ```
  */
 export class OpenAICompatibleProvider {
+  private readonly settings: ProviderSettings;
   private readonly transport: Transport;
   private readonly timeoutMs: number;
   /** Absent when the caller supplied no abort signal. */
   private readonly callerSignal?: AbortSignal;
   private readonly requestUrl: string;
   private readonly host: string;
+  private readonly retrySleep: (ms: number) => Promise<void>;
+  private readonly retryRandom: () => number;
+  private readonly retryNow: () => number;
+  private readonly maxTransportTries: number;
+  private readonly breakerThreshold: number;
+  private readonly breakerCooldownMs: number;
+  /** Transient failures since the last successful reply, across calls. */
+  private consecutiveTransientFailures = 0;
+  /**
+   * Epoch ms before which no request is sent; 0 when the breaker is closed.
+   *
+   * @remarks
+   * The breaker is a cooldown timestamp, not a serialized half-open state: once it
+   * expires, every concurrent caller or retry on this instance may send its own trial
+   * request. Single-trial recovery holds only for a sequential caller.
+   */
+  private breakerOpenUntil = 0;
 
   constructor(
-    private readonly settings: ProviderSettings,
+    settings: ProviderSettings,
     options: ProviderOptions = {}
   ) {
+    // Snapshot the settings: a direct caller that mutates its object after construction
+    // must not swap the credential or model between retries of a request already sent.
+    // Read each field once, including inherited getters on class instances.
+    const { baseUrl, model, keySource, apiKey, providerName } = settings;
+    this.settings = {
+      baseUrl, model, keySource,
+      ...(apiKey !== undefined && { apiKey }),
+      ...(providerName !== undefined && { providerName }),
+    };
     // Validated here as well as at resolution: a caller that builds settings by hand
     // must not get an unchecked URL into the socket layer.
-    const endpoint = normalizeProviderEndpoint(settings.baseUrl);
+    const endpoint = normalizeProviderEndpoint(baseUrl);
     this.requestUrl = completionsUrl(endpoint);
-    this.host = describeForeignText(settings.apiKey, endpoint.host);
+    this.host = describeForeignText(apiKey, endpoint.host);
     this.transport = options.transport ?? ((url, init) => fetch(url, init));
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.retrySleep =
+      options.retry?.sleep ??
+      ((ms) =>
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, ms);
+        }));
+    this.retryRandom = options.retry?.random ?? Math.random;
+    this.retryNow = options.retry?.now ?? Date.now;
+    const tries = options.retry?.maxTransportTries;
+    this.maxTransportTries = tries !== undefined && Number.isInteger(tries)
+      ? Math.max(1, Math.min(tries, DEFAULT_MAX_TRANSPORT_TRIES))
+      : DEFAULT_MAX_TRANSPORT_TRIES;
+    this.breakerThreshold = options.retry?.breakerThreshold ?? DEFAULT_BREAKER_THRESHOLD;
+    this.breakerCooldownMs = options.retry?.breakerCooldownMs ?? DEFAULT_BREAKER_COOLDOWN_MS;
     if (options.signal !== undefined) this.callerSignal = options.signal;
   }
 
@@ -572,23 +718,45 @@ export class OpenAICompatibleProvider {
    * redaction can cover.
    */
   async complete(request: ChatRequest): Promise<ChatReply> {
-    const first = await this.attempt(request);
+    let usedRetrySlot = false;
+    let first: ChatReply;
+    try {
+      first = await this.attempt(request);
+    } catch (err) {
+      // An endpoint that does not implement JSON mode refuses the field with 400.
+      // That is the one case where the single INV-39 retry is spent on the format
+      // instead of on a parse: no reply ever reached a parser, so there is nothing
+      // to re-parse. The retry is rationed — a request gets one or the other.
+      if (!request.expectJson || !(err instanceof FormatRejection)) throw err;
+      usedRetrySlot = true;
+      first = await this.attempt(request, true);
+    }
+
     if (!request.expectJson) return this.redeemed(first);
 
     const parsed = tryParseJson(first.text);
     if (parsed.ok) return { ...this.redeemed(first), json: this.redeemedJson(parsed.value) };
+
+    if (usedRetrySlot) {
+      throw new ProviderError(
+        'schema',
+        `${parsed.reason}. The fallback reply was not used.`
+      );
+    }
 
     let second: ChatReply;
     try {
       second = await this.attempt(request);
     } catch (err) {
       if (err instanceof ProviderError) {
-        // Keep the second failure's own kind and status: it is the truer report, and a
-        // 401 or 429 here must not be laundered into a generic network error.
+        // Keep the second failure's own kind, status and retryable flag: it is the truer
+        // report, and a 401 or 429 here must not be laundered into a generic network
+        // error, nor a non-retryable local refusal laundered into a retryable one.
         throw new ProviderError(
           err.kind,
           `${parsed.reason}; the retry failed instead: ${err.message}`,
-          err.status
+          err.status,
+          err.retryable
         );
       }
       throw err;
@@ -624,8 +792,98 @@ export class OpenAICompatibleProvider {
     return maskJsonValue(secret, value);
   }
 
+  /**
+   * One logical request, with the transient-failure policy applied.
+   *
+   * `sendOnce` is a single round trip; a 429 or 503 is retried here, inside the
+   * attempt. The budget is deliberately stated rather than implied: one attempt()
+   * makes at most `maxTransportTries` round trips, and `complete()` makes at most
+   * two attempts, so one complete() is bounded at 6 tries.
+   */
+  private async attempt(request: ChatRequest, omitResponseFormat = false): Promise<ChatReply> {
+    this.assertBreakerClosed();
+
+    for (let tryIndex = 0; ; tryIndex += 1) {
+      // Re-checked before every try, not once per call: a shared instance can have its
+      // breaker opened by another call while this one waits between tries.
+      if (tryIndex > 0) this.assertBreakerClosed();
+      try {
+        const reply = await this.sendOnce(request, omitResponseFormat);
+        this.consecutiveTransientFailures = 0;
+        return reply;
+      } catch (err) {
+        if (!isTransientFailure(err)) {
+          this.consecutiveTransientFailures = 0;
+          throw err;
+        }
+        this.consecutiveTransientFailures += 1;
+        if (this.consecutiveTransientFailures >= this.breakerThreshold) {
+          // Open the breaker and report this failure to the caller: the next call
+          // fails fast instead of spending its own budget against a dead endpoint.
+          this.breakerOpenUntil = this.retryNow() + this.breakerCooldownMs;
+          throw err;
+        }
+        const outOfBudget = tryIndex + 1 >= this.maxTransportTries;
+        if (outOfBudget) throw err;
+        await this.pauseBetweenTries(fullJitterDelay(tryIndex, this.retryRandom));
+      }
+    }
+  }
+
+  /**
+   * Throws the documented cooldown failure while the breaker is open.
+   *
+   * @remarks
+   * Once the cooldown has expired this gate admits every caller and retry on the
+   * instance; it does not reserve a single half-open probe. Concurrent callers sharing
+   * one instance can therefore each send their own recovery trial.
+   */
+  private assertBreakerClosed(): void {
+    const remainingOpen = this.breakerOpenUntil - this.retryNow();
+    if (remainingOpen <= 0) return;
+    throw new ProviderError(
+      'network',
+      `The provider at ${this.host} failed ${this.breakerThreshold} times in a row; ` +
+        `not sending another request for ${Math.ceil(remainingOpen)} ms. ` +
+        'Retry shortly, or use an offline command.'
+    );
+  }
+
+  /**
+   * Waits out the backoff, but not past a caller abort.
+   *
+   * @remarks
+   * A plain `await sleep()` keeps the user waiting after they have already asked to
+   * stop, and then starts one more request against an aborted signal. Racing the wait
+   * against the caller's signal ends the call at the moment of interruption.
+   */
+  private async pauseBetweenTries(ms: number): Promise<void> {
+    const signal = this.callerSignal;
+    if (signal === undefined) {
+      await this.retrySleep(ms);
+      return;
+    }
+    if (signal.aborted) throw this.cancellationError();
+
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = (): void => {
+        reject(this.cancellationError());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+
+    try {
+      await Promise.race([this.retrySleep(ms), aborted]);
+    } finally {
+      // Removed on the success path too: a listener left behind would reject a promise
+      // nobody is awaiting and surface as an unhandled rejection.
+      if (onAbort !== undefined) signal.removeEventListener('abort', onAbort);
+    }
+  }
+
   /** One HTTP round trip. No retry logic lives here. */
-  private async attempt(request: ChatRequest): Promise<ChatReply> {
+  private async sendOnce(request: ChatRequest, omitResponseFormat = false): Promise<ChatReply> {
     const { apiKey } = this.settings;
     // The model name is checked at resolution; the key is checked here, where it is
     // consumed. A pasted trailing newline or other control character would otherwise go
@@ -642,16 +900,15 @@ export class OpenAICompatibleProvider {
     };
     if (request.temperature !== undefined) body.temperature = request.temperature;
     if (request.maxTokens !== undefined) body.max_tokens = request.maxTokens;
-    if (request.expectJson) body.response_format = { type: 'json_object' };
+    if (request.expectJson && !omitResponseFormat) body.response_format = { type: 'json_object' };
     // INV-37: no `tools` and no `functions` are ever sent. The model is given no
     // executable surface, so assessment, review and session writes stay in the session
     // manager's own API rather than in something a remote reply can steer.
 
     const controller = new AbortController();
-    // Honour a signal that was already aborted when the call began: the listener below
-    // only fires on a *transition* to aborted, so without this the request would be sent
-    // and run the full timeout before being reported as cancelled.
-    if (this.callerSignal?.aborted) controller.abort();
+    // Cancellation during CLI setup must prevent dispatch even when a custom
+    // transport subscribes only to future abort events.
+    if (this.callerSignal?.aborted) throw this.cancellationError();
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
@@ -680,13 +937,15 @@ export class OpenAICompatibleProvider {
     }
   }
 
+  private cancellationError(): ProviderError {
+    return new ProviderError('network', `Request to ${this.host} was cancelled before it completed.`);
+  }
+
   /** Turns whatever the transport threw into a classified failure with no secrets in it. */
   private transportFailure(err: unknown, timedOut: boolean): ProviderError {
     if (err instanceof ProviderError) return err;
     const secret = this.settings.apiKey;
-    if (this.callerSignal?.aborted) {
-      return new ProviderError('network', `Request to ${this.host} was cancelled before it completed.`);
-    }
+    if (this.callerSignal?.aborted) return this.cancellationError();
     if (timedOut) {
       return new ProviderError(
         'network',
@@ -714,11 +973,11 @@ export class OpenAICompatibleProvider {
 
     if (!response.ok) {
       const snippet = describeForeignText(secret, rawText);
-      throw new ProviderError(
-        'provider',
-        `Provider returned HTTP ${response.status} at ${this.url}${snippet ? `: ${snippet}` : '.'}`,
-        response.status
-      );
+      const message = `Provider returned HTTP ${response.status} at ${this.url}${snippet ? `: ${snippet}` : '.'}`;
+      if (response.status === 400 && isFormatRefusal(rawText)) {
+        throw new FormatRejection('provider', message, response.status);
+      }
+      throw new ProviderError('provider', message, response.status);
     }
 
     const envelope = tryParseJson(rawText);
@@ -807,7 +1066,10 @@ async function readCapped(response: Response, secret: string | undefined): Promi
     new ProviderError(
       'provider',
       `Provider response exceeded ${MAX_RESPONSE_BYTES} bytes at ${describeForeignText(secret, response.url || 'unknown endpoint')}.`,
-      response.status
+      response.status,
+      // Local refusal: the status is carried for the exit code, not as an invitation
+      // to send the same oversized request again.
+      false
     );
 
   const stream = response.body;
