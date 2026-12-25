@@ -5,6 +5,7 @@
  * Implements all Phase 1 commands (deterministic only, no AI)
  */
 
+import { stringifyMachineOutput } from '../src/cli/display-safety';
 import { program } from 'commander';
 import packageJson from '../package.json';
 import { ExitCode } from '../src/cli/exit-code-values';
@@ -239,6 +240,7 @@ program
   .argument('<action>', 'Action: start, draft, end, list')
   .option('-i, --interactive', 'Run in interactive mode')
   .option('--topic <id>', 'Topic ID for session')
+  .option('--session <id>', 'Acknowledge a recorded session (end only)')
   .option('--json', 'Output in JSON format')
   .action(lazyHandler(() => import('../src/cli/session')));
 
@@ -355,7 +357,7 @@ function reportFatal(error: unknown): void {
 
   const message = error instanceof Error ? error.message : String(error);
   if (isFatalJsonMode()) {
-    console.log(JSON.stringify({
+    console.log(stringifyMachineOutput({
       status: 'error',
       code: ExitCode.Unexpected,
       error: message,

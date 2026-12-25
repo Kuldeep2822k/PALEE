@@ -912,6 +912,33 @@ class Lock {
   }
 
   /**
+   * Re-checks synchronously whether this process still owns the lock on disk.
+   *
+   * @returns `true` while this acquisition's own record is present and names it
+   *
+   * @remarks
+   * {@link lockLost} is set by the 15-second heartbeat, so it can lag a stale
+   * takeover by up to one interval. A writer that publishes after being suspended
+   * for longer than the stale timeout needs the answer at the write boundary, not
+   * the last heartbeat's. This reads the record the takeover quarantines: if it is
+   * gone (or no longer carries this lock's ID), the caller no longer owns the
+   * target and must refuse rather than write. Any read failure is uncertainty, so
+   * it reports `false` — a holder that cannot prove ownership must not write.
+   */
+  isHeldSync(): boolean {
+    if (!this.lockData) return false;
+    try {
+      const content = fs.readFileSync(
+        path.join(this.lockPath, `${this.lockData.lock_id}.json`),
+        'utf8'
+      );
+      return (JSON.parse(content) as LockData).lock_id === this.lockData.lock_id;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Initializes a Lock instance for a target file.
    *
    * @param vaultPath - Vault root path

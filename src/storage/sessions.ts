@@ -30,10 +30,10 @@ import { parseFrontmatter, updateFrontmatter, computeFingerprint } from './front
 import { atomicWrite, isConflictError } from './atomic-write';
 import { Lock } from './lock';
 import { relativeVaultPath } from './vault-walker';
-import { assertWithinDirectory, containmentError } from './containment';
+import { assertWithinDirectory, assertContainedInVault, containmentError } from './containment';
 import { getSessionsDir } from './palee-dirs';
-import { readHotMemory } from './hot-index';
-import { CompletedSessionRecord } from '../types';
+import { isConfirmedSession, readHotMemory } from './hot-index';
+import { CompletedSessionRecord, FrontmatterResult } from '../types';
 
 /**
  * A memory-subsystem component that could not be read during a scan.
@@ -107,6 +107,15 @@ const SESSIONS_DIR_SEGMENTS = ['.palee', 'sessions'];
 /** Wikilink reference shape produced by `regenerateIndex`. */
 const INDEX_REF_PATTERN = /\[\[([^\]]+)\]\]/g;
 
+/** A single portable filename stem. Legacy IDs can contain dots and internal spaces.
+ * The CLI trims its argument, so trailing whitespace would make an ID unreachable.
+ */
+export function isValidSessionId(sessionId: string): boolean {
+  return sessionId.startsWith('S-') && sessionId.length > 2 &&
+    sessionId === sessionId.trimEnd() &&
+    !/[\\/:*?"<>|\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(sessionId);
+}
+
 /**
  * Loads every session note (confirmed + draft) from the vault's
  * `.palee/sessions/` directory in one deterministic read pass.
@@ -162,12 +171,15 @@ function loadSessions(
     // filenames are session notes; the stem is the ID signal.
     if (!isDraft && !isConfirmed) continue;
 
-    const filePath = path.join(sessionsDir, file);
+    const filePath = path.resolve(sessionsDir, file);
     const sessionId = file.slice(0, -'.md'.length);
     const relPath = relativeVaultPath(vaultPath, filePath);
 
     let content: string;
     try {
+      // The loader also reads drafts; a linked entry must surface as a read
+      // error, not be opened outside the vault.
+      assertContainedInVault(vaultPath, filePath);
       content = fs.readFileSync(filePath, 'utf8');
     } catch (err: unknown) {
       // Unreadable (locked mid-scan, deleted concurrently): the note
@@ -336,6 +348,9 @@ export async function writeSessionNote(
   sessionData: Omit<CompletedSessionRecord, 'palee_schema' | 'status'>,
   bodyContent: string
 ): Promise<string> {
+  if (!isValidSessionId(sessionData.session_id)) {
+    throw new Error('Invalid session ID for a completed session note.');
+  }
   const sessionsDir = getSessionsDir(vaultPath);
   const filePath = path.join(sessionsDir, `${sessionData.session_id}.md`);
 
@@ -357,38 +372,53 @@ export async function writeSessionNote(
     frontmatterObj.duration_minutes = fullData.duration_minutes;
   }
   const content = updateFrontmatter(`# Session: ${fullData.session_id}\n\n${bodyContent.trim()}`, frontmatterObj);
-  let expectedFingerprint: string | null = null;
-  // Absence is an expectation the write carries, not a null fingerprint: a null
-  // fingerprint skipped `atomicWrite`'s whole OCC block, so a concurrent creator's
-  // fresh file was overwritten with no conflict (#327).
-  let expectExists = true;
-  try {
-    expectedFingerprint = computeFingerprint(fs.readFileSync(filePath, 'utf8'));
-  } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      expectExists = false;
-    } else {
-      throw err;
-    }
-  }
-
-  await atomicWrite(vaultPath, filePath, content, expectedFingerprint, { expectExists });
+  // A session ID is a write-once completion record. The note is only ever
+  // created, never replaced: taking the target's own fingerprint (as this writer
+  // used to) let a second `session end` that passed the early completion check
+  // snapshot the already-written note and overwrite it, so the OCC check
+  // protected the second writer's snapshot but not the completion itself. A
+  // create-only claim makes that writer fail with ECONFLICT instead, which the
+  // caller can acknowledge as an already-recorded end.
+  await atomicWrite(vaultPath, filePath, content, null, { expectExists: false });
   return filePath;
 }
 
-/** Returns true when a completed session note with the supplied ID exists. */
-export function hasCompletedSession(vaultPath: string, sessionId: string): boolean {
-  if (!/^S-[\w-]+$/.test(sessionId)) return false;
+/** Session history must distinguish a truncated YAML header from ordinary Markdown. */
+export function parseSessionNote(content: string): FrontmatterResult {
+  const parsed = parseFrontmatter(content);
+  if (parsed.raw === null && /^---(?:\r?\n|$)/.test(parsed.body) && !/\n---(?:\r?\n|$)/.test(parsed.body)) {
+    return { ...parsed, error: 'Unterminated session frontmatter' };
+  }
+  return parsed;
+}
+
+/** Only a missing note leaves the ID available for a create-only completion. */
+export function sessionNoteState(vaultPath: string, sessionId: string): 'missing' | 'completed' | 'occupied' {
+  if (!isValidSessionId(sessionId)) return 'occupied';
   const sessionPath = path.join(getSessionsDir(vaultPath), `${sessionId}.md`);
+  // Guard the read itself: a linked note would otherwise be opened and parsed
+  // out of the vault before any later identity check runs.
+  assertContainedInVault(vaultPath, sessionPath);
   try {
-    const { frontmatter } = parseFrontmatter(fs.readFileSync(sessionPath, 'utf8'));
-    return frontmatter?.session_id === sessionId && frontmatter.status === 'completed';
+    const { frontmatter, error } = parseSessionNote(fs.readFileSync(sessionPath, 'utf8'));
+    if (error !== undefined) {
+      throw new Error(`Unreadable session note ${sessionId}: malformed frontmatter`);
+    }
+    return frontmatter?.session_id === sessionId && frontmatter.status === 'completed' && isConfirmedSession(frontmatter)
+      ? 'completed' : 'occupied';
   } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      // A dangling link also yields ENOENT on read but blocks create-only writes.
+      return fs.lstatSync(sessionPath, { throwIfNoEntry: false }) ? 'occupied' : 'missing';
+    }
     throw err;
   }
 }
 
+/** Returns true only for a confirmed completion matching the requested ID. */
+export function hasCompletedSession(vaultPath: string, sessionId: string): boolean {
+  return sessionNoteState(vaultPath, sessionId) === 'completed';
+}
 
 /**
  * Safely unlinks a completed session note or draft checkpoint file within `.palee/sessions/`.

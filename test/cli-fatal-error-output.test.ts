@@ -74,7 +74,7 @@ describe('Entry-point fatal output contract (#320, #338)', () => {
         "const repeat = Number(process.env.PALEE_FATAL_PROBE_REPEAT || 0);",
         "const mode = process.env.PALEE_FATAL_PROBE_MODE || 'throw';",
         'program.hook(stage, () => {',
-        "  const message = '" + MARKER + " ' + 'x'.repeat(repeat);",
+        "  const message = '" + MARKER + " ' + 'x'.repeat(repeat) + (process.env.PALEE_FATAL_SUFFIX || '');",
         "  if (mode === 'rejection') {",
         '    void Promise.reject(new Error(message));',
         '    return;',
@@ -103,6 +103,7 @@ describe('Entry-point fatal output contract (#320, #338)', () => {
   function runFatal(
     args: string[],
     opts: {
+      suffix?: string;
       repeat?: number;
       stage?: string;
       mode?: 'throw' | 'rejection' | 'uncaught';
@@ -113,6 +114,7 @@ describe('Entry-point fatal output contract (#320, #338)', () => {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       PALEE_CONFIG_DIR: configDir,
+      PALEE_FATAL_SUFFIX: opts.suffix ?? '',
       PALEE_PROBE_ROOT: ROOT,
       PALEE_FATAL_PROBE_REPEAT: String(opts.repeat ?? 0),
     };
@@ -131,6 +133,15 @@ describe('Entry-point fatal output contract (#320, #338)', () => {
     assert.ok(!result.error, `the CLI must spawn, got ${result.error?.message}`);
     return { status: result.status, stdout: result.stdout, stderr: result.stderr };
   }
+
+  test('fatal JSON escapes terminal controls without dropping message bytes', () => {
+    const suffix = '\u009b\u202e';
+    const run = runFatal(['dashboard', '--json'], { suffix });
+    const line = payloadLine(run.stdout);
+    assert.ok(line);
+    assert.doesNotMatch(line, /[\u009b\u202e]/u);
+    assert.strictEqual(JSON.parse(line).error, MARKER + ' ' + suffix);
+  });
 
   test('a redirected --json caller receives the complete fatal payload (#320)', () => {
     // Big enough to overrun any OS pipe buffer, so a payload written and then

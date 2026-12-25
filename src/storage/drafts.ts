@@ -18,9 +18,11 @@ import path from 'path';
 import crypto from 'crypto';
 import { parseFrontmatter, updateFrontmatter, computeFingerprint } from './frontmatter';
 import { atomicWrite, isConflictError } from './atomic-write';
+import type { Lock } from './lock';
+import { assertContainedInVault } from './containment';
 import { getSessionsDir } from './palee-dirs';
-import { generateSessionId, writeSessionNote, deleteSessionNote } from './sessions';
-import { isConfirmedSession, rebuildHotAndIndex } from './hot-index';
+import { generateSessionId, isValidSessionId, parseSessionNote, writeSessionNote, deleteSessionNote } from './sessions';
+import { isConfirmedSession, acquireSessionState, rebuildUnderSessionLock } from './hot-index';
 import { DraftRecoveryAction } from '../types';
 
 /**
@@ -183,6 +185,21 @@ export async function recoverDraft(
   action: DraftRecoveryAction,
   onSkip?: (reason: 'locked' | 'fingerprint_mismatch') => void
 ): Promise<boolean> {
+  const lock = action === 'save' ? await acquireSessionState(vaultPath) : undefined;
+  try {
+    return await applyRecovery(vaultPath, draftPath, action, lock, onSkip);
+  } finally {
+    lock?.release();
+  }
+}
+
+async function applyRecovery(
+  vaultPath: string,
+  draftPath: string,
+  action: DraftRecoveryAction,
+  lock: Lock | undefined,
+  onSkip?: (reason: 'locked' | 'fingerprint_mismatch') => void
+): Promise<boolean> {
   if (!fs.existsSync(draftPath)) return true; // Already gone — the requested end state holds.
 
   if (action === 'discard') {
@@ -196,6 +213,7 @@ export async function recoverDraft(
   }
 
   if (action === 'save') {
+    if (!lock) throw new Error('Saving a draft requires the session-state lock');
     const content = fs.readFileSync(draftPath, 'utf8');
     const { frontmatter, body } = parseFrontmatter(content);
     const newSessionId = generateSessionId();
@@ -290,7 +308,10 @@ export async function recoverDraft(
       for (const file of fs.readdirSync(sessionsDir).sort()) {
         if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
         try {
-          const other = parseFrontmatter(fs.readFileSync(path.join(sessionsDir, file), 'utf8'));
+          // Guard the read: a linked entry would be inspected outside the vault.
+          const otherPath = path.join(sessionsDir, file);
+          assertContainedInVault(vaultPath, otherPath);
+          const other = parseFrontmatter(fs.readFileSync(otherPath, 'utf8'));
           const otherFm = other.frontmatter;
           if (!isConfirmedSession(otherFm) || otherFm.status !== 'completed') continue;
           if (String(otherFm.topic_id ?? 'unknown') !== topicId) continue;
@@ -310,9 +331,13 @@ export async function recoverDraft(
     if (fs.existsSync(sessionsDir)) {
       // Ascending filename order, as every other scan in this module uses.
       for (const file of fs.readdirSync(sessionsDir).sort()) {
-        if (!file.startsWith('S-') || file.startsWith('DRAFT-S-') || !file.endsWith('.md')) continue;
+        // Historical Save evidence can predate the CLI's ID rules.
+        if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
         const candidatePath = path.join(sessionsDir, file);
         try {
+          // A valid filename is not enough: the entry itself must still resolve
+          // inside the vault before its bytes are read as completion evidence.
+          assertContainedInVault(vaultPath, candidatePath);
           const candidateStat = fs.statSync(candidatePath);
           if (candidateStat.size === 0) continue;
           const candidate = parseFrontmatter(fs.readFileSync(candidatePath, 'utf8'));
@@ -363,7 +388,7 @@ export async function recoverDraft(
             const firstContentIndex = linesBeforeMarker.findIndex((line) => line.trim() !== '');
             const hasEnvelope =
               firstContentIndex !== -1 &&
-              linesBeforeMarker[firstContentIndex]?.trim() === `# Session: ${fm.session_id}`;
+              linesBeforeMarker[firstContentIndex]?.trim() === `# Session: ${fm.session_id.trimEnd()}`;
             const noteLines = hasEnvelope ? linesBeforeMarker.slice(firstContentIndex + 1) : linesBeforeMarker;
             // The notes may sit above or below the marker once a learner has edited the
             // note, so look for them anywhere outside it — line-aligned, with CRLF/CR
@@ -449,7 +474,7 @@ export async function recoverDraft(
     // retired last, once the canonical note exists and the views agree with it; if
     // the unlink itself fails the draft survives and the pass above recognises the
     // session it already produced instead of minting a second one.
-    await rebuildHotAndIndex(vaultPath);
+    await rebuildUnderSessionLock(vaultPath, lock);
     return deleteSessionNote(vaultPath, draftPath, draftFingerprint, onSkip);
   }
 
@@ -523,6 +548,54 @@ export function formatCheckpointMarker(draftFileName: string, fingerprint: strin
 /** Prefix that begins a versioned marker line for one draft file. */
 export function checkpointMarkerPrefix(draftFileName: string): string {
   return `${CHECKPOINT_MARKER_PREFIX}${draftFileName} [fingerprint: `;
+}
+
+/**
+ * Reads the draft checkpoints a completed session note records as consumed.
+ *
+ * @param vaultPath - Vault root path
+ * @param sessionId - Canonical session ID whose note should be read
+ * @returns The checkpoint paths and the exact revisions the note recorded
+ * @remarks
+ * The inverse of what `session end` / `save` write: every versioned
+ * `Draft checkpoint: <filename> [fingerprint: <sha256>]` line in the note body,
+ * as a path inside `.palee/sessions/` plus that recorded fingerprint. A legacy
+ * path-only marker is not returned — it carries no revision, so a caller cannot
+ * verify that the file on disk is still the one the note consumed. Names with a
+ * path separator are skipped: a marker names a basename, and a hand-edited note
+ * must not be able to point an unlink outside the sessions directory.
+ */
+export function getRecordedDraftCheckpoints(
+  vaultPath: string,
+  sessionId: string
+): Array<{ path: string; fingerprint: string }> {
+  if (!isValidSessionId(sessionId)) return [];
+  const sessionsDir = getSessionsDir(vaultPath);
+  const notePath = path.resolve(sessionsDir, `${sessionId}.md`);
+  // Guard the read: a direct caller must not parse a linked note outside the
+  // vault and receive checkpoint metadata from it.
+  assertContainedInVault(vaultPath, notePath);
+  const { frontmatter, body, error } = parseSessionNote(fs.readFileSync(notePath, 'utf8'));
+  // A malformed note has no trustworthy checkpoint list. Returning an empty list
+  // would report "the note names no checkpoints" for a note this build could not
+  // read; the caller's partial-import path is the honest outcome.
+  if (error !== undefined) {
+    throw new Error(`Unreadable session note ${sessionId}: malformed frontmatter`);
+  }
+  if (!isConfirmedSession(frontmatter) || frontmatter.status !== 'completed') return [];
+  const recorded: Array<{ path: string; fingerprint: string }> = [];
+  for (const rawLine of body.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith(CHECKPOINT_MARKER_PREFIX) || !line.endsWith(']')) continue;
+    const rest = line.slice(CHECKPOINT_MARKER_PREFIX.length);
+    const match = /^(.+?) \[fingerprint: ([a-f0-9]{64})\]$/.exec(rest);
+    const name = match?.[1];
+    const fingerprint = match?.[2];
+    if (!name || !fingerprint) continue;
+    if (name.includes('/') || name.includes('\\') || name === '.' || name === '..') continue;
+    recorded.push({ path: path.join(sessionsDir, name), fingerprint });
+  }
+  return recorded;
 }
 
 /** A legacy path-only marker line for one draft file, with no revision attached. */
@@ -688,6 +761,9 @@ export function deleteTopicDrafts(
     }
     let content: string;
     try {
+      // The completion note certifies only itself; a checkpoint it names can
+      // have become an external link since. Refuse the read before opening it.
+      assertContainedInVault(vaultPath, draftPath);
       content = fs.readFileSync(draftPath, 'utf8');
     } catch (err: unknown) {
       // A listed draft that is already gone is the goal state, not a failure: a

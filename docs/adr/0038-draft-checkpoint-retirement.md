@@ -4,6 +4,8 @@
 
 Accepted (2026-11-29)
 
+Amended by ADR-0040: require a matching live marker before retiring unsaved drafts on a topic with history.
+
 ## Context
 
 Two defects met in the same code path: the cleanup that retires a draft checkpoint after `session end`, and the retry that decides whether the recovery prompt's "Save as session" answer already saved one.
@@ -71,6 +73,8 @@ A `discard` or `save` whose unlink was skipped leaves the draft on disk. `recove
 ### The Tier-1 scan and the consumed-marker agree
 
 Because a lock-skipped cleanup leaves a consumed checkpoint on disk past its own marker, `session end` excluded *all* consumed drafts from its Tier-1 timestamp scan and refused whenever any existed, which made a retained checkpoint unfinishable. The scan now excludes only the drafts a completed note consumed, and the "already ended" refusal fires only when every scanned draft is consumed *and* no active session names this topic. A retained consumed checkpoint alongside a newer unconsumed one is a real, endable session: it is consumed into its own note.
+
+Amended by [ADR-0040](./0040-session-recovery.md): an unsaved checkpoint on a topic with history now requires an uncompleted matching marker for ordinary retirement, and markerless legacy `hot.md` does not satisfy it. The consumed-only scan and the "already ended" refusal above are unchanged.
 
 ## Consequences
 

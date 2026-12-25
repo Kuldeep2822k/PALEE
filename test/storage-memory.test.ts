@@ -642,6 +642,27 @@ ${body}
     assert.strictEqual(fs.existsSync(hotPath), false, 'once the lock is gone the reset deletes it');
   });
 
+  test('resetHotMemory re-tests the caller claim before unlinking', async () => {
+    await updateHotMemory(testVaultPath, 'S-claim', 'T-claim', 'Bytes owned by another start.');
+    const hotPath = path.join(testVaultPath, '.palee', 'hot.md');
+    const hotBefore = fs.readFileSync(hotPath, 'utf8');
+
+    await assert.rejects(
+      resetHotMemory(testVaultPath, () => {
+        const err = new Error('OCC conflict: session-state lock was taken over') as NodeJS.ErrnoException;
+        err.code = 'ECONFLICT';
+        throw err;
+      }),
+      (err: unknown) => (err as NodeJS.ErrnoException).code === 'ECONFLICT'
+    );
+
+    assert.strictEqual(
+      fs.readFileSync(hotPath, 'utf8'),
+      hotBefore,
+      "the guard runs before the unlink, so the new owner's bytes survive"
+    );
+  });
+
   test('updateHotMemory persists started_at timestamp when provided', async () => {
     const startTime = '2026-08-30T10:00:00.000Z';
     const hotPath = await updateHotMemory(testVaultPath, 'S-100', 'T-start-test', 'Body content', startTime);
