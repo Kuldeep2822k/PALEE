@@ -11,10 +11,11 @@ import readline from 'readline';
 import type { Readable } from 'node:stream';
 import { PaleeConfig, NodeError } from '../types';
 import { ExitCode, exitCodeFor } from './exit-codes';
-import { sanitizeForDisplay } from './display-safety';
+import { escapeForDisplay, sanitizeForDisplay } from './display-safety';
 import { isJsonOutput, emitError } from './onboarding';
 import { getConfigPath } from './config-path';
 import { privacyNoticeStamp, privacyNoticeText, shouldShowPrivacyNotice } from './privacy-notice';
+import { promptConfirmation } from './prompt';
 import { probeProvider } from './provider-probe';
 import { isAffirmativeEnvFlag } from './env-flag';
 import { API_KEY_ENV, describeForeignText, isSendable, normalizeProviderEndpoint, resolveProviderSettings } from '../ai';
@@ -136,18 +137,17 @@ function realpathIfExists(p: string): string {
 }
 
 /**
- * Projects a parsed config object onto the known `PaleeConfig` fields.
+ * Copies the known keys out of a parsed config object.
  *
- * @param parsedConfig - The parsed JSON object from `config.json`
- * @returns A config carrying only fields whose stored value has the expected type
+ * @param parsedConfig - The parsed JSON value, already known to be a plain object
+ * @returns A `PaleeConfig` carrying only keys whose stored type is right
  *
  * @remarks
- * Keys are admitted one at a time and only when their value is the expected type,
- * so a hand-edited `apiKey: 20240115` is dropped rather than carried as a
- * credential. The notice stamp uses the original JSON object instead so that
- * fields unknown to this version survive the diagnostic.
+ * Shared by the lenient reader and the locked one so both see the same allowlist:
+ * a key the reader keeps but the writer drops (or the reverse) would silently
+ * erase that key on the next save.
  */
-function projectConfigFields(parsedConfig: PaleeConfig): PaleeConfig {
+function allowlistedConfig(parsedConfig: PaleeConfig): PaleeConfig {
   // Captured to locals first: `typeof` narrowing does not apply through a
   // type assertion, so narrowing the property access directly would leave
   // `string | undefined` and trip `exactOptionalPropertyTypes`.
@@ -177,6 +177,26 @@ function projectConfigFields(parsedConfig: PaleeConfig): PaleeConfig {
 }
 
 /**
+ * Reads the config for a locked read-modify-write, refusing to treat a file that
+ * exists but cannot be parsed as an empty one.
+ *
+ * @returns The stored config, or `null` when the file exists and is not a usable
+ * JSON object
+ *
+ * @remarks
+ * `loadConfig` answers `{}` for a corrupt file, which is right for a reader — every
+ * command keeps working — and wrong for a writer: merging into `{}` and saving
+ * replaces the whole file with the single field the caller set, so a `vaultPath` or
+ * an API key is destroyed because another process left the file half-written. The
+ * read has to happen inside the caller's lock, because a file that parsed before
+ * the lock was taken is no evidence about what is on disk now.
+ */
+function loadConfigForWrite(): PaleeConfig | null {
+  const fresh = readConfigStrict();
+  return fresh.status === 'ok' ? allowlistedConfig(fresh.config) : null;
+}
+
+/**
  * Loads and parses the stored PALEE configuration from disk.
  *
  * @returns The parsed PaleeConfig object, or an empty object if no config file exists or content is malformed.
@@ -199,17 +219,17 @@ function loadConfig(): PaleeConfig {
     }
     const parsed = JSON.parse(data);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      console.error(`Warning: Invalid configuration format at ${configPath}. Falling back to default configuration.`);
+      console.error(`Warning: Invalid configuration format at ${escapeForDisplay(configPath)}. Falling back to default configuration.`);
       return {};
     }
-    return projectConfigFields(parsed as PaleeConfig);
+    return allowlistedConfig(parsed as PaleeConfig);
   } catch (e: unknown) {
     const err = e as NodeError;
     if (err.code === 'ENOENT') {
       return {}; // No config file yet
     }
     if (e instanceof SyntaxError) {
-      console.error(`Warning: Corrupted configuration at ${configPath}. Falling back to default configuration.`);
+      console.error(`Warning: Corrupted configuration at ${escapeForDisplay(configPath)}. Falling back to default configuration.`);
       return {};
     }
     throw err;
@@ -1231,46 +1251,6 @@ async function confirmCredentialRetarget(
 }
 
 /**
- * Prompts on a TTY for a yes/no answer. Unlike {@link promptHidden}, the answer
- * is ordinary input: only origins are discussed, never the key.
- *
- * @param query - Prompt text shown before the answer
- * @param output - Stream receiving the prompt and its trailing newline; defaults to stdout
- * @returns `true` only for `y` or `yes` (case-insensitive)
- *
- * @remarks
- * Ctrl+C or EOF closes the readline interface without invoking the question
- * callback. That is treated as a "No", so the caller never waits on a promise
- * that cannot settle and the command exits cleanly with nothing written.
- */
-async function promptConfirmation(
-  query: string,
-  output: NodeJS.WritableStream = process.stdout
-): Promise<boolean> {
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output,
-  });
-
-  return new Promise((resolve) => {
-    let answered = false;
-    rl.once('SIGINT', () => rl.close());
-    rl.once('close', () => {
-      if (answered) return;
-      answered = true;
-      output.write('\n');
-      resolve(false);
-    });
-    rl.question(query, (answer) => {
-      answered = true;
-      rl.close();
-      const normalized = answer.trim().toLowerCase();
-      resolve(normalized === 'y' || normalized === 'yes');
-    });
-  });
-}
-
-/**
  * Reports the outcome of a config write in the format the caller asked for.
  *
  * @param json - Whether JSON output is selected for this run
@@ -1364,12 +1344,12 @@ async function configCommand(
 
       const absolutePath = path.resolve(value);
       if (!fs.existsSync(absolutePath)) {
-        emitError(`vault path does not exist: ${absolutePath}`, options);
+        emitError(`vault path does not exist: ${escapeForDisplay(absolutePath)}`, options);
         process.exitCode = ExitCode.Usage;
         return;
       }
       if (!fs.statSync(absolutePath).isDirectory()) {
-        emitError(`vault path is not a directory: ${absolutePath}`, options);
+        emitError(`vault path is not a directory: ${escapeForDisplay(absolutePath)}`, options);
         process.exitCode = ExitCode.Usage;
         return;
       }
@@ -1377,19 +1357,30 @@ async function configCommand(
       // Revalidate inside the lock: the directory can be removed or replaced
       // between the pre-check above and this write, and storing a vault path that
       // no longer names a directory would be persisted without a second look.
-      const stored = await withConfigLock((): string | null => {
+      const stored = await withConfigLock((): string | 'unreadable' | null => {
         if (!fs.existsSync(absolutePath) || !fs.statSync(absolutePath).isDirectory()) return null;
-        const config = loadConfig();
+        // Strict under the lock: `loadConfig` answers `{}` for a corrupt file, and
+        // saving that would replace the user's file with just this one key.
+        const config = loadConfigForWrite();
+        if (config === null) return 'unreadable';
         config.vaultPath = absolutePath;
         saveConfig(config);
         return absolutePath;
       });
-      if (stored === null) {
-        emitError(`vault path no longer exists or is not a directory: ${absolutePath}`, options);
+      if (stored === 'unreadable') {
+        emitError(
+          `refusing to write the vault path: ${escapeForDisplay(getConfigPath())} is not a valid JSON object — repair or remove it first`,
+          options
+        );
         process.exitCode = ExitCode.Usage;
         return;
       }
-      emitStatus(json, `Vault path set to: ${absolutePath}`, { status: 'set', vault_path: absolutePath });
+      if (stored === null) {
+        emitError(`vault path no longer exists or is not a directory: ${escapeForDisplay(absolutePath)}`, options);
+        process.exitCode = ExitCode.Usage;
+        return;
+      }
+      emitStatus(json, `Vault path set to: ${escapeForDisplay(absolutePath)}`, { status: 'set', vault_path: absolutePath });
       return;
     }
 
@@ -1400,11 +1391,21 @@ async function configCommand(
         return;
       }
 
-      await withConfigLock(() => {
-        const config = loadConfig();
+      const written = await withConfigLock((): boolean => {
+        const config = loadConfigForWrite();
+        if (config === null) return false;
         config.aiProvider = value;
         saveConfig(config);
+        return true;
       });
+      if (!written) {
+        emitError(
+          `refusing to write the provider: ${escapeForDisplay(getConfigPath())} is not a valid JSON object — repair or remove it first`,
+          options
+        );
+        process.exitCode = ExitCode.Usage;
+        return;
+      }
       emitStatus(json, `AI provider set to: ${value}`, { status: 'set', ai_provider: value });
       return;
     }

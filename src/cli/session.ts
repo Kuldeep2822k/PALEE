@@ -39,7 +39,7 @@ import type { DerivedHotState, TopicMetadata } from '../storage';
 // routing it through `../storage` would add it to the package's re-export surface
 // for a caller that has no use for it (ADR-0040).
 import { ensureYamlRuntime } from '../storage/frontmatter';
-import { resolveTopicQuery } from './topic-query';
+import { normalizeTopicOption, resolveTopicQuery } from './topic-query';
 import { DraftRecoveryAction, SessionOptions } from '../types';
 
 /**
@@ -454,10 +454,9 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // Without the flag there is nothing to validate yet: the hot-memory fallback
       // stays where it is below, so the `hot.md` read order that
       // `test/session-hot-reads.test.ts` characterizes is untouched.
+      const explicitTopic = normalizeTopicOption(options.topic);
       const explicitOutcome =
-        options.topic && options.topic.trim().length > 0
-          ? resolveSessionTopicResolution(vaultPath, options.topic)
-          : null;
+        explicitTopic === undefined ? null : resolveSessionTopicResolution(vaultPath, explicitTopic);
       if (explicitOutcome && isSessionTopicFailure(explicitOutcome)) {
         reportUnresolvedSessionTopic(explicitOutcome, jsonMode);
         return;
@@ -527,7 +526,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         ? explicitOutcome.kind === 'topic'
           ? explicitOutcome.topicId
           : null
-        : derivedTopic ?? resolveSessionTopic(vaultPath, options.topic);
+        : derivedTopic ?? resolveSessionTopic(vaultPath, explicitTopic);
 
       // #546: with no --topic and no active topic in hot.md there is nothing to open
       // a session for. The old flow fell through to the success banner and exit 0
@@ -646,7 +645,11 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
     }
 
     if (action === 'draft') {
-      const topicOutcome = resolveSessionTopicResolution(vaultPath, options.topic, { tolerateActiveTopic: true });
+      const topicOutcome = resolveSessionTopicResolution(
+        vaultPath,
+        normalizeTopicOption(options.topic),
+        { tolerateActiveTopic: true }
+      );
       if (isSessionTopicFailure(topicOutcome)) {
         reportUnresolvedSessionTopic(topicOutcome, jsonMode);
         return;
@@ -718,7 +721,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // not require the note to still exist (`already_recorded` can clear it).
       // An explicit `--topic` matching that marker is the same trusted retry;
       // every other explicit query still goes through lookup validation.
-      const explicitTopic = options.topic?.trim();
+      const explicitTopic = normalizeTopicOption(options.topic);
       const topicOutcome: SessionTopicOutcome = explicitTopic
         ? explicitTopic === activeSession?.topic_id
           ? { kind: 'topic', topicId: activeSession.topic_id }

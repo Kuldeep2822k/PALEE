@@ -275,10 +275,10 @@ Critical operations require explicit user approval:
 - Retry logic with exponential backoff
 - Full-jitter retries for transient `429` and `503` responses
 - Circuit breaker after three consecutive transient provider failures, with a short cooldown
-  - The breaker is a per-instance cooldown timestamp, not a serialized half-open state:
-    after the cooldown expires, every concurrent caller or retry sharing one provider
-    instance may send its own recovery trial. Single-trial recovery holds only for a
-    sequential caller; serialized half-open recovery is not implemented.
+  - After cooldown, only one caller or resumed retry per provider instance can
+    send a recovery trial. A successful reply or explicit refusal of the requested
+    JSON format closes the opening that trial tested. A transient failure or a
+    network timeout starts another cooldown.
 
 ### Streaming
 - Real-time response streaming when supported

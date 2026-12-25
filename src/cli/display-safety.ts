@@ -61,3 +61,55 @@ export function sanitizeMultilineForDisplay(value: string): string {
 export function sanitizePathForDisplay(value: string | undefined): string {
   return sanitizeForDisplay(value ?? '');
 }
+
+/**
+ * The display class plus the tab, line-feed and carriage-return controls: a path
+ * is never meant to wrap a line, so those are escaped rather than kept.
+ */
+const PATH_ESCAPE_CHARACTERS = new RegExp(`[\\t\\n\\r]|${TERMINAL_ACTIVE_CHARACTERS.source}`, 'g');
+
+/**
+ * The character that introduces an escape: `\u001B` is written `<U+001B>`.
+ *
+ * @remarks
+ * Deliberately not a backslash: a Windows path contains a separator before every
+ * name, so a `\u001B` spelling can be forged by a directory that happens to be
+ * called `u001B`, and closing that hole by doubling separators would garble every
+ * path the notice prints. `<` cannot appear in a Windows file name at all, and on
+ * POSIX — where it can — it is doubled below, so the spelling stays unambiguous on
+ * both platforms.
+ */
+const ESCAPE_INTRODUCER = '<';
+
+/** Spells one character the terminal would act on as `<U+001B>`. */
+function escapeCharacter(character: string): string {
+  const code = (character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0');
+  return `${ESCAPE_INTRODUCER}U+${code}>`;
+}
+
+/**
+ * Renders configuration-derived text — a vault or config path, or a refusal that
+ * names one — with the characters a terminal acts on escaped, not dropped.
+ *
+ * @param value - A path or single-line diagnostic, or `undefined`
+ * @returns The same text with every terminal-active character spelled as text
+ *
+ * @remarks
+ * {@link sanitizeForDisplay} deletes what a terminal would act on, which is the
+ * right trade for a note title and the wrong one for a string an operator
+ * approves: `/vault` and `/vault<ESC>` both print as `/vault`, so a batch
+ * confirmation cannot tell apart the two vaults it is choosing between while the
+ * write itself uses the raw path (#548 A13). Escaping keeps the printed forms
+ * distinct, and still puts no raw control character on the terminal or into a log
+ * line. Unlike a title, a path must not wrap either, so line controls are escaped
+ * here where {@link sanitizeForDisplay} would turn them into a space that a
+ * filename can already contain.
+ *
+ * The introducer is doubled before any control is encoded, so a name that literally
+ * reads `<U+001B>` keeps its own spelling and cannot pass for the byte it names.
+ */
+export function escapeForDisplay(value: string | undefined): string {
+  return (value ?? '')
+    .replaceAll(ESCAPE_INTRODUCER, ESCAPE_INTRODUCER + ESCAPE_INTRODUCER)
+    .replace(PATH_ESCAPE_CHARACTERS, escapeCharacter);
+}
