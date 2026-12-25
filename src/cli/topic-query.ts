@@ -125,14 +125,7 @@ function resolveOneSpelling<T extends TopicMetadata>(
 function resolveByPath<T extends TopicMetadata>(loaded: T[], query: string): TopicQueryResolution<T> {
   const wanted = normalizeTopicPath(query);
   const byPath = loaded.filter((t) => normalizeTopicPath(t.path) === wanted);
-  if (byPath.length === 0) return { kind: 'none' };
-  if (byPath.length > 1) return { kind: 'ambiguous', candidates: byPath };
-  const found = byPath[0];
-  if (found === undefined) {
-    // Unreachable: the empty and multi-match cases return above.
-    return { kind: 'none' };
-  }
-  return { kind: 'single', topic: found };
+  return resolveCandidates(byPath);
 }
 
 /**
@@ -205,40 +198,27 @@ function resolvePathShaped<T extends TopicMetadata>(
   rawQuery: string,
   query: string
 ): TopicQueryResolution<T> {
-  // The verbatim spelling is the paste; the trimmed one is the same query with the shell's
-  // padding removed. Either may name the path, but a padded spelling must reach the same
-  // verdict as its unpadded form, or padding would bypass the collision refusal below.
-  const verbatim = resolveByPath(loaded, rawQuery);
-  const byPath = verbatim.kind === 'none' ? resolveByPath(loaded, query) : verbatim;
-  if (byPath.kind === 'none') {
-    const spellings = new Set([rawQuery, query]);
-    return resolveById(loaded.filter((t) => spellings.has(t.palee_id)));
-  }
-  // Every path candidate stays in the answer: two physical notes can normalise to one path
-  // (`notes\alpha.md` and `notes/alpha.md` on POSIX), and dropping them would report an
-  // empty ambiguity.
-  const pathCandidates = byPath.kind === 'ambiguous' ? byPath.candidates : [byPath.topic];
-  const spellings = new Set([rawQuery, query]);
-  const byId = loaded.filter((t) => spellings.has(t.palee_id));
+  const byId = loaded.filter((t) => t.palee_id === rawQuery || t.palee_id === query);
+  let byPath = resolveByPath(loaded, rawQuery);
   if (byId.length === 0) return byPath;
-  const pathTopic = byPath.kind === 'single' ? byPath.topic : undefined;
-  if (byId.length === 1 && pathTopic !== undefined && byId[0]?.palee_id === pathTopic.palee_id) {
-    return byPath;
+
+  // A leading space can belong to a real filename. Only check the trimmed path
+  // for a collision with an exact ID. It can never select a note on its own.
+  if (byPath.kind === 'none' && rawQuery !== query && byId.some((t) => t.palee_id === query)) {
+    byPath = resolveByPath(loaded, query);
   }
-  const candidates = [...byId, ...pathCandidates];
-  return {
-    kind: 'ambiguous',
-    candidates: candidates.filter((topic, index) => candidates.indexOf(topic) === index),
-  };
+  if (byPath.kind === 'none') return resolveCandidates(byId);
+  const paths = byPath.kind === 'single' ? [byPath.topic] : byPath.candidates;
+  return resolveCandidates([...new Set([...byId, ...paths])]);
 }
 
 /**
- * Resolves a set of exact-id candidates, if any.
+ * Resolves the distinct topics named by an exact ID or a colliding path.
  *
- * @param candidates - Topics whose `palee_id` equals the query
+ * @param candidates - Matching topics, with each note represented once
  * @returns The single match, every candidate when several share the id, or `none`
  */
-function resolveById<T extends TopicMetadata>(candidates: T[]): TopicQueryResolution<T> {
+function resolveCandidates<T extends TopicMetadata>(candidates: T[]): TopicQueryResolution<T> {
   if (candidates.length === 0) return { kind: 'none' };
   if (candidates.length > 1) return { kind: 'ambiguous', candidates };
   const only = candidates[0];

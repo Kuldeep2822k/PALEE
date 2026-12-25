@@ -257,6 +257,7 @@ describe('topic path resolution (#313)', () => {
       const loaded = loadTopics(vaultPath);
       assert.strictEqual(loaded[0]?.palee_id, 'T-keep.md', 'the fixture id must load as such');
       const byId = resolveTopicQuery(loaded, 'T-keep.md');
+      assert.strictEqual(resolveTopicQuery(loaded, 'T-keep.md', ' T-keep.md ').kind, 'single');
       assert.strictEqual(
         byId.kind === 'single' ? byId.topic.palee_id : byId.kind,
         'T-keep.md',
@@ -333,6 +334,25 @@ describe('topic path resolution (#313)', () => {
         );
       }
     );
+  });
+
+  test('a missing leading-space path cannot select the remaining unspaced note', async () => {
+    const raw = ' notes/alpha.md';
+    const original = note('Alpha', 'T-alpha');
+    await runInTempVault({ 'notes/alpha.md': original }, async (vaultPath) => {
+      const remaining = path.join(vaultPath, 'notes/alpha.md');
+      for (const run of [
+        () => reviewCommand(raw, '5'),
+        () => assessCommand(raw, { conceptual: '0.8' }),
+        () => progressCommand({ topic: raw }),
+      ]) {
+        process.exitCode = 0;
+        const output = await captureOutput(run);
+        assert.strictEqual(fs.readFileSync(remaining, 'utf8'), original, output);
+        assert.strictEqual(process.exitCode, 2, output);
+        assert.match(output, /No topic found matching|Topic not found/, output);
+      }
+    });
   });
 
   test('a path whose name begins with a space resolves to that note, not to the trimmed spelling', async () => {
