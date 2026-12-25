@@ -5,14 +5,15 @@ import { resolveTopicQuery } from './topic-query';
 import { programName } from './program-name';
 import { sanitizeForDisplay } from './display-safety';
 import {
-  loadTopics,
+  loadTopicMetadata,
+  loadSelectedTopic,
   updateFrontmatter,
   computeFingerprint,
   atomicWrite,
 } from '../storage';
 import { formatLocalDateOnly } from '../engine/sm2';
 import { buildReviewUpdate } from '../application/record-review';
-import { ReviewOptions } from '../types';
+import { NodeError, ReviewOptions } from '../types';
 
 /**
  * CLI command handler for recording a spaced repetition (SM-2) review for a topic.
@@ -47,8 +48,12 @@ async function reviewCommand(topicQuery: string, qualityStr: string, options: Re
     const target = resolveVaultTarget(config, { json: false });
     if (!target) return;
     const vaultPath = target.vaultPath;
-    const loaded = loadTopics(vaultPath);
-    const resolution = resolveTopicQuery(loaded, topicQuery);
+    // WS6-006: resolving a query needs only each note's identity — id, title,
+    // path — and the metadata-only scan produces exactly those values without
+    // reading a body or hashing one. The single note this command rewrites is
+    // read in full below, so vault-wide body reads are not part of a review.
+    const metadata = loadTopicMetadata(vaultPath);
+    const resolution = resolveTopicQuery(metadata, topicQuery);
 
     if (resolution.kind === 'none') {
       console.error(`Error: No topic found matching "${topicQuery}"`);
@@ -66,8 +71,58 @@ async function reviewCommand(topicQuery: string, qualityStr: string, options: Re
       return;
     }
 
-    const topic = resolution.topic;
+    // The resolved note is the only body this command needs.
+    // `loadSelectedTopic` opens exactly that path — no vault walk — after
+    // asserting it still resolves inside the vault: a note swapped for a link to
+    // an outside file would otherwise be read, and rewritten, through that link.
+    //
+    // `undefined` is the loader declining, and it declines for several reasons at
+    // once: the note vanished, it was replaced by something that is not a readable
+    // note, it grew past `MAX_NOTE_SOURCE_BYTES`, or its frontmatter no longer
+    // carries a usable `palee_id`. This boundary cannot tell those apart, so the
+    // message states only what is known — the note did not read back — and leaves
+    // the cause to `palee validate`. `atomicWrite` reports any later change as an
+    // OCC conflict under the lock.
+    const topic = loadSelectedTopic(vaultPath, resolution.topic.filePath);
+    if (topic === undefined) {
+      const unreadableErr = new Error(
+        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} could not be re-read after selection`
+      ) as NodeError;
+      unreadableErr.code = 'ECONFLICT';
+      throw unreadableErr;
+    }
     const { filePath } = topic;
+    // The metadata pass resolved topic A; this body read must still be A. If the
+    // path was replaced by topic B in between, both fingerprints below describe B
+    // and the write would silently move B's schedule. The old full-snapshot path
+    // caught this because resolution and the fingerprint came from one read.
+    //
+    // A refusal may name only what this boundary SELECTED, never what the
+    // replacement CONTAINS. The observed file is untrusted and may sit outside the
+    // vault — the identity checks are precisely what catch that case — so printing
+    // `topic.palee_id` or `topic.title` would turn the error path into the
+    // exfiltration sink the guard exists to close: an outsider's frontmatter
+    // reaching the terminal, on a run that wrote nothing.
+    if (topic.palee_id !== resolution.topic.palee_id) {
+      const identityErr = new Error(
+        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} changed its palee_id after resolution (resolved as ${sanitizeForDisplay(resolution.topic.palee_id)})`
+      ) as NodeError;
+      identityErr.code = 'ECONFLICT';
+      throw identityErr;
+    }
+    if (topic.title !== resolution.topic.title) {
+      const titleErr = new Error(
+        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} changed its title after resolution (resolved as "${sanitizeForDisplay(resolution.topic.title)}")`
+      ) as NodeError;
+      titleErr.code = 'ECONFLICT';
+      throw titleErr;
+    }
+    // Accepted reconciliation for the two passes: the identity checks above
+    // refuse a different note, while a same-id, same-title edit that landed
+    // between resolution and this read is recorded against the revision read
+    // here — the update is computed from `topic.frontmatter`, never from the
+    // metadata snapshot. The write stays OCC-checked under the target lock, so
+    // an edit after this load is a conflict rather than a silent overwrite.
     // One read, not four (WS7-002). The loader has just read and parsed this
     // note — its bytes are `topic.content` and its parse is `topic.frontmatter`
     // — so the pre-lock re-read that used to sit here only duplicated work it
@@ -106,7 +161,11 @@ async function reviewCommand(topicQuery: string, qualityStr: string, options: Re
 
   } catch (e: unknown) {
     const err = e as Error;
-    console.error(`Error: ${err.message}`);
+    // The containment refusal names the note, and a vault filename is attacker-
+    // controllable text: sanitize at the sink so a name carrying ESC cannot
+    // drive the terminal. The hint below reads the raw message — its regex is
+    // about SM-2 state, not about display.
+    console.error(`Error: ${sanitizeForDisplay(err.message)}`);
     // Corrupted on-disk SM-2 state is user-recoverable: point at the
     // repair path instead of leaving exit 5 as a dead end (BUG-003).
     if (/^Invalid (ease_factor|interval_days|repetition|lapses): (?!computed non-finite value)/.test(err.message)) {

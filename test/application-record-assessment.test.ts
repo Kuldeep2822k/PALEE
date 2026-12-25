@@ -3,6 +3,7 @@ import assert from 'node:assert';
 import {
   buildAssessmentUpdate,
   assessmentAvailabilityDiff,
+  replaceAssessedNode,
   Pillar,
 } from '../src/application/record-assessment';
 import type { TopicNode } from '../src/types';
@@ -62,5 +63,29 @@ describe('assessmentAvailabilityDiff', () => {
     assert.deepStrictEqual(unlocked, ['B']);
     assert.deepStrictEqual(newlyBlocked, []);
     assert.ok(!unlocked.includes('A'));
+  });
+});
+
+describe('replaceAssessedNode', () => {
+  const node = (p: { palee_id: string; filePath: string; depends_on?: string[]; topic_mastery?: number }) =>
+    ({ topic_mastery: 0, status: 'not_started', ...p });
+
+  test('a second note carrying the same id keeps its own edges and mastery', () => {
+    // `T-x` twice: a title query can still select one of them, and replacing by
+    // id would hand the other note the assessed note's body.
+    const selected = node({ palee_id: 'T-x', filePath: '/v/alpha.md', depends_on: ['T-c'] });
+    const sibling = node({ palee_id: 'T-x', filePath: '/v/beta.md', topic_mastery: 0.9 });
+    const fresh = node({ palee_id: 'T-x', filePath: '/v/alpha.md', topic_mastery: 0.7 });
+
+    const graph = replaceAssessedNode([selected, sibling], '/v/alpha.md', fresh);
+
+    assert.deepStrictEqual(graph[0], fresh, 'the assessed note is the revision that was read');
+    assert.deepStrictEqual(graph[1], sibling, 'the other note is untouched');
+  });
+
+  test('an assessed note that is absent from the graph leaves it unchanged', () => {
+    const only = node({ palee_id: 'T-y', filePath: '/v/y.md' });
+    const fresh = node({ palee_id: 'T-z', filePath: '/v/z.md' });
+    assert.deepStrictEqual(replaceAssessedNode([only], '/v/z.md', fresh), [only]);
   });
 });

@@ -20,6 +20,7 @@ import {
   noteExceedsReadCap,
   oversizedNoteDiagnostic,
   oversizedWriteDiagnostic,
+  isReadableNoteSource,
 } from '../src/storage/source-cap';
 
 describe('Note source size cap (Issue #332)', () => {
@@ -91,6 +92,27 @@ describe('Note source size cap (Issue #332)', () => {
       assert.ok(message.includes(String(MAX_NOTE_SOURCE_BYTES + 217)), message);
       assert.ok(message.includes(String(MAX_NOTE_SOURCE_BYTES)), message);
       assert.match(message, /read cap/);
+    });
+
+    test('a non-regular file is not a readable note source, whatever its size', () => {
+      // A pipe reports size 0 and a read of one blocks instead of failing, so the
+      // stat gate has to decline the type before anything is opened.
+      assert.strictEqual(isReadableNoteSource({ isFile: () => false, size: 0 }), false, 'a pipe is not a note');
+      assert.strictEqual(
+        isReadableNoteSource({ isFile: () => false, size: 64 }),
+        false,
+        'the type decides before the size can'
+      );
+      assert.strictEqual(
+        isReadableNoteSource({ isFile: () => true, size: MAX_NOTE_SOURCE_BYTES }),
+        true,
+        'a regular file at the cap is readable'
+      );
+      assert.strictEqual(
+        isReadableNoteSource({ isFile: () => true, size: MAX_NOTE_SOURCE_BYTES + 1 }),
+        false,
+        'the cap still applies to a regular file'
+      );
     });
   });
 });

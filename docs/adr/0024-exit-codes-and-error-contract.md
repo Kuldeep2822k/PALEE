@@ -9,6 +9,8 @@ description: "The exit codes are documented as a contract — 0 success, 1 parti
 
 Accepted
 
+Amended by [ADR-0040](./0040-single-note-selected-read-and-identity-guard.md): the classifier gains a row for a note path that cannot be resolved at all, which this table left unlisted — the reason both readings of that case looked defensible.
+
 ## Context
 
 The exit codes are documented as a contract — 0 success, 1 partial, 2 usage, 3 validation, 4 conflict, 5 unexpected — and the code broke the contract at every layer. Seven handlers hard-coded `ExitCode.Unexpected` in their top-level catch while five routed through `exitCodeFor` (#395 names the seven: `next`, `plan`, `dashboard`, `progress`, `validate`, `migrate`, `config`), so the same error class could exit differently depending on which command caught it. The JSON error branch printed its payload and then called `process.exit()`, which does not flush pending async writes to a redirected stdout — "green interactively, broken piped." `--json` mode was sniffed with `process.argv.includes('--json')`, which also fires when `--json` is merely a *value*. And the usage-error branch dumped the whole error object, stack and all, at users while using only `err.message` for the JSON payload.
