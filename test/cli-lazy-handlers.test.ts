@@ -53,10 +53,10 @@ describe('bin/palee.ts loads command handlers on dispatch (#565 P2-12)', () => {
   const staticImports = [...code.matchAll(/^import\s+(?:type\s+)?[^;]*?from\s+'([^']+)'/gm)].map(
     (match) => match[1]
   );
-  // Anchored to the wrapper itself: a bare `import(...)` in a comment, at
-  // module scope, or inside a hand-written action would not satisfy it.
+  // Config shares one lazy handler across its parent and subcommand actions.
   const dynamicImports = [
     ...code.matchAll(/\.action\(\s*lazyHandler\(\(\) => import\('(\.\.\/src\/cli\/[a-z]+)'\)\)\)/g),
+    ...code.matchAll(/const runConfig = lazyHandler\(\(\) => import\('(\.\.\/src\/cli\/config)'\)\)/g),
   ].map((match) => match[1]);
   // Every handler import anywhere in the file, wrapped or not: one added at
   // module scope would restore eager loading without changing the wrapped list.
@@ -87,8 +87,8 @@ describe('bin/palee.ts loads command handlers on dispatch (#565 P2-12)', () => {
     );
     assert.strictEqual(
       (code.match(/\.action\(/g) ?? []).length,
-      HANDLERS.length,
-      'every command action must be registered exactly once'
+      HANDLERS.length + 1,
+      'each top-level action and the shared config subcommand action must be registered'
     );
     assert.deepStrictEqual(
       allHandlerImports.slice().sort(),

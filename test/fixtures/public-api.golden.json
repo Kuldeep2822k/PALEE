@@ -63,6 +63,7 @@
     "isInNumberedTree",
     "isPhaseSubtree",
     "isValidPaleeId",
+    "loadSelectedTopic",
     "loadSessions",
     "loadTopicMetadata",
     "loadTopics",

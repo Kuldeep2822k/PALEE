@@ -537,6 +537,59 @@ describe('config lock semantics (in process)', () => {
       assert.ok(!fs.existsSync(path.join(configDir, 'config.lock')), 'no lock may outlive the run');
     }
   });
+
+  test('set-vault refuses to overwrite a config file it cannot parse under the lock', async () => {
+    const configDir = freshConfigDir();
+    const targetVault = path.join(configDir, 'vault-target');
+    fs.mkdirSync(targetVault, { recursive: true });
+    const configPath = path.join(configDir, 'config.json');
+    fs.writeFileSync(configPath, JSON.stringify({ vaultPath: '/tmp/original', model: 'kept-model' }), 'utf8');
+
+    // `set-vault` performs no config read before the lock, so this is the locked read
+    // itself: another process leaves the file half-written, `loadConfig` would answer
+    // `{}` for it, and saving the merge would replace the whole file with just the
+    // vault path.
+    const corruptBytes = '{"vaultPath": "/tmp/v';
+    const realReadFileSync = fs.readFileSync;
+    let configReads = 0;
+    (fs as unknown as { readFileSync: unknown }).readFileSync = ((
+      target: fs.PathOrFileDescriptor,
+      options?: unknown
+    ) => {
+      const isConfigRead = typeof target === 'string' && target.endsWith('config.json');
+      // Injected only once the lock exists: a pre-lock read must not be able to corrupt the
+      // file and let the command refuse before it ever takes the lock, which would still
+      // satisfy every assertion below.
+      const lockHeld = fs.existsSync(path.join(configDir, 'config.lock'));
+      if (isConfigRead && lockHeld) {
+        configReads += 1;
+        fs.writeFileSync(target as string, corruptBytes, 'utf8');
+      }
+      return Reflect.apply(realReadFileSync, fs, [target, options]);
+    }) as typeof fs.readFileSync;
+
+    const origError = console.error;
+    try {
+      console.error = () => {};
+      process.exitCode = 0;
+      await configCommand('set-vault', targetVault, {});
+      assert.strictEqual(process.exitCode, ExitCode.Usage, 'a corrupt file must refuse, not overwrite');
+      assert.ok(configReads >= 1, 'the locked read must have run');
+      // Read through the captured real function: the mock rewrites the file on every
+      // config read, so asserting through it could only compare `corruptBytes` with
+      // itself and would pass even if the command had replaced the file.
+      assert.strictEqual(
+        Reflect.apply(realReadFileSync, fs, [configPath, 'utf8']),
+        corruptBytes,
+        'the file another process is mid-rewrite on is left untouched'
+      );
+    } finally {
+      console.error = origError;
+      (fs as unknown as { readFileSync: unknown }).readFileSync = realReadFileSync;
+      process.exitCode = 0;
+      assert.ok(!fs.existsSync(path.join(configDir, 'config.lock')), 'no lock may outlive the run');
+    }
+  });
 });
 
 describe('config lock across processes (#565 P3-01)', () => {

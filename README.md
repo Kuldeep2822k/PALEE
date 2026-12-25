@@ -89,6 +89,11 @@ redirects rather than re-sending the credential to a host nobody approved, reads
 response before giving up on it, and exits `2` on a bad endpoint, `3` on a reply that broke the output
 contract, `5` when the provider could not be reached.
 
+Ctrl-C or terminal EOF cancels an active connection check. The CLI leaves piped input
+alone so a shell loop can keep reading it. If a parent process dedicates an empty pipe
+to cancellation, set `PALEE_CANCEL_ON_EOF=1` and close the pipe during the request
+to cancel it. A pipe already closed at startup does not cancel the check.
+
 ### Start Learning
 ```bash
 # See what to study next
@@ -300,8 +305,9 @@ const topics = loadTopics('/path/to/vault');
 const mastered = topics.filter((topic) => topic.topic_mastery >= MASTERY_THRESHOLD);
 ```
 
-The root export is the supported surface and is pinned by a checked-in API report
-(`test/fixtures/public-api.golden.json`). Every historical `dist/src/**` deep import still
+The root export is the supported surface. The API reports in `test/fixtures/` track
+runtime names (`public-api.golden.json`) and TypeScript declarations (`public-types.golden.txt`).
+Every historical `dist/src/**` deep import still
 resolves — with or without the `.js` extension — but deep paths are implementation details,
 not a compatibility promise. See the [Library API and JSON Contract](https://kuldeep2822k.github.io/cli/10-library-api)
 page for the full stability table.
@@ -335,6 +341,10 @@ both forms are accepted on read.
   other principals read access. The refusal names the directory. To proceed anyway, pass the key at runtime
   via the `PALEE_API_KEY` environment variable (never written to disk), move `PALEE_CONFIG_DIR` under your
   profile, or set `PALEE_ALLOW_INSECURE_CONFIG_DIR=1` if you have secured the directory by other means.
+  The same guard applies to `palee config test-connection`'s best-effort privacy-notice stamp: when a stored
+  key exists and the config directory resolves outside your profile without the override, the notice is still
+  shown, a warning is written to stderr, `config.json` is not rewritten, and the connection probe still runs
+  with its normal exit code (the notice simply appears again on the next run).
 
 ## Contributing
 

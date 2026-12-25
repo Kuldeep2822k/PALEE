@@ -7,6 +7,8 @@ import os from 'os';
 import { normalizeDependencies } from '../src/storage/dependencies';
 import {
   loadTopics,
+  loadTopicMetadata,
+  loadSelectedTopic,
   getTopicCache,
   getNonTopicCache,
   MAX_NON_TOPIC_CACHE_ENTRIES,
@@ -14,40 +16,58 @@ import {
 import { FileCache } from '../src/storage/cache';
 import { MAX_NOTE_SOURCE_BYTES } from '../src/storage/source-cap';
 import * as frontmatterModule from '../src/storage/frontmatter';
+import { exitCodeFor } from '../src/cli/exit-codes';
 import type { LoadedTopic } from '../src/storage/loader';
 import type { TopicNode } from '../src/types';
 
 /**
- * Counts `fs.readFileSync` calls for the listed paths while `body` runs.
+ * Counts the reads of the listed paths while `body` runs — whole-file reads and
+ * descriptor-based ones alike.
  *
  * @remarks
  * The loader reaches the filesystem through the shared `fs` module object, so
- * replacing the method for the duration of the callback observes its IO without
+ * replacing the methods for the duration of the callback observes its IO without
  * changing it, and the `finally` restore keeps a failing assertion from leaking
- * the patch. This is what makes a caching fix directly measurable: a repeated
- * load that serves a verdict from a cached entry performs no read at all, while
- * an uncached verdict costs exactly one read per pass.
+ * the patch. Both read shapes are counted because a cache verification is not
+ * necessarily a `readFileSync`: `FileCache` verifies through a descriptor
+ * bounded by the entry's size, and a counter that saw only whole-file reads
+ * would report those verifications as no read at all. This is what makes a
+ * caching fix directly measurable: a repeated load that serves a verdict from a
+ * cached entry performs no read, while an uncached verdict — or the one
+ * verification a fresh entry owes — costs exactly one per pass.
  *
  * @param targets - Absolute paths whose reads are counted
  * @param body - Code under observation
  * @returns The callback result plus per-path read counts
  */
 function countReads<T>(targets: string[], body: () => T): { result: T; reads: Map<string, number> } {
-  const original = fs.readFileSync;
-  const callOriginal = original as unknown as (...args: unknown[]) => unknown;
-  const holder = fs as unknown as { readFileSync: typeof fs.readFileSync };
+  const originalRead = fs.readFileSync;
+  const callOriginalRead = originalRead as unknown as (...args: unknown[]) => unknown;
+  const originalOpen = fs.openSync;
+  const callOriginalOpen = originalOpen as unknown as (...args: unknown[]) => unknown;
+  const holder = fs as unknown as {
+    readFileSync: typeof fs.readFileSync;
+    openSync: typeof fs.openSync;
+  };
   const reads = new Map<string, number>(targets.map((t) => [t, 0]));
-  holder.readFileSync = ((...args: unknown[]): unknown => {
-    const key = args[0];
+  const count = (key: unknown): void => {
     if (typeof key === 'string' && reads.has(key)) {
       reads.set(key, (reads.get(key) ?? 0) + 1);
     }
-    return callOriginal.apply(fs, args);
+  };
+  holder.readFileSync = ((...args: unknown[]): unknown => {
+    count(args[0]);
+    return callOriginalRead.apply(fs, args);
   }) as typeof fs.readFileSync;
+  holder.openSync = ((...args: unknown[]): unknown => {
+    count(args[0]);
+    return callOriginalOpen.apply(fs, args);
+  }) as typeof fs.openSync;
   try {
     return { result: body(), reads };
   } finally {
-    holder.readFileSync = original;
+    holder.readFileSync = originalRead;
+    holder.openSync = originalOpen;
   }
 }
 
@@ -816,6 +836,8 @@ describe('loadTopics negative caching of non-topic notes (Issue #331)', () => {
     assert.strictEqual(first.reads.get(withFrontmatter), 1, 'the verdict needs the bytes once');
     assert.strictEqual(first.reads.get(withoutFrontmatter), 1);
 
+    // The marker was written from a pre-read stat, so the first hit verifies it
+    // against the bytes on disk before metadata alone is trusted.
     const second = countReads([topic, withFrontmatter, withoutFrontmatter], () =>
       loadTopics(tmpVault, { cache: injected })
     );
@@ -826,9 +848,15 @@ describe('loadTopics negative caching of non-topic notes (Issue #331)', () => {
     assert.ok(firstResult0 !== undefined);
     assert.strictEqual(secondResult0, firstResult0, 'topics keep their cached identity');
     assert.strictEqual(second.reads.get(topic), 0);
-    // The fix: a known non-topic note costs a `stat`, not a read plus a YAML parse.
-    assert.strictEqual(second.reads.get(withFrontmatter), 0, 'the marker serves the verdict');
-    assert.strictEqual(second.reads.get(withoutFrontmatter), 0);
+    assert.strictEqual(second.reads.get(withFrontmatter), 1, 'the marker is verified once');
+
+    // The fix: a verified non-topic note costs a `stat`, not a read plus a YAML parse.
+    const third = countReads([topic, withFrontmatter, withoutFrontmatter], () =>
+      loadTopics(tmpVault, { cache: injected })
+    );
+    assert.strictEqual(third.result.length, 1);
+    assert.strictEqual(third.reads.get(withFrontmatter), 0, 'the verified marker serves the verdict');
+    assert.strictEqual(third.reads.get(withoutFrontmatter), 0);
   });
 
   test('a marker is held by the negative cache and never by the topic cache', () => {
@@ -884,6 +912,49 @@ describe('loadTopics negative caching of non-topic notes (Issue #331)', () => {
       null,
       'the changed fingerprint must invalidate the marker'
     );
+  });
+
+  test('a marker built from a pre-read stat cannot hide a restored topic', () => {
+    // The interleaving the marker has to survive: the loader stats topic A,
+    // reads equal-length non-topic B (another writer's temporary revision), and
+    // records B's verdict against A's stat. B's bytes are not what A's metadata
+    // describes, so the marker must not be served from that stat alone.
+    const topicBytes = '---\npalee_id: T-331-restored\n---\n# Topic A\n';
+    const plainHead = '---\ntags: [swap]\n---\n';
+    const swappedBytes =
+      plainHead + 'x'.repeat(Buffer.byteLength(topicBytes) - Buffer.byteLength(plainHead));
+    assert.strictEqual(
+      Buffer.byteLength(swappedBytes),
+      Buffer.byteLength(topicBytes),
+      'the swap must keep the size identical'
+    );
+    assert.ok(!swappedBytes.includes('palee_id'), 'the temporary revision is not a topic note');
+
+    const file = writePlainNote('restored.md', topicBytes);
+    settleOutsideHorizon([file]);
+
+    const original = fs.readFileSync;
+    const holder = fs as unknown as { readFileSync: typeof fs.readFileSync };
+    holder.readFileSync = ((filePath: unknown, ...rest: unknown[]): unknown => {
+      if (filePath === file) return swappedBytes;
+      return (original as unknown as (...args: unknown[]) => unknown).apply(fs, [filePath, ...rest]);
+    }) as typeof fs.readFileSync;
+    let duringSwap: LoadedTopic[];
+    try {
+      duringSwap = loadTopics(tmpVault, { files: [file], cache: new TrackingCache() });
+    } finally {
+      holder.readFileSync = original;
+    }
+    assert.strictEqual(duringSwap.length, 0, 'the bytes read were not a topic');
+
+    // The disk held A throughout; only the read was swapped. The marker's first
+    // use re-hashes it, so it cannot stand in for a note it never described.
+    const after = loadTopics(tmpVault, { files: [file], cache: new TrackingCache() });
+    assert.strictEqual(after.length, 1, 'the restored topic is loaded, not skipped');
+    const [after0] = after;
+    assert.ok(after0 !== undefined);
+    assert.strictEqual(after0.palee_id, 'T-331-restored');
+    assert.strictEqual(getNonTopicCache().get(file), null, 'the stale marker was evicted');
   });
 
   test('a negatively cached file that disappears is retried rather than trusted', () => {
@@ -1207,5 +1278,480 @@ describe('loadTopics snapshot parse sharing (P3-07)', () => {
     } finally {
       holder.createHash = original;
     }
+  });
+});
+
+/** Marks a call that returned instead of throwing, so no row passes on `undefined`. */
+const NO_THROW = '(no throw)';
+
+/**
+ * Runs `body` and reports how the shipped contract would answer it.
+ *
+ * @param body - The call under observation
+ * @returns The thrown error's `code` (or {@link NO_THROW}) and the exit number
+ *   `exitCodeFor()` produces for it
+ *
+ * @remarks
+ * Both are read because the contract has two links: the `code` the loader stamps
+ * and the `exitCodeFor` mapping that turns it into an exit number (ADR-0024). A
+ * test asserting only the code would survive the mapping moving, and one
+ * asserting only the exit would survive the code being renamed.
+ */
+function classify(body: () => unknown): { code: string; exit: number | undefined; message: string } {
+  try {
+    body();
+    return { code: NO_THROW, exit: undefined, message: '' };
+  } catch (e: unknown) {
+    const err = e as { code?: string; message?: string };
+    return {
+      code: String(err.code ?? '(none)'),
+      exit: exitCodeFor(e) as number,
+      message: typeof err.message === 'string' ? err.message : '(no message)',
+    };
+  }
+}
+
+/**
+ * Makes `fs.realpathSync` answer `errno` for any path containing `match`, and
+ * resolve normally for every other path.
+ *
+ * @param match - Substring of the path whose resolution should fail
+ * @param errno - The `code` to report, as the platform would name it
+ * @param body - Code under observation
+ * @returns Whatever `body` returned
+ *
+ * @remarks
+ * Injection at the real primitive rather than at `loadSelectedTopic`, so what is
+ * exercised is the production catch and `containment.ts`'s fail-closed rethrow.
+ * Not every errno is producible on every platform — a symlink cycle is (asserted
+ * below, unmonkeypatched), while a name too long and a POSIX-spelling denial are
+ * not — which is why those rows say they are injected in their names. The
+ * `finally` restore keeps a failing assertion from leaking the patch into the
+ * next test.
+ */
+function withRealpathErrno<T>(match: string, errno: string, body: () => T): T {
+  const holder = fs as unknown as { realpathSync: typeof fs.realpathSync };
+  const original = fs.realpathSync;
+  holder.realpathSync = ((p: unknown, ...rest: unknown[]): unknown => {
+    if (String(p).includes(match)) {
+      const err = new Error(`${errno}: operation could not be completed`) as NodeJS.ErrnoException;
+      err.code = errno;
+      throw err;
+    }
+    return (original as unknown as (...a: unknown[]) => unknown).apply(fs, [p, ...rest]);
+  }) as unknown as typeof fs.realpathSync;
+  try {
+    return body();
+  } finally {
+    holder.realpathSync = original;
+  }
+}
+
+// A command resolves a note in a metadata pass and reads it in a second.
+// `loadTopics` with an explicit file list never walks, so the walker's symlink
+// exclusion does not protect that read: the guard has to be bound to it.
+describe('loadSelectedTopic checks vault containment at the read', () => {
+  let vault: string;
+  let outside: string;
+
+  beforeEach(() => {
+    vault = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palee-loader-selected-')));
+    outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palee-loader-selected-outside-')));
+  });
+
+  afterEach(() => {
+    fs.rmSync(vault, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  test('an ordinary note loads through the guard', () => {
+    const notePath = path.join(vault, 'topic.md');
+    fs.writeFileSync(notePath, '---\npalee_id: T-selected\n---\n# Selected\n', 'utf8');
+
+    assert.strictEqual(loadSelectedTopic(vault, notePath)?.palee_id, 'T-selected');
+  });
+
+  test('an absent or non-topic note reads as undefined', () => {
+    const plain = path.join(vault, 'plain.md');
+    fs.writeFileSync(plain, '# No frontmatter\n', 'utf8');
+
+    assert.strictEqual(loadSelectedTopic(vault, path.join(vault, 'missing.md')), undefined);
+    assert.strictEqual(loadSelectedTopic(vault, plain), undefined);
+  });
+
+  test('a path the filesystem cannot resolve is a retryable conflict, not a crash', () => {
+    const notePath = path.join(vault, 'topic.md');
+    fs.writeFileSync(notePath, '---\npalee_id: T-selected\n---\n# Selected\n', 'utf8');
+
+    // Another writer's rename can make `realpathSync` fail for an instant. The
+    // command must report the retryable outcome instead of exiting 5 on an
+    // exception nobody can act on.
+    const holder = fs as unknown as { realpathSync: typeof fs.realpathSync };
+    const original = fs.realpathSync;
+    holder.realpathSync = ((..._args: unknown[]): unknown => {
+      const err = new Error('EPERM: operation not permitted') as NodeJS.ErrnoException;
+      err.code = 'EPERM';
+      throw err;
+    }) as unknown as typeof fs.realpathSync;
+    try {
+      assert.throws(
+        () => loadSelectedTopic(vault, notePath),
+        (e: unknown) =>
+          (e as NodeJS.ErrnoException).code === 'ECONFLICT' &&
+          /Could not resolve/.test((e as Error).message),
+        'a resolution failure must surface as ECONFLICT with its cause'
+      );
+    } finally {
+      holder.realpathSync = original;
+    }
+  });
+
+  // ADR-0024 draws the line between 4 and 3 by whether a retry can change the
+  // answer: 4 is "re-read and re-run", 3 is a vault-integrity condition no retry
+  // makes safe. Stamping every non-containment errno as `ECONFLICT` therefore
+  // told a script to retry forever on a symlink cycle, a name the path layer
+  // cannot express, and a denied ancestry — none of which resolves itself. These
+  // rows pin the classes, one per errno, with the real-filesystem case first.
+  test('a real symlink cycle beneath the vault is refused as unretryable, not as a conflict', (t) => {
+    // `vault/loopA` → `vault/loopB` → `vault/loopA`. Nothing is injected: the
+    // filesystem itself answers the resolution, so this row cannot be satisfied
+    // by a stub that happens to report the errno the assertion expects.
+    const a = path.join(vault, 'loopA');
+    const b = path.join(vault, 'loopB');
+    try {
+      fs.symlinkSync(b, a, 'dir');
+      fs.symlinkSync(a, b, 'dir');
+    } catch {
+      t.skip('directory symlink creation is not permitted on this platform');
+      return;
+    }
+    const cycled = path.join(a, 'topic.md');
+
+    // The raw errno first: if the platform ever stops answering ELOOP, the class
+    // assertion below would be judging a different state, so it must fail here.
+    const raw = classify(() => fs.realpathSync(cycled));
+    assert.strictEqual(raw.code, 'ELOOP', `the cycle must really answer ELOOP, saw ${raw.code}`);
+
+    const seen = classify(() => loadSelectedTopic(vault, cycled));
+    t.diagnostic(`real ELOOP -> code=${seen.code} exit=${seen.exit}`);
+    assert.strictEqual(seen.code, 'ECONTAINMENT', 'a permanent cycle is a vault-integrity condition, not a collision');
+    assert.strictEqual(seen.exit, 3, 'exit 4 would tell a script to re-read and re-run a condition that never clears');
+    // The class is carried by the code alone. Prefixing the sentence with
+    // `Security error: refusing to write outside the vault:` would accuse a loop
+    // that never left the vault of being an escape, and would leave a caller
+    // unable to tell the two apart from the text the user actually sees.
+    assert.doesNotMatch(seen.message, /Security error/u);
+    // The cause has to survive the re-classification, or exit 3 loses its
+    // diagnostic value: the classifier says "do not retry", only the message says why.
+    assert.match(seen.message, /Could not resolve/u, 'the OS cause must still travel in the message');
+    assert.match(seen.message, /ELOOP/u, 'the message must name which resolution failed');
+  });
+
+  test('EACCES injected at the resolution is unretryable (POSIX spelling of a denial)', (t) => {
+    // Injected, and named as such: on Windows a real traversal denial arrives as
+    // `EPERM`, not `EACCES`, so this errno cannot be produced natively here.
+    const denied = path.join(vault, 'denied', 'topic.md');
+    const seen = withRealpathErrno('denied', 'EACCES', () => classify(() => loadSelectedTopic(vault, denied)));
+    t.diagnostic(`injected EACCES -> code=${seen.code} exit=${seen.exit}`);
+    assert.strictEqual(seen.code, 'ECONTAINMENT', 'an ancestry nobody can vouch for is not fixed by retrying');
+    assert.strictEqual(seen.exit, 3);
+    assert.doesNotMatch(seen.message, /Security error/u, 'a denial is not an accusation of an escape');
+  });
+
+  test('ENAMETOOLONG injected at the resolution is unretryable', (t) => {
+    // Injected: a 300-character component makes `mkdirSync` answer `EINVAL` on
+    // this platform, and `realpathSync` of a long absent path answers `ENOENT`,
+    // which the walk-up swallows — so no filesystem state here yields this errno.
+    const toolong = path.join(vault, 'toolong', 'topic.md');
+    const seen = withRealpathErrno('toolong', 'ENAMETOOLONG', () => classify(() => loadSelectedTopic(vault, toolong)));
+    t.diagnostic(`injected ENAMETOOLONG -> code=${seen.code} exit=${seen.exit}`);
+    assert.strictEqual(seen.code, 'ECONTAINMENT', 'a name the path layer cannot express is not a collision');
+    assert.strictEqual(seen.exit, 3);
+  });
+
+  test('an errno this layer has never seen is not assumed retryable', (t) => {
+    // The blanket catch this replaced defaulted every unknown code to the
+    // retryable class. The default now runs the other way: an unrecognised errno
+    // is one this function cannot promise a retry will clear.
+    const odd = path.join(vault, 'odd', 'topic.md');
+    const seen = withRealpathErrno('odd', 'EMAXSIZE', () => classify(() => loadSelectedTopic(vault, odd)));
+    t.diagnostic(`injected EMAXSIZE -> code=${seen.code} exit=${seen.exit}`);
+    assert.strictEqual(seen.code, 'ECONTAINMENT');
+    assert.strictEqual(seen.exit, 3);
+  });
+
+  test('EPERM from a momentary collision stays the retryable class', (t) => {
+    // The bucket the split exists to preserve: another writer's rename can leave
+    // the leaf unresolvable for an instant, and re-reading is the right advice.
+    //
+    // NAMED DEBT (TF-F9): Windows reports a genuine traversal denial as this same
+    // `EPERM` — measured by two members, not assumed — so an errno-keyed split
+    // cannot reclassify a real Windows permission failure, which stays exit 4.
+    // ADR-0040 records the residual.
+    const raced = path.join(vault, 'raced', 'topic.md');
+    const seen = withRealpathErrno('raced', 'EPERM', () => classify(() => loadSelectedTopic(vault, raced)));
+    t.diagnostic(`injected EPERM -> code=${seen.code} exit=${seen.exit}`);
+    assert.strictEqual(seen.code, 'ECONFLICT', 'the transient class must survive the split');
+    assert.strictEqual(seen.exit, 4);
+  });
+
+  test('an ENOENT or ENOTDIR decline never reaches the classification', (t) => {
+    // Why the transient set lists only `EPERM`. `canonicalExistingPrefix` treats
+    // these two as "this component is simply missing" and walks up the chain, so
+    // they are swallowed inside `containment.ts` before the catch here can see
+    // them — measured on win32, where a path through a *file* component reports
+    // `ENOENT` rather than `ENOTDIR`. Listing them as transient would be a branch
+    // no filesystem state can select. If a change ever lets them through, this row
+    // goes RED instead of quietly making the set unjustified.
+    const blocker = path.join(vault, 'blocker.md');
+    fs.writeFileSync(blocker, '---\npalee_id: T-block\n---\n# Block\n', 'utf8');
+    const throughFile = classify(() => loadSelectedTopic(vault, path.join(blocker, 'topic.md')));
+    t.diagnostic(`ENOENT-behind-a-file -> code=${throughFile.code}`);
+    assert.strictEqual(throughFile.code, NO_THROW, 'a leaf below a non-directory is the sentinel, not a throw');
+
+    const absent = classify(() => loadSelectedTopic(vault, path.join(vault, 'gone', 'topic.md')));
+    assert.strictEqual(absent.code, NO_THROW, 'a missing directory is the sentinel, not a throw');
+  });
+
+  test('a missing leaf is the undefined return, not a throw', () => {
+    // Control on the other side of the catch: `canonicalExistingPrefix` treats
+    // `ENOENT` as "this component is simply missing" and walks up, so an absent
+    // note reaches the caller as the sentinel, never as a resolution failure.
+    const seen = classify(() => loadSelectedTopic(vault, path.join(vault, 'gone.md')));
+    assert.strictEqual(seen.code, NO_THROW, 'an absent leaf must not be raised as an error class');
+    assert.strictEqual(loadSelectedTopic(vault, path.join(vault, 'gone.md')), undefined);
+  });
+
+  test('a vault addressed through a parent link still loads its note', (t) => {
+    // `/vault-link` → `/vault`: both spellings name the same leaf, so the read is
+    // not a moved destination and must not be refused.
+    const notePath = path.join(vault, 'topic.md');
+    fs.writeFileSync(notePath, '---\npalee_id: T-linked\n---\n# Linked\n', 'utf8');
+    const link = path.join(path.dirname(vault), `link-${path.basename(vault)}`);
+    try {
+      fs.symlinkSync(vault, link, 'dir');
+    } catch {
+      t.skip('directory symlink creation is not permitted on this platform');
+      return;
+    }
+    try {
+      assert.strictEqual(
+        loadSelectedTopic(link, path.join(link, 'topic.md'))?.palee_id,
+        'T-linked',
+        'a parent alias is not a redirected leaf'
+      );
+    } finally {
+      fs.rmSync(link, { force: true });
+    }
+  });
+
+  // These two rows are the cost of removing the recorded destination, and they
+  // are pinned on purpose rather than deleted: ADR-0040 names the alias refusal as
+  // an accepted limitation, and a limitation nobody can re-run is a limitation
+  // nobody can revisit. Both states answer the same way, which is the limitation —
+  // the surviving comparison sees a spelling, not a history, so a stable alias and
+  // a destination that actually moved are indistinguishable to it.
+  test('an in-vault alias spelling is refused, and the refusal is not retryable by re-running', (t) => {
+    // `vault/alias` → `vault/real`, unchanged. Before the seam was removed a caller
+    // that passed the destination its metadata pass recorded loaded here at exit 0;
+    // now the relative paths differ (`alias/topic.md` against `real/topic.md`) and
+    // the note is refused. The read is still never followed outside the vault —
+    // `assertContainedInVault` ran first and passed — so this is a false refusal,
+    // not an escape, and it is the one stable-state outcome this change moves.
+    const real = path.join(vault, 'real');
+    fs.mkdirSync(real, { recursive: true });
+    fs.writeFileSync(path.join(real, 'topic.md'), '---\npalee_id: T-alias\n---\n# Alias\n', 'utf8');
+    const alias = path.join(vault, 'alias');
+    try {
+      fs.symlinkSync(real, alias, 'dir');
+    } catch {
+      t.skip('directory symlink creation is not permitted on this platform');
+      return;
+    }
+    const aliasNote = path.join(alias, 'topic.md');
+
+    const [selected] = loadTopicMetadata(vault, { files: [aliasNote] });
+    assert.ok(selected !== undefined, 'the metadata pass still resolves an aliased note');
+
+    const seen = classify(() => loadSelectedTopic(vault, aliasNote));
+    t.diagnostic(`stable alias spelling -> code=${seen.code} exit=${seen.exit}`);
+    assert.strictEqual(seen.code, 'ECONFLICT', 'an aliased destination is refused rather than followed');
+    assert.strictEqual(seen.exit, 4);
+    assert.match(seen.message, /resolves to/u, 'the refusal names both spellings it compared');
+    assert.doesNotMatch(seen.message, /Security error/u, 'an in-vault alias is not an escape accusation');
+  });
+
+  test('a redirect after selection is refused by the surviving comparison', (t) => {
+    // The state the deleted seam existed for, still refused — through the relative
+    // path alone now, which is why it cannot tell this apart from the row above.
+    const real = path.join(vault, 'real-two');
+    fs.mkdirSync(real, { recursive: true });
+    fs.writeFileSync(path.join(real, 'topic.md'), '---\npalee_id: T-alias-two\n---\n# Alias\n', 'utf8');
+    const alias = path.join(vault, 'alias-two');
+    try {
+      fs.symlinkSync(real, alias, 'dir');
+    } catch {
+      t.skip('directory symlink creation is not permitted on this platform');
+      return;
+    }
+    const aliasNote = path.join(alias, 'topic.md');
+    const [selected] = loadTopicMetadata(vault, { files: [aliasNote] });
+    assert.ok(selected !== undefined);
+
+    // The alias now points somewhere else, so the destination moved after selection.
+    const elsewhere = path.join(vault, 'elsewhere');
+    fs.mkdirSync(elsewhere, { recursive: true });
+    fs.writeFileSync(path.join(elsewhere, 'topic.md'), '---\npalee_id: T-alias-two\n---\n# Alias\n', 'utf8');
+    fs.unlinkSync(alias);
+    fs.symlinkSync(elsewhere, alias, 'dir');
+
+    const seen = classify(() => loadSelectedTopic(vault, aliasNote));
+    assert.strictEqual(seen.code, 'ECONFLICT', 'a redirect after selection is still refused');
+    assert.strictEqual(seen.exit, 4);
+  });
+
+  test('a note under a redirected directory is refused', (t) => {
+    // `/vault/a` → `/vault/.archive`: both operands resolve to the same leaf, so
+    // only the relative-path comparison can tell that the destination moved.
+    const noteDir = path.join(vault, 'a');
+    fs.mkdirSync(noteDir, { recursive: true });
+    const notePath = path.join(noteDir, 'topic.md');
+    fs.writeFileSync(notePath, '---\npalee_id: T-moved\n---\n# Moved\n', 'utf8');
+
+    const archive = path.join(vault, '.archive');
+    fs.mkdirSync(archive, { recursive: true });
+    fs.writeFileSync(path.join(archive, 'topic.md'), '---\npalee_id: T-moved\n---\n# Moved\n', 'utf8');
+
+    fs.renameSync(noteDir, path.join(vault, 'a-real'));
+    try {
+      fs.symlinkSync(archive, noteDir, 'dir');
+    } catch {
+      t.skip('directory symlink creation is not permitted on this platform');
+      return;
+    }
+
+    assert.throws(
+      () => loadSelectedTopic(vault, notePath),
+      (e: unknown) => (e as { code?: string }).code === 'ECONFLICT' && /resolves to/.test((e as Error).message),
+      'a redirected ancestor beneath the vault root is a moved destination'
+    );
+  });
+
+  test('a note under an untouched directory still loads', () => {
+    // Control: the same layout without the redirect, so the case above cannot
+    // pass because every nested note is refused.
+    const noteDir = path.join(vault, 'b');
+    fs.mkdirSync(noteDir, { recursive: true });
+    const notePath = path.join(noteDir, 'topic.md');
+    fs.writeFileSync(notePath, '---\npalee_id: T-kept\n---\n# Kept\n', 'utf8');
+
+    assert.strictEqual(loadSelectedTopic(vault, notePath)?.palee_id, 'T-kept');
+  });
+
+  test('a note swapped for a link outside the vault is refused, not read', (t) => {
+    const notePath = path.join(vault, 'topic.md');
+    fs.writeFileSync(notePath, '---\npalee_id: T-selected\n---\n# Selected\n', 'utf8');
+    const outsideNote = path.join(outside, 'secret.md');
+    fs.writeFileSync(outsideNote, '---\npalee_id: T-secret\n---\n# OUTSIDE-CANARY\n', 'utf8');
+
+    fs.unlinkSync(notePath);
+    try {
+      fs.symlinkSync(outsideNote, notePath);
+    } catch {
+      t.skip('file symlink creation is not permitted on this platform');
+      return;
+    }
+
+    // The unguarded read this replaces followed the link and returned the
+    // outside note's bytes, which is the leak the guard exists to close.
+    assert.throws(
+      () => loadSelectedTopic(vault, notePath),
+      (e: unknown) => (e as { code?: string }).code === 'ECONTAINMENT'
+    );
+  });
+});
+
+/**
+ * Reports `target` as the type `isFile` names for the duration of `body`.
+ *
+ * @param target - Absolute path whose stat is spoofed
+ * @param isFile - What `stats.isFile()` should answer for that path
+ * @param body - Code under observation
+ * @returns Whatever `body` returned
+ * @remarks
+ * A real named pipe cannot be created portably, and one that is really opened
+ * blocks instead of failing — which is the defect, not a test. Spoofing the stat
+ * lets the loader's own gate be driven with the size a pipe reports while the
+ * counters prove whether it went on to open the path.
+ */
+function withStatType<T>(target: string, isFile: boolean, body: () => T): T {
+  const holder = fs as unknown as { statSync: typeof fs.statSync };
+  const original = fs.statSync;
+  holder.statSync = ((filePath: unknown, ...rest: unknown[]): unknown => {
+    const stats = (original as unknown as (...a: unknown[]) => unknown).apply(fs, [filePath, ...rest]) as fs.Stats;
+    if (filePath === target) {
+      return { mtimeMs: stats.mtimeMs, size: stats.size, isFile: () => isFile } as unknown as fs.Stats;
+    }
+    return stats;
+  }) as typeof fs.statSync;
+  try {
+    return body();
+  } finally {
+    holder.statSync = original;
+  }
+}
+
+describe('the loaders decline a non-regular note source before opening it', () => {
+  let vault: string;
+  let notePath: string;
+
+  beforeEach(() => {
+    vault = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palee-loader-type-')));
+    notePath = path.join(vault, 'pipe.md');
+    fs.writeFileSync(notePath, '---\npalee_id: T-pipe\ntitle: Pipe\n---\n# Pipe\n', 'utf8');
+  });
+
+  afterEach(() => {
+    fs.rmSync(vault, { recursive: true, force: true });
+  });
+
+  test('loadTopics never opens a path that is not a regular file', () => {
+    const counted = countReads([notePath], () =>
+      withStatType(notePath, false, () => loadTopics(vault, { files: [notePath], cache: new TrackingCache() }))
+    );
+
+    assert.deepStrictEqual(counted.result, [], 'a pipe is not a topic note');
+    assert.strictEqual(counted.reads.get(notePath), 0, 'the path is never opened or read');
+  });
+
+  test('loadTopics loads the same note when the stat calls it a regular file', () => {
+    // The control: it proves the spoofed stat reaches the loader, so the case
+    // above cannot pass by reading a path the loader never considered.
+    const counted = countReads([notePath], () =>
+      withStatType(notePath, true, () => loadTopics(vault, { files: [notePath], cache: new TrackingCache() }))
+    );
+
+    assert.strictEqual(counted.result.length, 1, 'the note loads under the same mock');
+    assert.strictEqual(counted.result[0]?.palee_id, 'T-pipe');
+    assert.ok((counted.reads.get(notePath) ?? 0) > 0, 'and it was read to get there');
+  });
+
+  test('loadTopicMetadata never opens a path that is not a regular file', () => {
+    const counted = countReads([notePath], () =>
+      withStatType(notePath, false, () => loadTopicMetadata(vault, { files: [notePath] }))
+    );
+
+    assert.deepStrictEqual(counted.result, [], 'a pipe is not a topic note');
+    assert.strictEqual(counted.reads.get(notePath), 0, 'the path is never opened');
+  });
+
+  test('loadTopicMetadata reads the same note when the stat calls it a regular file', () => {
+    const counted = countReads([notePath], () =>
+      withStatType(notePath, true, () => loadTopicMetadata(vault, { files: [notePath] }))
+    );
+
+    assert.strictEqual(counted.result.length, 1, 'the metadata load reaches the file under the same mock');
+    assert.strictEqual(counted.result[0]?.palee_id, 'T-pipe');
+    assert.ok((counted.reads.get(notePath) ?? 0) > 0, 'and it was opened to get there');
   });
 });

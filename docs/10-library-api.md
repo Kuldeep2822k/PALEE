@@ -15,7 +15,13 @@ import {
 } from '@kuldeep2822k/palee';
 ```
 
-`package.json` maps the root to `dist/src/index.js` (types at `dist/src/index.d.ts`). The complete root surface is listed in [`test/fixtures/public-api.golden.json`](https://github.com/Kuldeep2822k/cli/blob/main/test/fixtures/public-api.golden.json); `test/public-api-surface.test.ts` fails when an export is added or removed without updating that file. Treat the golden list as the API report: adding an export is a feature, removing or renaming one is a breaking change.
+`package.json` maps the root to `dist/src/index.js` with declarations at `dist/src/index.d.ts`.
+`test/public-api-surface.test.ts` checks two reports in `test/fixtures/`.
+
+- `public-api.golden.json` lists runtime export names.
+- `public-types.golden.txt` records named types exported by the built root, including interfaces, aliases and classes. It catches changes such as removing `LoadedTopic` or making its `content` field optional.
+
+For an intentional type change, run `npm run build` followed by `node --import tsx test/public-api-report.ts` and review the diff. Treat removals, renames and incompatible changes to required fields as breaking changes.
 
 ### Deep imports
 

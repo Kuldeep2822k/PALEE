@@ -13,7 +13,7 @@ import { ExitCode, exitCodeFor } from './exit-codes';
 import fs from 'fs';
 import path from 'path';
 import {
-  loadTopics,
+  loadTopicMetadata,
   getDrafts,
   getTopicDrafts,
   deleteTopicDrafts,
@@ -35,8 +35,12 @@ import {
   hasCompletedSession,
   formatCheckpointMarker,
 } from '../storage';
-import type { DerivedHotState, LoadedTopic } from '../storage';
-import { resolveTopicQuery } from './topic-query';
+import type { DerivedHotState, TopicMetadata } from '../storage';
+// Imported from the module, not the barrel: this is the dependency probe, and
+// routing it through `../storage` would add it to the package's re-export surface
+// for a caller that has no use for it (ADR-0040).
+import { ensureYamlRuntime } from '../storage/frontmatter';
+import { normalizeTopicOption, resolveTopicQuery } from './topic-query';
 import { DraftRecoveryAction, SessionOptions } from '../types';
 
 /**
@@ -51,7 +55,7 @@ export type SessionTopicOutcome =
   | { kind: 'topic'; topicId: string }
   | { kind: 'none' }
   | { kind: 'not-found'; query: string }
-  | { kind: 'ambiguous'; query: string; candidates: LoadedTopic[] };
+  | { kind: 'ambiguous'; query: string; candidates: TopicMetadata[] };
 
 /** The two outcomes that are a refused `--topic` argument rather than a decision. */
 type SessionTopicFailure = Extract<SessionTopicOutcome, { kind: 'not-found' | 'ambiguous' }>;
@@ -100,7 +104,10 @@ function resolveSessionTopicResolution(
   const trimmed = typeof explicitTopic === 'string' ? explicitTopic.trim() : '';
   if (trimmed.length > 0) {
     if (trimmed.toLowerCase() === '(none)') return { kind: 'none' };
-    const resolution = resolveTopicQuery(loadTopics(vaultPath), trimmed);
+    // WS6-006: a session records the topic's canonical id, so the query only
+    // needs note identity — the metadata-only scan yields the identical
+    // id/title/path values without reading or hashing a single body.
+    const resolution = resolveTopicQuery(loadTopicMetadata(vaultPath), trimmed);
     if (resolution.kind === 'none') {
       // #313: an explicit `--topic` that names the in-flight session's stored
       // `active_topic` is tolerated for end/draft even when the note was
@@ -309,7 +316,18 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           return;
         }
 
-        
+        // The dependency check runs here, after the non-interactive return and
+        // before anything the user cannot undo. The menu below offers `d`, which
+        // resolves a draft by unlinking it — a path that parses nothing — so with a
+        // broken `yaml` install the draft could be destroyed by a command that then
+        // failed at its own confirmation step. Probing first means the command stops
+        // with the draft still on disk; the throw reaches this handler's catch and
+        // exits 5, which is the class a missing declared dependency already produced
+        // before the parser was made lazy (WS6-004). It is deliberately not called
+        // when there is no draft: `yaml` is the largest module here, and a plain
+        // `session start` must not pay for it (WS6-004).
+        ensureYamlRuntime();
+
         const rl = readline.createInterface({
           input: process.stdin,
           output: jsonMode ? process.stderr : process.stdout,
@@ -433,10 +451,9 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // Without the flag there is nothing to validate yet: the hot-memory fallback
       // stays where it is below, so the `hot.md` read order that
       // `test/session-hot-reads.test.ts` characterizes is untouched.
+      const explicitTopic = normalizeTopicOption(options.topic);
       const explicitOutcome =
-        options.topic && options.topic.trim().length > 0
-          ? resolveSessionTopicResolution(vaultPath, options.topic)
-          : null;
+        explicitTopic === undefined ? null : resolveSessionTopicResolution(vaultPath, explicitTopic);
       if (explicitOutcome && isSessionTopicFailure(explicitOutcome)) {
         reportUnresolvedSessionTopic(explicitOutcome, jsonMode);
         return;
@@ -506,7 +523,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         ? explicitOutcome.kind === 'topic'
           ? explicitOutcome.topicId
           : null
-        : derivedTopic ?? resolveSessionTopic(vaultPath, options.topic);
+        : derivedTopic ?? resolveSessionTopic(vaultPath, explicitTopic);
 
       // #546: with no --topic and no active topic in hot.md there is nothing to open
       // a session for. The old flow fell through to the success banner and exit 0
@@ -625,7 +642,11 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
     }
 
     if (action === 'draft') {
-      const topicOutcome = resolveSessionTopicResolution(vaultPath, options.topic, { tolerateActiveTopic: true });
+      const topicOutcome = resolveSessionTopicResolution(
+        vaultPath,
+        normalizeTopicOption(options.topic),
+        { tolerateActiveTopic: true }
+      );
       if (isSessionTopicFailure(topicOutcome)) {
         reportUnresolvedSessionTopic(topicOutcome, jsonMode);
         return;
@@ -697,7 +718,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // not require the note to still exist (`already_recorded` can clear it).
       // An explicit `--topic` matching that marker is the same trusted retry;
       // every other explicit query still goes through lookup validation.
-      const explicitTopic = options.topic?.trim();
+      const explicitTopic = normalizeTopicOption(options.topic);
       const topicOutcome: SessionTopicOutcome = explicitTopic
         ? explicitTopic === activeSession?.topic_id
           ? { kind: 'topic', topicId: activeSession.topic_id }

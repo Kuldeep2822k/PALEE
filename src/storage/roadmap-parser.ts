@@ -10,7 +10,7 @@
  *    each `## Track` section's ordered `[[...]]` items form one dependency chain
  */
 
-import yaml from 'yaml';
+import { yamlRuntime } from './yaml-runtime';
 import { normalizeDependencies } from './dependencies';
 import { parseFrontmatter } from './frontmatter';
 import { extractWikilinks, stripFencedCodeBlocks, type ParsedWikilink } from '../engine/auto-chain';
@@ -187,6 +187,12 @@ export function parseRoadmapContent(rawContent: string, filePath?: string): Pars
       };
     }
   }
+
+  // The runtime is loaded outside the format probes below: a broken installation
+  // is not a malformed roadmap. Acquired inside them, a failed `require` would
+  // read as "this format did not match" and the caller would report invalid
+  // input instead of a package missing its declared dependency.
+  const yaml = yamlRuntime();
 
   // 2. Try Embedded YAML Code Blocks (supports whitespace or info strings after language tag)
   const codeBlockRegex = /```(?:ya?ml)[^\n\r]*\r?\n([\s\S]*?)\r?\n```/gi;

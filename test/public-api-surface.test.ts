@@ -8,9 +8,8 @@
  * - `package.json` has an exports map: one documented root, `./package.json`,
  *   and wildcard patterns that keep every existing deep import resolving —
  *   with or without the `.js` extension, because the package predates the map.
- * - The root barrel is a checked-in golden list. Adding or removing a root
- *   export without updating `test/fixtures/public-api.golden.json` fails here,
- *   which is the API report a semver consumer can diff.
+ * - Separate reports track runtime names and the built root's public type
+ *   declarations, including types erased from JavaScript.
  * - `src/` and `test/` are not exposed; only `dist/**` and the manifest are.
  *
  * The resolution half runs against the real built package through a symlinked
@@ -26,6 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import * as api from '../src/index';
+import { publicTypeReport, TYPE_REPORT } from './public-api-report';
 
 const ROOT = path.resolve(__dirname, '..');
 const GOLDEN = path.join(ROOT, 'test', 'fixtures', 'public-api.golden.json');
@@ -62,7 +62,14 @@ describe('package exports map (WS4-006)', () => {
     );
   });
 
-  test('every root export is in the checked-in API report', () => {
+  test('public type names and declarations match the built package', () => {
+    const actual = publicTypeReport();
+    assert.match(actual, /^export interface LoadedTopic extends TopicMetadata/m);
+    assert.strictEqual(actual, fs.readFileSync(TYPE_REPORT, 'utf8').replace(/\r\n/g, '\n'),
+      'Public types changed. Review the declaration diff before updating public-types.golden.txt.');
+  });
+
+  test('every runtime root export is in the checked-in API report', () => {
     const golden = JSON.parse(fs.readFileSync(GOLDEN, 'utf8')) as { exports: string[] };
     const actual = Object.keys(api).sort();
     assert.ok(golden.exports.length > 100, 'the golden list must be the full root surface');

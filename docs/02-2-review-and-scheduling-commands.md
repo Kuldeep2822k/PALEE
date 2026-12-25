@@ -124,21 +124,23 @@ When `palee review` executes [src/cli/review.ts](https://github.com/Kuldeep2822k
 flowchart TD
     ReviewInput["palee review<br/>&lt;topic&gt; &lt;0..5&gt;"] --> ValRating{"Is quality an integer 0..5?"}
     ValRating -->|"No"| ErrRating["Exit Code 2 (Invalid Quality)"]
-    ValRating -->|"Yes"| FindTopic["Resolve Topic (loadTopics) & Compute Initial Hash"]
-    
+    ValRating -->|"Yes"| FindTopic["Resolve Topic (loadTopicMetadata)"]
+
     FindTopic --> MatchCheck{"Matches Found?"}
     MatchCheck -->|"0 Matches"| ErrNotFound["Exit Code 2 (Topic Not Found)"]
     MatchCheck -->|"&gt;1 Matches"| ErrAmbiguous["Exit Code 2 (Ambiguous Query)"]
-    MatchCheck -->|"1 Match"| SM2Calc["processReview() (SM-2 Engine)"]
-    
+    MatchCheck -->|"1 Match"| SelRead["loadSelectedTopic()<br/>containment + identity guard"]
+
+    SelRead -->|"escapes vault / unresolvable"| ErrContain["Exit Code 3 (ECONTAINMENT)"]
+    SelRead -->|"gone, oversized, not a note"| ErrOCC
+    SelRead -->|"same palee_id and title"| ComputeHash["computeFingerprint(topic.content)"]
+
+    ComputeHash --> SM2Calc["processReview() (SM-2 Engine)"]
     SM2Calc --> MastSync["computeTopicMastery() (4-Pillars)"]
     MastSync --> DateCalc["computeDueDate() & formatLocalDateOnly()"]
-    DateCalc --> PreWriteRead["TOCTOU Check:<br/>Re-read Note from Disk"]
-    PreWriteRead --> HashMatch{"freshFingerprint === initialFingerprint?"}
-    HashMatch -->|"Mismatch / Modified"| ErrOCC["Exit Code 4 (OCC ECONFLICT)"]
-    HashMatch -->|"Match"| AtomicCommit["atomicWrite() with Fresh Fingerprint"]
-    
-    AtomicCommit -->|"Lock / Write Conflict"| ErrOCC
+    DateCalc --> AtomicCommit["atomicWrite() with that Fingerprint"]
+
+    AtomicCommit -->|"OCC / Lock under the target lock"| ErrOCC["Exit Code 4 (OCC ECONFLICT)"]
     AtomicCommit -->|"Success"| SuccessReview["Review recorded (Exit 0)"]
 ```
 
@@ -341,7 +343,7 @@ palee assess <topic> [--conceptual N] [--practical N] [--debug N] [--feynman N] 
 
 | Argument / Option | Type | Valid Values | Description | Example |
 | :--- | :--- | :--- | :--- | :--- |
-| `<topic>` | `string` | an exact `palee_id`, or a substring of one, or a case-insensitive fragment of a title, or the note's exact vault path | The topic being assessed. An exact ID wins outright, so a note called `T-math-2` cannot turn `T-math` into an ambiguity error; the path is consulted only when nothing matched by ID or title. | `"Recursion"` |
+| `<topic>` | `string` | an exact `palee_id`, or a substring of one, or a case-insensitive fragment of a title, or the note's exact vault path | The topic being assessed. A query shaped like a path (a separator, or a `.md` suffix) is resolved only as a vault path — never against a title — so a stale paste is refused instead of matched onto another note. An exact `palee_id` spelling the same string still resolves when no note lives at that path, and a spelling that names both a path and a different note's id is reported as ambiguous. Any other query resolves the typed spelling first, then the trimmed one, with an exact `palee_id` winning outright so a note called `T-math-2` cannot turn `T-math` into an ambiguity error. | `"Recursion"` |
 | `--conceptual <N>` | `number` | `0`..`1` | Understanding of the idea itself. | `0.8` |
 | `--practical <N>` | `number` | `0`..`1` | Ability to apply it. | `0.7` |
 | `--debug <N>` | `number` | `0`..`1` | Troubleshooting a broken case. | `0.6` |
@@ -406,11 +408,11 @@ A lowered mastery closes the gate it had opened, so the notes that were ready be
 
 The warning is not a gate. `--force` drops the two lines above it and changes nothing else: the assessment is recorded and exits `0` either way, which is the same bargain `palee review --force` strikes with an early review (#301). Refusing a lowering outright would have made the honest case — a learner discovering they did not know the material — the expensive one.
 
-`--dry-run` prints the mastery and dependent-availability output from that report, but omits the lowering warning and `--force` hint, which are printed only for a non-forced recording run. It writes nothing. The note is not locked, not modified, and its mtime does not move; but every check a recording run performs before the atomic write still runs first, including the stored-pillar reads and the note re-read with its fingerprint compare. So a preview that exits `2` or `4` is telling you the real call would have exited the same way, and a preview that says `1 topic(s) are no longer offered` is reporting the effect the write produces — both come from one code path, which is what keeps a forecast from drifting into a lie (#269). Parity ends at the write itself: the preview reports the pre-write exit result and the write's anticipated effect, but it acquires no lock, and the recording run takes the note's lock inside the atomic write, where a lock held by another process is an `ECONFLICT` in its own right. A preview that exits `0` therefore does not promise the recording run will — an active lock can still make it exit `4`.
+`--dry-run` prints the mastery and dependent-availability output from that report, but omits the lowering warning and `--force` hint, which are printed only for a non-forced recording run. It writes nothing. The note is not locked, not modified, and its mtime does not move; but every check a recording run performs before the atomic write still runs first, including the stored-pillar reads and the single selected-note read whose bytes the fingerprint is taken from. So a preview that exits `2`, `3` or `4` is telling you the real call would have exited the same way, and a preview that says `1 topic(s) are no longer offered` is reporting the effect the write produces — both come from one code path, which is what keeps a forecast from drifting into a lie (#269). Parity ends at the write itself: the preview reports the pre-write exit result and the write's anticipated effect, but it acquires no lock, and the recording run takes the note's lock inside the atomic write, where a lock held by another process is an `ECONFLICT` in its own right. A preview that exits `0` therefore does not promise the recording run will — an active lock can still make it exit `4`.
 
 ### Concurrency
 
-The note is re-read immediately before the write and its fingerprint compared. A note modified, moved or deleted in that window is an `ECONFLICT` — exit `4`, nothing written, re-run to retry — rather than a merge of two assessments.
+The command resolves the note in a metadata pass and reads its body in a second, guarded pass. A path that no longer resolves inside the vault is refused there — exit `3`, `palee assess --dry-run` included — and a note that will not read back at all is refused with exit `4` and a message that names the path without claiming a cause, because removal, a non-note replacement, a file grown past the read cap and a stripped `palee_id` all arrive the same way. `palee validate` is where the cause is reported. The note is then re-read under the target lock by `atomicWrite` and its fingerprint compared. A note modified, moved or deleted in that window is an `ECONFLICT` — exit `4`, nothing written, re-run to retry — rather than a merge of two assessments. See [ADR-0040](./adr/0040-single-note-selected-read-and-identity-guard.md).
 
 ---
 
@@ -422,11 +424,13 @@ Only exits a command can produce are listed; codes it never returns are omitted.
 | :--- | :---: | :--- |
 | `palee review` | 0 | Successfully recorded SM-2 review and calculated next interval and due date; an early review (#301) also prints a warning naming the previous due date unless `--force` is given. |
 | `palee review` | 2 | Quality rating not an integer `0..5`, unconfigured vault, topic not found, or ambiguous query. |
-| `palee review` | 4 | OCC conflict during atomic write (`isConflictError`). |
+| `palee review` | 3 | The selected note's path resolves outside the vault, or cannot be resolved at all, when the body is read. Reachable only inside the window between the metadata pass and the read — a vault left in that state declines the note in the first pass and exits `2` — so it is not a condition a note sitting on disk produces. No retry makes it safe. |
+| `palee review` | 4 | OCC conflict during atomic write (`isConflictError`), or the selected note could not be re-read after resolution. |
 | `palee review` | 5 | File write error or unexpected runtime exception. |
 | `palee assess` | 0 | Assessment recorded, `topic_mastery` recomputed, and the availability change reported; a lowering that re-hides dependents also prints a warning naming them unless `--force` is given, and `--dry-run` reports the same effect while writing nothing (#269). |
 | `palee assess` | 2 | No pillar score given, a score outside `0..1`, a stored pillar score that is unusable, topic not found, or an ambiguous query (every match is listed). |
-| `palee assess` | 4 | The note was modified, moved or deleted between the read and the write (`ECONFLICT`); re-run to retry. A `--dry-run` reaches this too, because it performs the same re-read without writing. |
+| `palee assess` | 3 | The selected note's path resolves outside the vault, or cannot be resolved at all, when the body is read — `--dry-run` included, since a preview runs the same guarded read. Reachable only inside the window between the metadata pass and the read; a vault left in that state declines the note in the first pass and exits `2`. No retry makes it safe. |
+| `palee assess` | 4 | The note was modified, moved or deleted between the read and the write (`ECONFLICT`), or it could not be re-read after selection; re-run to retry. A `--dry-run` reaches this too, because it performs the same re-read without writing. A note that grew past `MAX_NOTE_SOURCE_BYTES`, or lost a usable `palee_id`, arrives as this refusal as well — the file still exists, and the message deliberately claims no cause. |
 | `palee assess` | 5 | Unexpected runtime exception. |
 | `palee next` | 0 | Successfully displayed next due topic, all due topics (`--all`), a fully prerequisite-gated queue (`status: "blocked"`), or empty vault state. |
 | `palee next` | 2 | Unconfigured or non-existent vault path. |
