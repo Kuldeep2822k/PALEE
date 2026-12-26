@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { requestAbortScope } from '../src/cli/request-abort';
 
-function windowsPipe(t: TestContext) {
+function windowsPipe(t: TestContext, stdin = new PassThrough()) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const stdin = new PassThrough();
   const scope = requestAbortScope({ stdin, platform: 'win32' });
   t.after(() => {
     scope.dispose();
@@ -32,6 +31,33 @@ test('Windows waits for delayed startup EOF without cancelling', async (t) => {
   assert.equal(stdin.readableEnded, true);
   assert.equal(scope.signal.aborted, false);
   assert.equal(stdin.listenerCount('close'), 0);
+});
+
+test('a flowing pipe can still have startup EOF queued on the next tick', async (t) => {
+  await Promise.resolve();
+  const stdin = new PassThrough();
+  stdin.resume();
+  stdin.end();
+  assert.equal(stdin.readableFlowing, true);
+  assert.equal(stdin.readableEnded, false);
+  const { scope } = windowsPipe(t, stdin);
+  await setImmediate();
+  assert.equal(stdin.readableEnded, true);
+  assert.equal(scope.signal.aborted, false);
+  assert.equal(await readyByNextTurn(scope.ready), true);
+  assert.equal(stdin.listenerCount('data'), 0);
+});
+
+test('a flowing pipe keeps its reader and releases startup on data', async (t) => {
+  const stdin = new PassThrough();
+  const record = once(stdin, 'data');
+  const { scope } = windowsPipe(t, stdin);
+  assert.equal(await readyByNextTurn(scope.ready), false);
+  stdin.write('record');
+  assert.equal(await readyByNextTurn(scope.ready), true);
+  assert.deepEqual(await record, [Buffer.from('record')]);
+  assert.equal(stdin.readableFlowing, true);
+  assert.equal(stdin.listenerCount('data'), 0);
 });
 
 test('a silent Windows pipe arms cancellation at the startup deadline', async (t) => {
@@ -63,6 +89,20 @@ test('closing the stream during startup releases the wait without cancelling', a
   stdin.destroy();
   assert.equal(await readyByNextTurn(scope.ready), true);
   assert.equal(scope.signal.aborted, false);
+});
+
+test('an interrupt during the initial read skips the startup wait', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stdin = new Readable({ read() { process.emit('SIGINT'); } });
+  const scope = requestAbortScope({ stdin, platform: 'win32' });
+  try {
+    assert.equal(scope.signal.aborted, true);
+    assert.equal(await readyByNextTurn(scope.ready), true);
+    assert.equal(stdin.listenerCount('close'), 0);
+  } finally {
+    scope.dispose();
+    stdin.destroy();
+  }
 });
 
 test('an interrupt releases the startup wait and aborts immediately', async (t) => {

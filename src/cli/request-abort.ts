@@ -164,7 +164,7 @@ export function requestAbortScope(options?: { stdin?: Readable | null; platform?
       await setImmediate();
       return;
     }
-    if (!isWatchableStdin(stream) || stream.readableLength > 0 || stream.readableFlowing) return;
+    if (controller.signal.aborted || !isWatchableStdin(stream) || stream.readableLength > 0) return;
     // Windows can deliver spawnSync EOF several polls after read(0). Share
     // the scope's end listener and bound the wait for a live, silent writer.
     await new Promise<void>((resolve) => {
@@ -173,6 +173,7 @@ export function requestAbortScope(options?: { stdin?: Readable | null; platform?
         clearTimeout(timer);
         if (poll) clearInterval(poll);
         stream.removeListener('close', finish);
+        stream.removeListener('data', finish);
         resolve();
       }
       const timer = setTimeout(finish, 250);
@@ -183,6 +184,9 @@ export function requestAbortScope(options?: { stdin?: Readable | null; platform?
       }, 10) : undefined;
       finishStartup = finish;
       stream.once('close', finish);
+      // Flowing pipes can still have EOF queued. Observe their existing data
+      // flow without switching a paused stream into flowing mode.
+      if (stream.readableFlowing) stream.once('data', finish);
     });
   }
   function prepareStdin(): Promise<void> {
