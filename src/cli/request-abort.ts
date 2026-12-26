@@ -1,6 +1,6 @@
 import fs from 'fs';
 import type { Readable } from 'node:stream';
-import { setImmediate, setTimeout } from 'node:timers/promises';
+import { setImmediate } from 'node:timers/promises';
 import { isatty } from 'node:tty';
 import { isAffirmativeEnvFlag } from './env-flag';
 
@@ -65,15 +65,28 @@ function isTerminal(stream: Readable): boolean {
 }
 
 /**
- * spawnSync closes its pipe before the child runs. readableEnded only reflects
- * this after a read. Two check phases guarantee an intervening I/O poll even
- * when the read started just before the first check. On Windows the asynchronous
- * pipe read can take several turns, so allow a short wait before the last poll.
- * An open, silent writer must never block dispatch indefinitely.
+ * Windows can report a closed spawnSync pipe several polls after read(0).
+ * Finish as soon as EOF arrives. Bound the wait for a live, silent writer
+ * since Node exposes no synchronous pipe status on Windows.
  */
-async function checkInitialPipeEof(): Promise<void> {
+async function checkInitialPipeEof(stdin: Readable): Promise<void> {
+  if (process.platform === 'win32') {
+    if (!isWatchableStdin(stdin) || stdin.readableLength > 0) return;
+    await new Promise<void>((resolve) => {
+      function finish(): void {
+        clearTimeout(timer);
+        stdin.removeListener('end', finish);
+        stdin.removeListener('close', finish);
+        resolve();
+      }
+      const timer = setTimeout(finish, 250);
+      stdin.once('end', finish);
+      stdin.once('close', finish);
+    });
+    return;
+  }
+  // Two check phases guarantee an intervening I/O poll on POSIX.
   await setImmediate();
-  if (process.platform === 'win32') await setTimeout(10);
   await setImmediate();
 }
 
@@ -171,7 +184,7 @@ export function requestAbortScope(options?: { stdin?: Readable | null }): Reques
       else startedFdRead = true;
       stdin.read(0);
     }
-    return eofArmed ? Promise.resolve() : checkInitialPipeEof().then(() => {
+    return eofArmed ? Promise.resolve() : checkInitialPipeEof(stdin).then(() => {
       eofArmed = true;
     });
   }
