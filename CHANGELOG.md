@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Windows connection checks** now wait for delayed startup EOF on a dedicated cancellation pipe. An already closed pipe no longer cancels the request when Windows reports EOF within 250 ms.
+
 - **The invariant register has a status column**: every ID is implemented, deferred, or a known defect, and `test/invariants-register-status.test.ts` fails when an ID is unowned or a deferred clause is cited as coverage.
 
 ### Changed

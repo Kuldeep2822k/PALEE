@@ -65,32 +65,6 @@ function isTerminal(stream: Readable): boolean {
 }
 
 /**
- * Windows can report a closed spawnSync pipe several polls after read(0).
- * Finish as soon as EOF arrives. Bound the wait for a live, silent writer
- * since Node exposes no synchronous pipe status on Windows.
- */
-async function checkInitialPipeEof(stdin: Readable): Promise<void> {
-  if (process.platform === 'win32') {
-    if (!isWatchableStdin(stdin) || stdin.readableLength > 0) return;
-    await new Promise<void>((resolve) => {
-      function finish(): void {
-        clearTimeout(timer);
-        stdin.removeListener('end', finish);
-        stdin.removeListener('close', finish);
-        resolve();
-      }
-      const timer = setTimeout(finish, 250);
-      stdin.once('end', finish);
-      stdin.once('close', finish);
-    });
-    return;
-  }
-  // Two check phases guarantee an intervening I/O poll on POSIX.
-  await setImmediate();
-  await setImmediate();
-}
-
-/**
  * Resolves which stdin stream, if any, this scope should watch for EOF.
  *
  * @param injected - Optional caller-owned cancellation stream
@@ -128,6 +102,7 @@ function resolveCancelStdin(injected: Readable | null | undefined): Readable | n
  *
  * @param options - `stdin` is an internal test seam: `null` disables stdin watching,
  * a stream overrides fd-0 resolution, and omitting it resolves `process.stdin`.
+ * Tests can select the pipe startup policy with `platform`.
  * @returns The scope. Await `ready` before dispatch and call `dispose()` when the request settles.
  *
  * @remarks
@@ -140,11 +115,15 @@ function resolveCancelStdin(injected: Readable | null | undefined): Readable | n
  * so even a close immediately after dispatch cancels the request. Buffered input
  * belongs to the next reader. Node delivers end only after that input is consumed.
  */
-export function requestAbortScope(options?: { stdin?: Readable | null }): RequestAbortScope {
+export function requestAbortScope(options?: { stdin?: Readable | null; platform?: NodeJS.Platform }): RequestAbortScope {
   const injected = options?.stdin;
   const stdin = resolveCancelStdin(injected);
   const controller = new AbortController();
-  const onInterrupt = (): void => controller.abort();
+  let finishStartup: (() => void) | undefined;
+  const onInterrupt = (): void => {
+    controller.abort();
+    finishStartup?.();
+  };
 
   for (const signal of INTERRUPT_SIGNALS) {
     process.once(signal, onInterrupt);
@@ -153,18 +132,21 @@ export function requestAbortScope(options?: { stdin?: Readable | null }): Reques
   let eofArmed = stdin === null || isTerminal(stdin);
   const onStdinEnd = (): void => {
     if (eofArmed) controller.abort();
+    else finishStartup?.();
   };
   const onStdinError = (): void => {
     // A broken stdin pipe is not the user cancelling: keep the event guarded, do not abort.
   };
   const onReadable = (): void => {
     if (stdin?.readableLength === 0) stdin.read(0);
+    else finishStartup?.();
   };
   let startedFdRead = false;
   let disposed = false;
   function dispose(): void {
     if (disposed) return;
     disposed = true;
+    finishStartup?.();
     for (const signal of INTERRUPT_SIGNALS) {
       process.removeListener(signal, onInterrupt);
     }
@@ -174,6 +156,34 @@ export function requestAbortScope(options?: { stdin?: Readable | null }): Reques
       stdin.removeListener('readable', onReadable);
       if (startedFdRead) stdin.pause();
     }
+  }
+  async function checkInitialPipeEof(stream: Readable): Promise<void> {
+    if ((options?.platform ?? process.platform) !== 'win32') {
+      // Two check phases guarantee an intervening I/O poll on POSIX.
+      await setImmediate();
+      await setImmediate();
+      return;
+    }
+    if (!isWatchableStdin(stream) || stream.readableLength > 0 || stream.readableFlowing) return;
+    // Windows can deliver spawnSync EOF several polls after read(0). Share
+    // the scope's end listener and bound the wait for a live, silent writer.
+    await new Promise<void>((resolve) => {
+      function finish(): void {
+        finishStartup = undefined;
+        clearTimeout(timer);
+        if (poll) clearInterval(poll);
+        stream.removeListener('close', finish);
+        resolve();
+      }
+      const timer = setTimeout(finish, 250);
+      // A 'readable' listener forces native stdin into paused mode, preventing
+      // dispose's pause() from emitting the event that stops the fd read.
+      const poll = startedFdRead ? setInterval(() => {
+        if (stream.readableLength > 0) finish();
+      }, 10) : undefined;
+      finishStartup = finish;
+      stream.once('close', finish);
+    });
   }
   function prepareStdin(): Promise<void> {
     if (stdin === null || disposed || !isWatchableStdin(stdin)) return Promise.resolve();
