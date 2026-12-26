@@ -146,22 +146,29 @@ describe('requestAbortScope (#636 AC#6)', () => {
     }
   });
 
-  test('dispose removes only its own listeners and leaves the stream paused', () => {
+  test('dispose cancels pending Windows startup and removes only its own listeners', async (t) => {
+    const clear = t.mock.method(globalThis, 'clearTimeout');
     const stdin = new PassThrough();
     assert.strictEqual(stdin.readableFlowing, null, 'a fresh PassThrough is not flowing');
     const endBefore = stdin.listenerCount('end');
     const errorBefore = stdin.listenerCount('error');
-    const scope = requestAbortScope({ stdin });
+    const closeBefore = stdin.listenerCount('close');
+    const scope = requestAbortScope({ stdin, platform: 'win32' });
+    assert.strictEqual(stdin.listenerCount('close'), closeBefore + 1);
     assert.strictEqual(stdin.readableFlowing, false);
     assert.strictEqual(stdin.listenerCount('readable'), 1);
     assert.strictEqual(stdin.listenerCount('end'), endBefore + 1);
     assert.strictEqual(stdin.listenerCount('error'), errorBefore + 1);
     scope.dispose();
     scope.dispose();
+    assert.strictEqual(clear.mock.callCount(), 1);
+    assert.strictEqual(stdin.listenerCount('close'), closeBefore);
     assert.strictEqual(stdin.readableFlowing, false);
     assert.strictEqual(stdin.listenerCount('readable'), 0);
     assert.strictEqual(stdin.listenerCount('end'), endBefore);
     assert.strictEqual(stdin.listenerCount('error'), errorBefore);
+    await scope.ready;
+    assert.strictEqual(scope.signal.aborted, false);
     stdin.destroy();
   });
 
