@@ -63,7 +63,7 @@ The `smoke-install` job verifies the integrity of the NPM package by simulating 
 
 ### Workspace Isolation for CI Performance
 
-The four CLI jobs in `ci.yml` use `npm ci --ignore-scripts --no-workspaces` to skip installing the docs workspace (`vitepress`, `mermaid`, `katex`, etc.). The separate `docs-check` job installs the docs workspace and runs `npm run docs:build`. `deploy-docs.yml` builds the published site; `release.yml` and `security.yml` still run a full `npm ci --ignore-scripts` without `--no-workspaces`.
+The CLI jobs in `ci.yml` use `npm ci --ignore-scripts --no-workspaces` to skip installing the docs workspace (`vitepress`, `mermaid`, `katex`, etc.). The separate `docs-check` job installs the docs workspace and runs `npm run docs:build`. `deploy-docs.yml` builds the published site; `release.yml` and `security.yml` still run a full `npm ci --ignore-scripts` without `--no-workspaces`.
 
 #### Performance Impact
 
@@ -79,6 +79,8 @@ These historical measurements predate the switch from MathJax to KaTeX.
 | Docs-only deps skipped | 0M | ~200M | 200M avoided |
 
 #### Docs-Only Dependencies Skipped
+
+This table lists selected packages and their sizes from the original benchmark, before the KaTeX migration.
 
 | Package | Size | Type |
 |---|---|---|

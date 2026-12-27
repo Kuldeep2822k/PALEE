@@ -31,9 +31,15 @@ const config = defineConfig({
           const from = start + delimiter.length
           if (/\s/.test(state.src[from])) return false
 
+          let depth = 0
           let end = from
           while (end < state.posMax && state.src[end] !== '\n') {
-            if (state.src[end] === '\\') end++
+            const ch = state.src[end]
+            // Leave code spans to Markdown, but allow literal backticks in TeX groups.
+            if (ch === '`' && depth === 0) return false
+            if (ch === '\\') end++
+            else if (ch === '{') depth++
+            else if (ch === '}' && depth > 0) depth--
             else if (state.src.startsWith(delimiter, end)) break
             end++
           }
@@ -52,11 +58,13 @@ const config = defineConfig({
         })
         md.renderer.rules.palee_math = (tokens, idx) => {
           const token = tokens[idx]
-          return katex.renderToString(token.meta, {
+          const html = katex.renderToString(token.meta, {
             displayMode: token.markup === '$$',
             trust: false,
             throwOnError: true
           })
+          // KaTeX keeps the source in MathML. Vue must leave nested TeX braces alone.
+          return `<span v-pre>${html}</span>`
         }
 
         const fence = md.renderer.rules.fence
