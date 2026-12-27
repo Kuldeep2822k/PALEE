@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Documentation now renders inline and display equations with KaTeX at build time.
+
 - **Configuration actions have their own help.** Run `palee config --help` for the command list or `palee config set-api-key --help` for the flags and input sources for that action.
 - **Lock and containment refusals exit on their documented classes** (`4` and `3`): an exhausted transient-handle budget is a lock conflict, and every containment refusal is built by one constructor. See ADR-0039.
 

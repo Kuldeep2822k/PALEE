@@ -5,12 +5,11 @@
   "description": "PALEE CLI documentation site (VitePress)",
   "scripts": {
     "dev": "vitepress dev .",
-    "build": "vitepress build .",
+    "build": "vitepress build . && node .vitepress/verify-math.mjs",
     "preview": "vitepress preview ."
   },
   "devDependencies": {
     "katex": "0.19.1",
-    "markdown-it-mathjax3": "^4.3.2",
     "mermaid": "^12.2.0",
     "vitepress": "^1.6.4"
   }
