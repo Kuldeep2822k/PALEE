@@ -63,9 +63,11 @@ The `smoke-install` job verifies the integrity of the NPM package by simulating 
 
 ### Workspace Isolation for CI Performance
 
-The four CLI jobs in `ci.yml` use `npm ci --ignore-scripts --no-workspaces` to skip installing the docs workspace (`vitepress`, `mermaid`, `mathjax-full`, etc.). The separate `docs-check` job installs the docs workspace and runs `npm run docs:build`. `deploy-docs.yml` builds the published site; `release.yml` and `security.yml` still run a full `npm ci --ignore-scripts` without `--no-workspaces`.
+The four CLI jobs in `ci.yml` use `npm ci --ignore-scripts --no-workspaces` to skip installing the docs workspace (`vitepress`, `mermaid`, `katex`, etc.). The separate `docs-check` job installs the docs workspace and runs `npm run docs:build`. `deploy-docs.yml` builds the published site; `release.yml` and `security.yml` still run a full `npm ci --ignore-scripts` without `--no-workspaces`.
 
 #### Performance Impact
+
+These historical measurements predate the switch from MathJax to KaTeX.
 
 | Metric | Without `--no-workspaces` | With `--no-workspaces` | Improvement |
 |---|---|---|---|
@@ -82,10 +84,8 @@ The four CLI jobs in `ci.yml` use `npm ci --ignore-scripts --no-workspaces` to s
 |---|---|---|
 | mermaid | 83M | Direct (docs devDep) |
 | @mermaid-js/* | 38M | Transitive (mermaid) |
-| mathjax-full | 38M | Transitive (markdown-it-mathjax3) |
 | @algolia/search-docsearch | 21M | Transitive (vitepress) |
 | @shikijs/* | 11M | Transitive (vitepress) |
-| speech-rule-engine | 8M | Transitive (mathjax-full) |
 
 #### Estimated CI Time Savings Per PR Run
 

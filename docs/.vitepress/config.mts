@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module'
+import katex from 'katex'
 import { defineConfig } from 'vitepress'
 
 const require = createRequire(import.meta.url)
@@ -21,8 +22,43 @@ const config = defineConfig({
       }
     },
     markdown: {
-      math: true,
       config(md) {
+        // These docs use single-line $...$ and $$...$$ inside Markdown paragraphs.
+        md.inline.ruler.before('escape', 'palee_math', (state, silent) => {
+          const start = state.pos
+          if (state.src[start] !== '$') return false
+          const delimiter = state.src.startsWith('$$', start) ? '$$' : '$'
+          const from = start + delimiter.length
+          if (/\s/.test(state.src[from])) return false
+
+          let end = from
+          while (end < state.posMax && state.src[end] !== '\n') {
+            if (state.src[end] === '\\') end++
+            else if (state.src.startsWith(delimiter, end)) break
+            end++
+          }
+          const next = end + delimiter.length
+          if (next > state.posMax || state.src[end] !== '$' || end === from ||
+              /\s/.test(state.src[end - 1]) || /\d/.test(state.src[next])) return false
+
+          if (!silent) {
+            const token = state.push('palee_math', '', 0)
+            // Keep TeX braces out of the Markdown attributes parser.
+            token.meta = state.src.slice(from, end)
+            token.markup = delimiter
+          }
+          state.pos = next
+          return true
+        })
+        md.renderer.rules.palee_math = (tokens, idx) => {
+          const token = tokens[idx]
+          return katex.renderToString(token.meta, {
+            displayMode: token.markup === '$$',
+            trust: false,
+            throwOnError: true
+          })
+        }
+
         const fence = md.renderer.rules.fence
         if (!fence) return
         md.renderer.rules.fence = (tokens, idx, options, env, self) => {
