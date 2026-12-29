@@ -1571,7 +1571,7 @@ describe('Session canonical-marker semantics', () => {
     const before = fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8');
     await assert.rejects(
       rebuildHotAndIndex(vaultDir, { endingTopicId: 'T-old', endingSessionId: 'S-old', preserveActiveTopicId: 'T-A' }),
-      /OCC conflict: hot\.md now names T-C/
+      /OCC conflict: hot\.md names a different markerless active topic/
     );
     assert.strictEqual(
       fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'),
@@ -2323,6 +2323,69 @@ describe('Session canonical-marker semantics', () => {
     assert.strictEqual(process.exitCode, undefined, 'the valid completion is acknowledged');
     assert.match(capturedLogs.join('\n'), /Session already recorded: S-20260102T000000-bbbbbbbb/);
     assert.strictEqual(fs.existsSync(readablePath), true, 'the recorded checkpoint stays for Save recovery');
+  });
+
+  test('a completed record blocks a substring retry from ending another live topic', async () => {
+    fs.rmSync(path.join(vaultDir, 'T-A.md'));
+    seedTopic('T-A-next');
+    const started = new Date(Date.now() - 60000).toISOString();
+    await seedCompleted('S-20260101T000000-aaaaaaaa', 'T-A', started, 'Completed learning session for T-A.');
+    await seedCompleted('S-20260105T000000-bbbbbbbb', 'T-B', started, 'Completed learning session for T-B.');
+    await updateHotMemory(vaultDir, 'S-20260105T000000-bbbbbbbb', null, '', started);
+    await seedMarker('S-live', 'T-A-next', started);
+    const before = sessionsSnapshot();
+    await sessionCommand('end', { topic: 'T-A' });
+    const exit = process.exitCode;
+    const after = sessionsSnapshot();
+    const marker = readActiveSession(vaultDir)?.session_id;
+    seedTopic('T-A');
+    assert.strictEqual(exit, 2, 'the deleted topic history blocks the substring match');
+    assert.deepStrictEqual(after, before, 'no live topic is ended');
+    assert.strictEqual(marker, 'S-live');
+  });
+
+  test('a containment refusal on a retained checkpoint leaves the projections untouched', async () => {
+    const started = new Date().toISOString();
+    await seedCompleted('S-boundary', 'T-A', started, formatCheckpointMarker('DRAFT-S-link.md', 'a'.repeat(64)));
+    const link = path.join(vaultDir, '.palee', 'sessions', 'DRAFT-S-link.md');
+    const outside = fs.mkdtempSync(path.join(tempDir, 'outside-'));
+    fs.symlinkSync(outside, link, 'junction');
+    await seedMarker('S-boundary', 'T-A', started);
+    await updateHotMemory(vaultDir, 'S-boundary', 'T-A', 'Live notes', started);
+    const hotPath = path.join(vaultDir, '.palee', 'hot.md');
+    const indexPath = path.join(vaultDir, '.palee', 'index.md');
+    const snapshot = (p: string): string | null => (fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null);
+    const hotBefore = snapshot(hotPath);
+    const indexBefore = snapshot(indexPath);
+    await sessionCommand('end', { session: 'S-boundary' });
+    assert.strictEqual(process.exitCode, 3);
+    assert.strictEqual(snapshot(hotPath), hotBefore, 'hot.md is not rewritten before the refusal');
+    assert.strictEqual(snapshot(indexPath), indexBefore, 'index.md is not rewritten before the refusal');
+    assert.strictEqual(readActiveSession(vaultDir)?.session_id, 'S-boundary');
+  });
+
+  test('a topic retry acknowledges the interrupted end rather than a Save of the same revision', async () => {
+    const dir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(dir, { recursive: true });
+    const started = '2026-01-01T00:00:00.000Z';
+    const bytes = `---\npalee_schema: 1\nsession_id: DRAFT-S-locked01\ntopic_id: T-A\nstarted_at: "${started}"\nstatus: draft\n---\n# Draft Session: DRAFT-S-locked01\n\nMy notes\n`;
+    fs.writeFileSync(path.join(dir, 'DRAFT-S-locked01.md'), bytes, 'utf8');
+    const marker = formatCheckpointMarker('DRAFT-S-locked01.md', computeFingerprint(bytes));
+    await seedCompleted(
+      'S-20260101T000000-aaaaaaaa',
+      'T-A',
+      started,
+      `Completed learning session for T-A.\nDuration: 1 min.\n${marker}`
+    );
+    await seedCompleted(
+      'S-20260102T000000-bbbbbbbb',
+      'T-A',
+      started,
+      `# Draft Session: DRAFT-S-locked01\n\nMy notes\n\n${marker}`
+    );
+    await sessionCommand('end', { topic: 'T-A', json: true });
+    const result = JSON.parse(capturedLogs.join('')) as { session_id: string };
+    assert.strictEqual(result.session_id, 'S-20260101T000000-aaaaaaaa', 'the interrupted end is acknowledged, not the Save');
   });
 
 });

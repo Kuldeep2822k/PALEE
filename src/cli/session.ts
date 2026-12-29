@@ -128,6 +128,12 @@ function resolveSessionTopicResolution(
       if (options.allowRecordedSessionRetry) {
         if (readActiveSession(vaultPath)?.topic_id === trimmed) return { kind: 'topic', topicId: trimmed };
         if (hasRecordedTopic(vaultPath, trimmed)) return { kind: 'topic', topicId: trimmed };
+        // A completion that can no longer authorize acknowledgement still proves
+        // this topic has history: a substring of its id must never resolve to a
+        // different live topic. Refuse instead of falling through to fuzzy match.
+        if (findPendingCompletion(vaultPath, trimmed, { anyCompletion: true })) {
+          return { kind: 'not-found', query: trimmed };
+        }
       }
     }
     if (resolution.kind === 'none') {
@@ -359,6 +365,28 @@ async function acknowledgeRecordedSession(
     // Nothing provable to preserve.
   }
 
+  // Acknowledging a recorded end must not retire the checkpoints its note
+  // names. The note records each checkpoint's marker, not its notes, so an
+  // unchanged checkpoint may be the only copy of the learner's text; the old
+  // acknowledgment left it in place for Save recovery. Enumerate and contain
+  // them before the rebuild below: a containment refusal must leave the
+  // projections and the marker untouched rather than fail after the write.
+  const leftInPlace: string[] = [];
+  let recordedReadError: Error | null = null;
+  try {
+    const recorded = getRecordedDraftCheckpoints(vaultPath, sessionId);
+    for (const entry of recorded) {
+      // The note can name a checkpoint that was already removed (a completed
+      // Save); only still-existing checkpoints are reported.
+      assertContainedInVault(vaultPath, entry.path);
+      if (!fs.existsSync(entry.path)) continue;
+      leftInPlace.push(sanitizeForDisplay(path.basename(entry.path)));
+    }
+  } catch (err: unknown) {
+    if (isContainmentError(err)) throw err;
+    recordedReadError = asError(err);
+  }
+
   // One rebuild writes the post-end state, bound to this session instance: a
   // newer same-topic start may already own the marker, and its projection must
   // survive an older end that lost that race. `last_session` is re-derived from
@@ -369,31 +397,19 @@ async function acknowledgeRecordedSession(
     ...(legacyActiveTopic !== null ? { preserveActiveTopicId: legacyActiveTopic } : {}),
   });
 
-  // Acknowledging a recorded end must not retire the checkpoints its note
-  // names. The note records each checkpoint's marker, not its notes, so an
-  // unchanged checkpoint may be the only copy of the learner's text; the old
-  // acknowledgment left it in place for Save recovery. Report them and clear
-  // only the marker; a read failure is the same partial-import signal the
-  // normal end raises.
+  // Report the checkpoints left for Save recovery; a read failure is the same
+  // partial-import signal the normal end raises.
   const consumedDraftNames: string[] = [];
-  try {
-    const recorded = getRecordedDraftCheckpoints(vaultPath, sessionId);
-    for (const entry of recorded) {
-      // The note can name a checkpoint that was already removed (a completed
-      // Save); only still-existing checkpoints are reported.
-      assertContainedInVault(vaultPath, entry.path);
-      if (!fs.existsSync(entry.path)) continue;
-      const name = sanitizeForDisplay(path.basename(entry.path));
-      warn(
-        `⚠ Draft ${name} was left in place: the completion note records only its checkpoint marker, not its notes.`
-      );
-    }
-  } catch (err: unknown) {
-    if (isContainmentError(err)) throw err;
+  if (recordedReadError !== null) {
     process.exitCode = ExitCode.PartialImport;
     warn(
       `⚠ Warning: the completed session's note could not be read to list its checkpoints ` +
-        `(${sanitizeMultilineForDisplay((err as Error).message)}).`
+        `(${sanitizeMultilineForDisplay(recordedReadError.message)}).`
+    );
+  }
+  for (const name of leftInPlace) {
+    warn(
+      `⚠ Draft ${name} was left in place: the completion note records only its checkpoint marker, not its notes.`
     );
   }
 
@@ -484,32 +500,54 @@ function hotActiveTopic(vaultPath: string): string {
 }
 
 /**
- * Returns true when a completed note recorded a checkpoint revision that is
- * still the file on disk, for the named topic.
+ * Returns the first draft checkpoint a completed note records whose on-disk
+ * revision still matches the recorded fingerprint.
  *
+ * @param vaultPath - Absolute path to the Obsidian vault root
+ * @param sessionId - Completed session ID whose note lists the markers
+ * @param topicId - Topic the checkpoint must still name
+ * @returns The retained checkpoint filename, or `null` when none is retained
  * @remarks
  * The revision is the identity: a checkpoint refreshed since the note names a
  * newer session's work, and a same-path rewrite must not resurrect the old link.
  * A checkpoint left in place because a live writer held its lock is unchanged,
  * so it still matches.
  */
-function hasRetainedCheckpointRevision(vaultPath: string, sessionId: string, topicId: string): boolean {
+function retainedCheckpointName(vaultPath: string, sessionId: string, topicId: string): string | null {
   const recorded = getRecordedDraftCheckpoints(vaultPath, sessionId);
-  return recorded.some((entry) => {
+  for (const entry of recorded) {
     try {
       const name = path.basename(entry.path);
-      if (!name.startsWith('DRAFT-S-') || !name.endsWith('.md')) return false;
+      if (!name.startsWith('DRAFT-S-') || !name.endsWith('.md')) continue;
       assertContainedInVault(vaultPath, entry.path);
       const content = fs.readFileSync(entry.path, 'utf8');
       const { frontmatter } = parseFrontmatter(content);
       // A completed note is not a checkpoint, whatever its filename says.
-      if (frontmatter?.status === 'completed') return false;
-      return frontmatter?.topic_id === topicId && computeFingerprint(content) === entry.fingerprint;
+      if (frontmatter?.status === 'completed') continue;
+      if (frontmatter?.topic_id === topicId && computeFingerprint(content) === entry.fingerprint) {
+        return name;
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      return false;
     }
-  });
+  }
+  return null;
+}
+
+/**
+ * Distinguishes a draft Save from a `session end` completion record.
+ *
+ * @param body - The note body after its frontmatter
+ * @param retainedName - Filename of the retained checkpoint the note records
+ * @returns `true` when the note is `recoverDraft`'s Save of that draft
+ * @remarks `recoverDraft` writes the draft's own body - whose first line is the
+ * generated `# Draft Session: <id>` heading - under the `# Session:` envelope,
+ * while `session end` writes a `Completed learning session` summary. When both
+ * notes record the same retained revision, a topic retry acknowledges the end.
+ */
+function isDraftSaveNote(body: string, retainedName: string): boolean {
+  const match = /^\s*# Session:[^\n]*\n(?:\s*\n)*# Draft Session: (\S+)\s*(?:\r?\n|$)/.exec(body);
+  return match !== null && `${match[1] ?? ''}.md` === retainedName;
 }
 
 /**
@@ -584,7 +622,7 @@ function findPendingCompletion(
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return options.directId ?? null;
     throw error;
   }
-  let best: { id: string; started: number } | null = null;
+  let best: { id: string; started: number; isSave: boolean; retainedName: string } | null = null;
   let readFailure: Error | undefined;
   for (const file of files.sort()) {
     if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
@@ -603,16 +641,16 @@ function findPendingCompletion(
       readFailure ??= asError(error);
       continue;
     }
-    const { frontmatter: fm, error } = parseSessionNote(content);
+    const { frontmatter: fm, error, body } = parseSessionNote(content);
     if (error !== undefined) {
       readFailure ??= new Error(`Unreadable session note ${id}: malformed frontmatter`);
       continue;
     }
     if (!isConfirmedSession(fm) || fm.session_id !== id || fm.status !== 'completed' || fm.topic_id !== topicId) continue;
     if (options.anyCompletion) return id;
-    let retained: boolean;
+    let retainedName: string | null;
     try {
-      retained = hasRetainedCheckpointRevision(vaultPath, id, topicId);
+      retainedName = retainedCheckpointName(vaultPath, id, topicId);
     } catch (error) {
       // A denied checkpoint read on one completion must not hide a valid
       // retained match in another; containment refusals stay fail-closed.
@@ -620,10 +658,20 @@ function findPendingCompletion(
       readFailure ??= asError(error);
       continue;
     }
-    if (!retained) continue;
     const parsed = Date.parse(String(fm.started_at));
     const started = Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
-    if (!best || started >= best.started) best = { id, started };
+    if (retainedName === null) continue;
+    const isSave = isDraftSaveNote(body, retainedName);
+    if (best === null) {
+      best = { id, started, isSave, retainedName };
+    } else if (retainedName === best.retainedName && isSave !== best.isSave) {
+      // Two completions record the same retained revision: one is the original
+      // interrupted end, the other a Save that could not retire its draft.
+      // Acknowledge the end record; the Save wins only when no end exists.
+      if (!isSave) best = { id, started, isSave, retainedName };
+    } else if (started >= best.started) {
+      best = { id, started, isSave, retainedName };
+    }
   }
   if (best) return best.id;
   if (options.directId) return options.directId;

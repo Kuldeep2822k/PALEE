@@ -1085,7 +1085,7 @@ export async function rebuildUnderSessionLock(
       // session, and silently keeping the newer one would discard the caller's
       // decision; surface the conflict so a retry re-captures the current state.
       throw Object.assign(
-        new Error(`OCC conflict: hot.md now names ${preserveActiveTopicId}, not the captured legacy topic ${options.preserveActiveTopicId}`),
+        new Error('OCC conflict: hot.md names a different markerless active topic than the one captured'),
         { code: 'ECONFLICT' }
       );
     }
