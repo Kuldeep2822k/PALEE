@@ -2339,6 +2339,7 @@ describe('Session canonical-marker semantics', () => {
     const after = sessionsSnapshot();
     const marker = readActiveSession(vaultDir)?.session_id;
     seedTopic('T-A');
+    fs.rmSync(path.join(vaultDir, 'T-A-next.md'), { force: true });
     assert.strictEqual(exit, 2, 'the deleted topic history blocks the substring match');
     assert.deepStrictEqual(after, before, 'no live topic is ended');
     assert.strictEqual(marker, 'S-live');
@@ -2386,6 +2387,75 @@ describe('Session canonical-marker semantics', () => {
     await sessionCommand('end', { topic: 'T-A', json: true });
     const result = JSON.parse(capturedLogs.join('')) as { session_id: string };
     assert.strictEqual(result.session_id, 'S-20260101T000000-aaaaaaaa', 'the interrupted end is acknowledged, not the Save');
+  });
+
+  test('a markerless legacy owner still ends even with unretained history', async () => {
+    fs.rmSync(path.join(vaultDir, 'T-A.md'));
+    const started = new Date(Date.now() - 60000).toISOString();
+    await seedCompleted('S-20260101T000000-aaaaaaaa', 'T-A', started, 'Completed learning session for T-A.');
+    await seedCompleted('S-20260105T000000-bbbbbbbb', 'T-B', started, 'Completed learning session for T-B.');
+    await updateHotMemory(vaultDir, 'S-20260105T000000-bbbbbbbb', 'T-A', 'Live notes', started);
+    await sessionCommand('end', { topic: 'T-A' });
+    const exit = process.exitCode;
+    const completed = loadSessions(vaultDir).filter((note) => !note.isDraft).length;
+    seedTopic('T-A');
+    assert.strictEqual(exit, undefined, 'the matching markerless legacy owner is ended, not refused');
+    assert.strictEqual(completed, 3, 'a fresh completion is recorded for the legacy owner');
+  });
+
+  test('a Save is not preferred when an end records the same retained revision beside another', async () => {
+    const dir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(dir, { recursive: true });
+    const started = '2026-01-01T00:00:00.000Z';
+    const bytesA = `---\npalee_schema: 1\nsession_id: DRAFT-S-aaaa1111\ntopic_id: T-A\nstarted_at: "${started}"\nstatus: draft\n---\n# Draft Session: DRAFT-S-aaaa1111\n\nFirst notes\n`;
+    const bytesB = `---\npalee_schema: 1\nsession_id: DRAFT-S-bbbb2222\ntopic_id: T-A\nstarted_at: "${started}"\nstatus: draft\n---\n# Draft Session: DRAFT-S-bbbb2222\n\nSecond notes\n`;
+    fs.writeFileSync(path.join(dir, 'DRAFT-S-aaaa1111.md'), bytesA, 'utf8');
+    fs.writeFileSync(path.join(dir, 'DRAFT-S-bbbb2222.md'), bytesB, 'utf8');
+    const markerA = formatCheckpointMarker('DRAFT-S-aaaa1111.md', computeFingerprint(bytesA));
+    const markerB = formatCheckpointMarker('DRAFT-S-bbbb2222.md', computeFingerprint(bytesB));
+    await seedCompleted(
+      'S-20260101T000000-aaaaaaaa',
+      'T-A',
+      started,
+      `Completed learning session for T-A.\nDuration: 1 min.\n${markerA}\n${markerB}`
+    );
+    await seedCompleted(
+      'S-20260102T000000-bbbbbbbb',
+      'T-A',
+      started,
+      `# Draft Session: DRAFT-S-bbbb2222\n\nSecond notes\n\n${markerB}`
+    );
+    await sessionCommand('end', { topic: 'T-A', json: true });
+    const result = JSON.parse(capturedLogs.join('')) as { session_id: string };
+    assert.strictEqual(result.session_id, 'S-20260101T000000-aaaaaaaa', 'the end sharing checkpoint B is acknowledged');
+  });
+
+  test('a completion with a long blank run is classified without pathological backtracking', async () => {
+    const dir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(dir, { recursive: true });
+    const started = '2026-01-01T00:00:00.000Z';
+    const bytes = `---\npalee_schema: 1\nsession_id: DRAFT-S-blank001\ntopic_id: T-A\nstarted_at: "${started}"\nstatus: draft\n---\n# Draft Session: DRAFT-S-blank001\n\nNotes\n`;
+    fs.writeFileSync(path.join(dir, 'DRAFT-S-blank001.md'), bytes, 'utf8');
+    const marker = formatCheckpointMarker('DRAFT-S-blank001.md', computeFingerprint(bytes));
+    const raw = [
+      '---',
+      'palee_schema: 1',
+      'session_id: S-20260101T000000-cccccccc',
+      'topic_id: T-A',
+      `started_at: "${started}"`,
+      `ended_at: "${started}"`,
+      'status: completed',
+      '---',
+      '# Session: S-20260101T000000-cccccccc',
+      ...Array<string>(200).fill(''),
+      'Completed learning session for T-A.',
+      marker,
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(dir, 'S-20260101T000000-cccccccc.md'), raw, 'utf8');
+    await sessionCommand('end', { topic: 'T-A', json: true });
+    const result = JSON.parse(capturedLogs.join('')) as { session_id: string };
+    assert.strictEqual(result.session_id, 'S-20260101T000000-cccccccc');
   });
 
 });

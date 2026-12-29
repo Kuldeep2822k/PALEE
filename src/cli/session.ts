@@ -128,12 +128,6 @@ function resolveSessionTopicResolution(
       if (options.allowRecordedSessionRetry) {
         if (readActiveSession(vaultPath)?.topic_id === trimmed) return { kind: 'topic', topicId: trimmed };
         if (hasRecordedTopic(vaultPath, trimmed)) return { kind: 'topic', topicId: trimmed };
-        // A completion that can no longer authorize acknowledgement still proves
-        // this topic has history: a substring of its id must never resolve to a
-        // different live topic. Refuse instead of falling through to fuzzy match.
-        if (findPendingCompletion(vaultPath, trimmed, { anyCompletion: true })) {
-          return { kind: 'not-found', query: trimmed };
-        }
       }
     }
     if (resolution.kind === 'none') {
@@ -160,6 +154,17 @@ function resolveSessionTopicResolution(
           // fall through to not-found
         }
       }
+      return { kind: 'not-found', query: trimmed };
+    }
+    if (
+      !exact &&
+      options.allowRecordedSessionRetry &&
+      findPendingCompletion(vaultPath, trimmed, { anyCompletion: true })
+    ) {
+      // A completed record that can no longer authorize acknowledgement still
+      // proves this topic has history: a substring of its id must never resolve
+      // to a different live topic. An exact live match or a matching markerless
+      // legacy owner (handled above) still resolves.
       return { kind: 'not-found', query: trimmed };
     }
     if (resolution.kind === 'ambiguous') {
@@ -500,21 +505,22 @@ function hotActiveTopic(vaultPath: string): string {
 }
 
 /**
- * Returns the first draft checkpoint a completed note records whose on-disk
- * revision still matches the recorded fingerprint.
+ * Returns every draft checkpoint a completed note records whose on-disk revision
+ * still matches the recorded fingerprint.
  *
  * @param vaultPath - Absolute path to the Obsidian vault root
  * @param sessionId - Completed session ID whose note lists the markers
  * @param topicId - Topic the checkpoint must still name
- * @returns The retained checkpoint filename, or `null` when none is retained
+ * @returns The retained checkpoint filenames, in the note's marker order
  * @remarks
  * The revision is the identity: a checkpoint refreshed since the note names a
  * newer session's work, and a same-path rewrite must not resurrect the old link.
  * A checkpoint left in place because a live writer held its lock is unchanged,
  * so it still matches.
  */
-function retainedCheckpointName(vaultPath: string, sessionId: string, topicId: string): string | null {
+function retainedCheckpointNames(vaultPath: string, sessionId: string, topicId: string): string[] {
   const recorded = getRecordedDraftCheckpoints(vaultPath, sessionId);
+  const names: string[] = [];
   for (const entry of recorded) {
     try {
       const name = path.basename(entry.path);
@@ -525,29 +531,43 @@ function retainedCheckpointName(vaultPath: string, sessionId: string, topicId: s
       // A completed note is not a checkpoint, whatever its filename says.
       if (frontmatter?.status === 'completed') continue;
       if (frontmatter?.topic_id === topicId && computeFingerprint(content) === entry.fingerprint) {
-        return name;
+        names.push(name);
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
   }
-  return null;
+  return names;
 }
 
 /**
  * Distinguishes a draft Save from a `session end` completion record.
  *
  * @param body - The note body after its frontmatter
- * @param retainedName - Filename of the retained checkpoint the note records
- * @returns `true` when the note is `recoverDraft`'s Save of that draft
+ * @param retainedNames - Filenames of the retained checkpoints the note records
+ * @returns `true` when the note is `recoverDraft`'s Save of one of those drafts
  * @remarks `recoverDraft` writes the draft's own body - whose first line is the
  * generated `# Draft Session: <id>` heading - under the `# Session:` envelope,
  * while `session end` writes a `Completed learning session` summary. When both
- * notes record the same retained revision, a topic retry acknowledges the end.
+ * notes record a shared retained revision, a topic retry acknowledges the end.
  */
-function isDraftSaveNote(body: string, retainedName: string): boolean {
-  const match = /^\s*# Session:[^\n]*\n(?:\s*\n)*# Draft Session: (\S+)\s*(?:\r?\n|$)/.exec(body);
-  return match !== null && `${match[1] ?? ''}.md` === retainedName;
+function isDraftSaveNote(body: string, retainedNames: readonly string[]): boolean {
+  // Scan line by line rather than with a nested quantifier: a run of blank
+  // lines after a non-matching heading must stay linear in the input size.
+  const lines = body.split(/\r?\n/);
+  let index = 0;
+  while (index < lines.length && (lines[index] ?? '').trim() === '') index += 1;
+  const sessionLine = lines[index];
+  if (sessionLine === undefined || !sessionLine.trimStart().startsWith('# Session:')) return false;
+  index += 1;
+  while (index < lines.length && (lines[index] ?? '').trim() === '') index += 1;
+  const heading = lines[index];
+  const headingPrefix = '# Draft Session: ';
+  if (heading === undefined) return false;
+  const trimmedHeading = heading.trimStart();
+  if (!trimmedHeading.startsWith(headingPrefix)) return false;
+  const stem = trimmedHeading.slice(headingPrefix.length).trim();
+  return stem.length > 0 && !/\s/.test(stem) && retainedNames.includes(`${stem}.md`);
 }
 
 /**
@@ -622,7 +642,7 @@ function findPendingCompletion(
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return options.directId ?? null;
     throw error;
   }
-  let best: { id: string; started: number; isSave: boolean; retainedName: string } | null = null;
+  let best: { id: string; started: number; isSave: boolean; retained: string[] } | null = null;
   let readFailure: Error | undefined;
   for (const file of files.sort()) {
     if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
@@ -648,9 +668,9 @@ function findPendingCompletion(
     }
     if (!isConfirmedSession(fm) || fm.session_id !== id || fm.status !== 'completed' || fm.topic_id !== topicId) continue;
     if (options.anyCompletion) return id;
-    let retainedName: string | null;
+    let retained: string[];
     try {
-      retainedName = retainedCheckpointName(vaultPath, id, topicId);
+      retained = retainedCheckpointNames(vaultPath, id, topicId);
     } catch (error) {
       // A denied checkpoint read on one completion must not hide a valid
       // retained match in another; containment refusals stay fail-closed.
@@ -660,17 +680,24 @@ function findPendingCompletion(
     }
     const parsed = Date.parse(String(fm.started_at));
     const started = Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
-    if (retainedName === null) continue;
-    const isSave = isDraftSaveNote(body, retainedName);
+    if (retained.length === 0) continue;
+    const isSave = isDraftSaveNote(body, retained);
     if (best === null) {
-      best = { id, started, isSave, retainedName };
-    } else if (retainedName === best.retainedName && isSave !== best.isSave) {
-      // Two completions record the same retained revision: one is the original
-      // interrupted end, the other a Save that could not retire its draft.
-      // Acknowledge the end record; the Save wins only when no end exists.
-      if (!isSave) best = { id, started, isSave, retainedName };
-    } else if (started >= best.started) {
-      best = { id, started, isSave, retainedName };
+      best = { id, started, isSave, retained };
+    } else {
+      const previous: { id: string; started: number; isSave: boolean; retained: string[] } = best;
+      let sharesRetained = false;
+      for (const previousName of previous.retained) {
+        if (retained.includes(previousName)) { sharesRetained = true; break; }
+      }
+      if (sharesRetained && isSave !== previous.isSave) {
+        // Two completions share a retained revision: one is the original
+        // interrupted end, the other a Save that could not retire its draft.
+        // Acknowledge the end record; the Save wins only when no end exists.
+        if (!isSave) best = { id, started, isSave, retained };
+      } else if (started >= previous.started) {
+        best = { id, started, isSave, retained };
+      }
     }
   }
   if (best) return best.id;
