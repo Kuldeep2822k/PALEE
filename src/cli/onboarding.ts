@@ -7,8 +7,10 @@ import { stringifyMachineOutput } from './display-safety';
 import fs from 'fs';
 import path from 'path';
 import { programName } from './program-name';
+import { escapeForDisplay } from './display-safety';
 import { ExitCode } from './exit-code-values';
 import { isAffirmativeEnvFlag } from './env-flag';
+import { errorEnvelope } from './json-contract';
 
 export interface VaultValidationOptions {
   json?: boolean;
@@ -49,18 +51,24 @@ export function isJsonOutput(options?: { json?: boolean }): boolean {
 }
 
 /**
- * The single machine-readable error shape every command emits: a JSON object
- * `{ error: string }` on `stderr` in JSON mode, `Error: <message>` otherwise.
+ * The single machine-readable error shape every command emits: the canonical
+ * `{ status: 'error', error: string, ...fields }` envelope on `stderr` in JSON
+ * mode, `Error: <message>` otherwise.
  *
  * @param error - The caught value, or a ready-made diagnostic message
  * @param options - Command options carrying the boolean `json` flag
+ * @param extra - Command-specific fields that ride along in the envelope
+ * (`remedy`, `matches`, …); in human mode a string `remedy` prints as its own
+ * guidance line
  * @returns Void
  *
  * @remarks
- * One emitter, one shape: `validateVaultPath`'s exit-2 configuration path and
- * the exit-5 runtime catches in the reading commands both go through here, so a
- * tool that parses `stderr` as JSON under `--json` sees the same object either
- * way (#325). The caller owns the exit code — this only formats and writes.
+ * One emitter, one shape (WS4-007): `validateVaultPath`'s exit-2
+ * configuration path and the exit-5 runtime catches in the reading commands
+ * both go through here, so a tool that parses `stderr` as JSON under `--json`
+ * sees the same envelope either way (#325). The caller owns the exit code —
+ * this only formats and writes. `status` is what lets a consumer tell an error
+ * document from a success document without knowing which command ran.
  *
  * @example
  * ```typescript
@@ -69,12 +77,18 @@ export function isJsonOutput(options?: { json?: boolean }): boolean {
  *   process.exitCode = exitCodeFor(e);
  * ```
  */
-export function emitError(error: unknown, options?: { json?: boolean }): void {
+export function emitError(
+  error: unknown,
+  options?: { json?: boolean },
+  extra?: Record<string, unknown>
+): void {
   const message = error instanceof Error ? error.message : String(error);
   if (isJsonOutput(options)) {
-    console.error(stringifyMachineOutput({ error: message }));
+    console.error(stringifyMachineOutput(errorEnvelope(message, extra)));
   } else {
     console.error(`Error: ${message}`);
+    const remedy = extra?.remedy;
+    if (typeof remedy === 'string') console.error(remedy);
   }
 }
 
@@ -127,22 +141,22 @@ export function validateVaultPath(vaultPath?: string, options: VaultValidationOp
     stat = fs.statSync(resolved);
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      reportError(`Vault path not found: ${resolved}`);
+      reportError(`Vault path not found: ${escapeForDisplay(resolved)}`);
       return null;
     }
     const error = err as Error;
-    reportError(`Cannot access vault path: ${error.message}`);
+    reportError(`Cannot access vault path: ${escapeForDisplay(error.message)}`);
     return null;
   }
   if (!stat.isDirectory()) {
-    reportError(`Vault path is not a directory: ${resolved}`);
+    reportError(`Vault path is not a directory: ${escapeForDisplay(resolved)}`);
     return null;
   }
 
   try {
     fs.accessSync(resolved, fs.constants.R_OK);
   } catch {
-    reportError(`Vault path is not readable (permission denied): ${resolved}`);
+    reportError(`Vault path is not readable (permission denied): ${escapeForDisplay(resolved)}`);
     return null;
   }
 
@@ -171,3 +185,5 @@ export function printEmptyVaultOnboarding(): void {
   console.log('  • Import a curriculum roadmap:');
   console.log(`    ${bin} roadmap --from <file.yaml>\n`);
 }
+
+export { errorEnvelope };

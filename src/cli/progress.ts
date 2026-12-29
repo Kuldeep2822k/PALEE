@@ -11,8 +11,10 @@ import { loadTopicMetadata, type TopicMetadata } from '../storage';
 import { MASTERY_THRESHOLD } from '../engine/mastery';
 import { formatLocalDateOnly } from '../engine/sm2';
 import { summarizeMastery } from '../application/mastery-summary';
+import { normalizeScore } from '../scoring';
+import { errorEnvelope, masteryFields } from './json-contract';
 import { Difficulty, ProgressOptions } from '../types';
-import { resolveTopicQuery } from './topic-query';
+import { normalizeTopicOption, resolveTopicQuery } from './topic-query';
 
 
 
@@ -102,11 +104,15 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
     const vaultPath = validateVaultPath(config.vaultPath, { json: jsonMode });
     if (!vaultPath) return;
 
+    // An empty `--topic ""` is "no filter", not a query that matches everything
+    // (#548 A20); the one normalizer decides that for every command.
+    const topicQuery = normalizeTopicOption(options.topic);
+
     // P3-06: `progress` never reads a note body, so it loads metadata only —
     // one bounded frontmatter read per note instead of a full-body read + hash.
     const loaded = loadTopicMetadata(vaultPath);
 
-    if (loaded.length === 0 && !options.topic) {
+    if (loaded.length === 0 && topicQuery === undefined) {
       if (jsonMode) {
         console.log(stringifyMachineOutput({
           active_topic_count: 0,
@@ -136,14 +142,14 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
     }
 
 
-    if (options.topic) {
-      const resolution = resolveTopicQuery(loaded, options.topic);
+    if (topicQuery !== undefined) {
+      const resolution = resolveTopicQuery(loaded, topicQuery, options.topic ?? topicQuery);
 
       if (resolution.kind === 'none') {
         if (jsonMode) {
-          console.error(stringifyMachineOutput({ error: `Topic not found: ${options.topic}` }));
+          console.error(stringifyMachineOutput(errorEnvelope(`Topic not found: ${topicQuery}`)));
         } else {
-          console.error(`Error: Topic not found: ${options.topic}`);
+          console.error(`Error: Topic not found: ${topicQuery}`);
         }
         process.exitCode = ExitCode.Usage;
         return;
@@ -154,12 +160,11 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
       // report whichever substring hit came first in load order.
       if (resolution.kind === 'ambiguous') {
         if (jsonMode) {
-          console.error(stringifyMachineOutput({
-            error: `Multiple topics match: ${options.topic}`,
+          console.error(stringifyMachineOutput(errorEnvelope(`Multiple topics match: ${topicQuery}`, {
             matches: resolution.candidates.map((c) => c.palee_id),
-          }));
+          })));
         } else {
-          console.error(`Error: Multiple topics match "${options.topic}":`);
+          console.error(`Error: Multiple topics match "${topicQuery}":`);
           for (const c of resolution.candidates) {
             console.error(`  - ${sanitizeForDisplay(c.palee_id)}: ${sanitizeForDisplay(c.title)}`);
           }
@@ -175,7 +180,7 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
           id: match.id,
           title: match.title,
           path: match.path,
-          mastery: match.mastery,
+          ...masteryFields(match.mastery),
           difficulty: match.difficulty,
           repetition: match.repetition,
           lapses: match.lapses,
@@ -219,7 +224,10 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
 
       const globalMastery = rawMastery === null
         ? null
-        : Math.round(rawMastery * 10000) / 10000;
+        // The shared clamp/round implementation (WS4-008): the reported
+        // average, the stored value and the computed mastery agree by
+        // construction, not by three copies of the same arithmetic.
+        : normalizeScore(rawMastery);
 
       const masteryStatus: 'no_data' | 'learning' | 'mastered' = globalMastery === null
         ? 'no_data'
@@ -259,19 +267,19 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
             beginner: {
               total: byDifficulty.beginner.length,
               avg_mastery: byDifficulty.beginner.length > 0
-                ? byDifficulty.beginner.reduce((s, t) => s + t.mastery, 0) / byDifficulty.beginner.length
+                ? normalizeScore(byDifficulty.beginner.reduce((s, t) => s + t.mastery, 0) / byDifficulty.beginner.length)
                 : 0,
             },
             intermediate: {
               total: byDifficulty.intermediate.length,
               avg_mastery: byDifficulty.intermediate.length > 0
-                ? byDifficulty.intermediate.reduce((s, t) => s + t.mastery, 0) / byDifficulty.intermediate.length
+                ? normalizeScore(byDifficulty.intermediate.reduce((s, t) => s + t.mastery, 0) / byDifficulty.intermediate.length)
                 : 0,
             },
             advanced: {
               total: byDifficulty.advanced.length,
               avg_mastery: byDifficulty.advanced.length > 0
-                ? byDifficulty.advanced.reduce((s, t) => s + t.mastery, 0) / byDifficulty.advanced.length
+                ? normalizeScore(byDifficulty.advanced.reduce((s, t) => s + t.mastery, 0) / byDifficulty.advanced.length)
                 : 0,
             },
           },

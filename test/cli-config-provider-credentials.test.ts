@@ -727,7 +727,9 @@ describe('config dir guard (#316)', () => {
     assert.strictEqual(isConfigDirStorableForKey('C:\\Users\\fixture-alicia\\palee', ROOTS), false);
   });
 
-  test('a UNC share is refused: it is under no profile root', () => {
+  test('a UNC share is refused: it is under no profile root', (t) => {
+    // Check containment without contacting a real SMB host.
+    t.mock.method(fs.realpathSync, 'native', (file: fs.PathLike) => String(file));
     assert.strictEqual(isConfigDirStorableForKey('\\\\server\\share\\palee', ROOTS), false);
   });
 

@@ -199,7 +199,8 @@ describe('Challenger 1: Empirical Concurrency & Batch Resilience Stress Harness'
         for (const res of results) {
           assert.ok(
             res.status === 0 || res.status === 4,
-            `Round ${round} produced invalid exit code: ${res.status}`
+            `Round ${round} produced invalid exit code: ${res.status}\n` +
+              `stdout: ${res.stdout}\nstderr: ${res.stderr}`
           );
         }
 

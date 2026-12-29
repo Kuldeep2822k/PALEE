@@ -89,6 +89,11 @@ redirects rather than re-sending the credential to a host nobody approved, reads
 response before giving up on it, and exits `2` on a bad endpoint, `3` on a reply that broke the output
 contract, `5` when the provider could not be reached.
 
+Ctrl-C or terminal EOF cancels an active connection check. The CLI leaves piped input
+alone so a shell loop can keep reading it. If a parent process dedicates an empty pipe
+to cancellation, set `PALEE_CANCEL_ON_EOF=1` and close the pipe during the request
+to cancel it. A pipe already closed at startup does not cancel the check.
+
 ### Start Learning
 ```bash
 # See what to study next
@@ -290,6 +295,24 @@ PALEE uses standard exit codes to facilitate scripting:
 - `4`: Optimistic concurrency conflict during a file write or lock contention (the file was modified by another process, or a lock — vault or config — could not be taken)
 - `5`: Unexpected error (e.g., Node.js exception)
 
+## Library API
+
+The package also exposes a library entry point for scripts that work with a vault directly:
+
+```typescript
+import { loadTopics, computeTopicMastery, MASTERY_THRESHOLD } from '@kuldeep2822k/palee';
+
+const topics = loadTopics('/path/to/vault');
+const mastered = topics.filter((topic) => topic.topic_mastery >= MASTERY_THRESHOLD);
+```
+
+The root export is the supported surface. The API reports in `test/fixtures/` track
+runtime names (`public-api.golden.json`) and TypeScript declarations (`public-types.golden.txt`).
+Every historical `dist/src/**` deep import still
+resolves — with or without the `.js` extension — but deep paths are implementation details,
+not a compatibility promise. See the [Library API and JSON Contract](https://kuldeep2822k.github.io/cli/10-library-api)
+page for the full stability table.
+
 ## Machine-Readable Output
 
 Commands emit human-readable terminal output by default (even when piped). Pass `--json` or set `PALEE_JSON=1` to emit structured JSON for scripts and automated workflows (`--json` is declared on `config`, `next`, `plan`, `progress`, `validate`, `session` and `dashboard`; the remaining commands are human-only):
@@ -298,6 +321,15 @@ Commands emit human-readable terminal output by default (even when piped). Pass 
 palee plan --json | jq '.ready_to_learn[]'
 PALEE_JSON=1 palee next | jq -r '.next.path'
 ```
+
+Every machine-readable failure is one envelope on `stderr` — `{"status":"error","error":"…"}` —
+so a stdout parser cannot mistake a crash for a success document. Two documented exceptions:
+`palee validate --json` writes its `valid`/`errors[]` report to `stdout` and exits `3` instead of
+emitting the envelope, and Commander parse-time usage rejections (an unknown flag or missing
+argument) stay as text on `stderr` with exit `2`. Topic-level scores carry
+`mastery` (canonical) and `topic_mastery` (deprecated alias, kept until v2); `due_at` is an
+ISO 8601 timestamp or `null`, while a vault note may still spell it as `YYYY-MM-DD` because
+both forms are accepted on read.
 
 ## Windows Notes
 
@@ -310,6 +342,10 @@ PALEE_JSON=1 palee next | jq -r '.next.path'
   other principals read access. The refusal names the directory. To proceed anyway, pass the key at runtime
   via the `PALEE_API_KEY` environment variable (never written to disk), move `PALEE_CONFIG_DIR` under your
   profile, or set `PALEE_ALLOW_INSECURE_CONFIG_DIR=1` if you have secured the directory by other means.
+  The same guard applies to `palee config test-connection`'s best-effort privacy-notice stamp: when a stored
+  key exists and the config directory resolves outside your profile without the override, the notice is still
+  shown, a warning is written to stderr, `config.json` is not rewritten, and the connection probe still runs
+  with its normal exit code (the notice simply appears again on the next run).
 
 ## Contributing
 

@@ -141,6 +141,30 @@ export interface AvailabilityDiff {
 }
 
 /**
+ * Replaces the assessed note's node in the availability graph, leaving every
+ * other note untouched.
+ *
+ * @param topics - The graph the availability diff walks
+ * @param assessedPath - Absolute path of the note this assessment was read from
+ * @param fresh - That note's node, built from the body just read
+ * @returns A new graph with exactly one node replaced
+ *
+ * @remarks
+ * Keyed by path, not by `palee_id`: two notes can declare the same id, and
+ * `resolveTopicQuery` can still select one of them by title (`validate` reports
+ * the duplicate separately). Matching on the id would overwrite both nodes with
+ * the selected note's body, attributing its edges and mastery to a note the
+ * assessment never touched.
+ */
+export function replaceAssessedNode<T extends { filePath: string }>(
+  topics: T[],
+  assessedPath: string,
+  fresh: T
+): T[] {
+  return topics.map((topic) => (topic.filePath === assessedPath ? fresh : topic));
+}
+
+/**
  * How the assessed topic's new mastery changes what `palee plan` would offer.
  * The assessed topic itself is excluded from both lists: it dropping out of the
  * ready list once mastered is the point of the call, not a lockout.

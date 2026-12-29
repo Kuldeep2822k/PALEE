@@ -12,6 +12,25 @@
   "bin": {
     "palee": "./dist/bin/palee.js"
   },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "require": "./dist/src/index.js",
+      "default": "./dist/src/index.js"
+    },
+    "./package.json": "./package.json",
+    "./dist/src": "./dist/src/index.js",
+    "./dist/src/engine": "./dist/src/engine/index.js",
+    "./dist/src/storage": "./dist/src/storage/index.js",
+    "./dist/src/ai": "./dist/src/ai/index.js",
+    "./dist/src/validation": "./dist/src/validation/index.js",
+    "./dist/package": "./dist/package.json",
+    "./dist/package.json": "./dist/package.json",
+    "./dist/*.js": "./dist/*.js",
+    "./dist/*.d.ts": "./dist/*.d.ts",
+    "./dist/*.json": "./dist/*.json",
+    "./dist/*": "./dist/*.js"
+  },
   "files": [
     "dist/src",
     "dist/bin",
@@ -75,14 +94,11 @@
   },
   "overrides": {
     "glob": "^14.0.7",
-    "minimatch": "11.0.10",
+    "minimatch": "11.0.21",
     "vite": "^6.4.3",
     "mermaid": {
       "katex": "0.19.1",
       "dompurify": "^3.4.17"
-    },
-    "speech-rule-engine": {
-      "@xmldom/xmldom": "0.9.12"
     }
   },
   "workspaces": [

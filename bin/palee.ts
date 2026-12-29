@@ -6,10 +6,10 @@
  */
 
 import { stringifyMachineOutput } from '../src/cli/display-safety';
-import { program } from 'commander';
+import { Option, program, type Command } from 'commander';
 import packageJson from '../package.json';
 import { ExitCode } from '../src/cli/exit-code-values';
-import { isJsonOutput } from '../src/cli/onboarding';
+import { errorEnvelope, isJsonOutput } from '../src/cli/onboarding';
 import { deriveProgramName } from '../src/cli/program-name';
 import { maybeNotifyUpdate } from '../src/cli/update-check';
 
@@ -81,15 +81,48 @@ Environment:
 `);
 
 // palee config
-program
+const configJsonHelp = 'Output in JSON format';
+const fromEnvHelp = 'Read the API key from this environment variable';
+const keepKeyHelp = 'Keep the stored API key when the endpoint origin changes';
+const runConfig = lazyHandler(() => import('../src/cli/config'));
+const config = program
   .command('config')
   .description('Manage PALEE configuration (reads $PALEE_CONFIG_DIR/config.json; unset means your per-user default config)')
-  .argument('[action]', 'Action: show, set-vault, set-provider, set-base-url, set-api-key, unset-api-key, test-connection, set-model')
-  .argument('[value]', 'Value for set-* actions (never the API key)')
-  .option('--from-env <var>', 'environment variable to read the API key from (set-api-key)')
-  .option('--keep-key', 'keep the stored API key when set-base-url changes the endpoint origin')
-  .option('--json', 'Output in JSON format (every config action, not only show)')
-  .action(lazyHandler(() => import('../src/cli/config')));
+  .usage('[options] [command]')
+  .configureHelp({ subcommandTerm: (command) => `${command.name()} ${command.usage()}` })
+  // Bare config still shows the settings. An unknown action still reaches the
+  // handler for the same human or JSON usage error.
+  .argument('[action]')
+  .argument('[value]')
+  // Keep parsing these flags at group level so scripts can put them on either
+  // side of an action. Each action's help lists the flags that affect it.
+  .addOption(new Option('--from-env <var>', fromEnvHelp).hideHelp())
+  .addOption(new Option('--keep-key', keepKeyHelp).hideHelp())
+  .option('--json', configJsonHelp)
+  .action(runConfig);
+
+function configAction(name: string, description: string, valueName?: string): Command {
+  const command = config
+    .command(name)
+    .description(description)
+    .usage(valueName ? `[options] <${valueName}>` : '[options]')
+    // The handler owns argument validation, including the redacted error for a
+    // key in argv and the JSON errors for missing setter values.
+    .argument(`[${valueName ?? 'value'}]`)
+    .option('--json', configJsonHelp);
+  return command.action((value: string | undefined) => runConfig(name, value, command.optsWithGlobals()));
+}
+
+configAction('show', 'Show configuration with the API key redacted (default)');
+configAction('set-vault', 'Set the path to the vault directory', 'path');
+configAction('set-provider', 'Set the AI provider name', 'provider');
+configAction('set-base-url', 'Set the OpenAI-compatible endpoint URL', 'url')
+  .option('--keep-key', keepKeyHelp);
+configAction('set-api-key', 'Store an API key from an environment variable, stdin, or a prompt')
+  .option('--from-env <var>', fromEnvHelp);
+configAction('unset-api-key', 'Remove the stored API key');
+configAction('test-connection', 'Check whether the configured AI provider responds');
+configAction('set-model', 'Set the AI model name', 'model');
 
 // palee adopt
 
@@ -282,7 +315,7 @@ let parsedActionOptions: { json?: boolean } | undefined;
 let actionDeclaresJson = false;
 
 program.hook('preAction', (_thisCommand, actionCommand) => {
-  parsedActionOptions = actionCommand.opts() as { json?: boolean };
+  parsedActionOptions = actionCommand.optsWithGlobals() as { json?: boolean };
   actionDeclaresJson = actionCommand.options.some((option) => option.long === '--json');
 });
 
@@ -329,7 +362,7 @@ function isFatalJsonMode(): boolean {
 let fatalReported = false;
 
 /**
- * Print one fatal diagnostic and set the documented unexpected-exception code.
+ * Print one fatal diagnostic on stderr and set the documented unexpected-exception code.
  *
  * @param error - The escaped rejection reason or uncaught exception
  * @returns Void
@@ -348,7 +381,7 @@ function reportFatal(error: unknown): void {
   fatalReported = true;
 
   // #320: exiting through `process.exit` discards writes still queued to a
-  // redirected stdout, so the JSON payload below could arrive truncated for
+  // redirected stream, so the JSON payload below could arrive truncated for
   // exactly the piped callers that read it. Setting the code before writing,
   // then returning, lets the event loop drain first - the same policy the
   // Commander branch below follows. It also keeps the exit code correct if the
@@ -357,11 +390,11 @@ function reportFatal(error: unknown): void {
 
   const message = error instanceof Error ? error.message : String(error);
   if (isFatalJsonMode()) {
-    console.log(stringifyMachineOutput({
-      status: 'error',
-      code: ExitCode.Unexpected,
-      error: message,
-    }));
+    // Machine-readable failures all leave on stderr (WS4-007). The envelope is
+    // the same one handlers emit; `code` is included here because the fatal
+    // path owns it. A caller that parses stdout for success documents can no
+    // longer mistake a crash for one.
+    console.error(stringifyMachineOutput(errorEnvelope(message, { code: ExitCode.Unexpected })));
   } else if (isDebugEnabled() && error instanceof Error && error.stack) {
     // The message is the user-facing diagnostic; the stack is a debugging
     // artifact that #338 reports being dumped on every fatal error.

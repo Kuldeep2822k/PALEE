@@ -5,9 +5,14 @@
  * Uses `yaml` Concrete Syntax Tree (CST) document manipulation to parse and update YAML frontmatter
  * in Markdown files while non-destructively preserving existing comments, property ordering, unknown keys,
  * custom formatting, and block scalar structures.
+ *
+ * @remarks
+ * The parser is loaded lazily through {@link yamlRuntime} (WS6-004): importing
+ * the storage barrel must not cost the `yaml` module, because `session list`
+ * and the config commands never parse a note.
  */
 
-import { parseDocument, Document } from 'yaml';
+import { yamlRuntime } from './yaml-runtime';
 import crypto from 'crypto';
 import { FrontmatterResult, NodeError } from '../types';
 
@@ -61,8 +66,30 @@ function parseFrontmatter(content: string): FrontmatterResult {
     return { frontmatter: null, body: stripped, raw: null };
   }
 
+  // The runtime is loaded outside the `try` so a broken installation is not
+  // reported as this file's malformed frontmatter.
+  //
+  // The claim is scoped to the loaders, and it holds because of how they are
+  // written: `loadTopics` guards only a file's stat and read, and
+  // `loadTopicMetadata` only its stat — both reach this function through that
+  // guard, not inside it. A throw from `yamlRuntime()` therefore propagates out of
+  // the loader and fails the command, instead of being discarded per file and
+  // leaving a vault that reads as though none of its notes were topics.
+  //
+  // No wider promise is intended. Other callers of `parseFrontmatter` wrap it in a
+  // catch-all and do swallow a missing runtime today — `src/storage/drafts.ts` is
+  // one — so "a broken install fails the command" is true of the read path this
+  // file serves and not of the layer. That difference is an identified gap, still
+  // pending: no follow-up has been opened for it yet, and filing it (with an owner)
+  // is an owner action tracked as PAL-678 R10.
+  //
+  // One caller does not wait on the parse to find out: `session start --interactive`
+  // calls {@link ensureYamlRuntime} before it offers its recovery menu, because that
+  // menu's discard answer unlinks a draft without parsing it, and an irreversible
+  // action must not precede the dependency check.
+  const yaml = yamlRuntime();
   try {
-    const doc = parseDocument(raw);
+    const doc = yaml.parseDocument(raw);
     if (doc.errors && doc.errors.length > 0) {
       // `length > 0` was checked, so a first error exists; the fallback names
       // the failure explicitly instead of producing an undefined message.
@@ -174,7 +201,7 @@ function updateFrontmatter(
   }
 
   if (parsed.raw === null) {
-    const doc = new Document(updates);
+    const doc = new (yamlRuntime().Document)(updates);
     const yamlContent = doc.toString();
     // No existing block to sample, so the file as a whole decides: the body
     // being prefixed below is that same text and keeps its endings.
@@ -183,7 +210,7 @@ function updateFrontmatter(
   }
 
   // Parse as YAML document to preserve CST (handling empty raw block if present)
-  const doc = parsed.raw.trim().length > 0 ? parseDocument(parsed.raw) : new Document({});
+  const doc = parsed.raw.trim().length > 0 ? yamlRuntime().parseDocument(parsed.raw) : new (yamlRuntime().Document)({});
 
   for (const key of removals) {
     doc.delete(key);
@@ -219,8 +246,46 @@ function computeFingerprint(content: string): string {
   return crypto.createHash('sha256').update(content, 'utf8').digest('hex');
 }
 
+/**
+ * Loads the `yaml` runtime without parsing anything.
+ *
+ * @returns Void
+ *
+ * @remarks
+ * This is a **dependency check, not a parse**: it performs no work on any note and
+ * returns nothing. Its only purpose is to make a broken or missing `yaml` install
+ * fail at a point the caller chooses, before that caller has done anything an
+ * ordinary run cannot undo.
+ *
+ * It exists for `session start --interactive`, which offers a menu whose `d` answer
+ * resolves the draft with `recoverDraft(vaultPath, draftPath, 'discard', …)` — an
+ * unlink that parses nothing, and therefore one that would otherwise complete an
+ * irreversible deletion while the dependency the confirmation step needs is missing.
+ * Calling this first restores fail-before-change ordering: the command stops, and the
+ * draft is still there.
+ *
+ * A failure throws and is not caught here. The caller's handler classifies it as an
+ * unexpected error (exit `5`), which is what the same broken install produced at
+ * module load before the parser was made lazy (WS6-004); this repo declares no
+ * dependency-specific exit code and this function does not invent one.
+ *
+ * Loading is process-cached by {@link yamlRuntime}, so a call here costs the one
+ * real load and costs nothing again afterwards — and a command that never reaches a
+ * draft still never pays for the module at all.
+ *
+ * @example
+ * ```typescript
+ * // Before offering a choice that cannot be undone:
+ * ensureYamlRuntime();
+ * ```
+ */
+function ensureYamlRuntime(): void {
+  yamlRuntime();
+}
+
 export {
   parseFrontmatter,
   updateFrontmatter,
   computeFingerprint,
+  ensureYamlRuntime,
 };

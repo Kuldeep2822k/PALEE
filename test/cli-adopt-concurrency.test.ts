@@ -133,6 +133,24 @@ describe('palee adopt --all vs a concurrent adoption (#538)', () => {
       return (realRead as (...a: unknown[]) => unknown)(...args);
     };
 
+    // A cache verification reads through a descriptor — `FileCache` bounds that
+    // read by the entry's size — and auto-chain hits the topic cache between the
+    // scan and Phase 1, so one read of a tracked note is no longer a
+    // `readFileSync`. Counting both shapes keeps `tamperFromRead` pointing at the
+    // read it names, the Phase-1 re-read, instead of sliding one read later.
+    // The descriptor read itself is never the seam: it is counted, and the
+    // whole-file read that follows serves the tampered bytes.
+    const realOpenSync = fs.openSync;
+    (fs as any).openSync = (...args: unknown[]): unknown => {
+      if (typeof args[0] === 'string') {
+        const name = path.basename(args[0]);
+        if (tamperedByName.has(name) || editedByName.has(name)) {
+          reads.set(name, (reads.get(name) ?? 0) + 1);
+        }
+      }
+      return (realOpenSync as (...a: unknown[]) => unknown)(...args);
+    };
+
     const priorExit = process.exitCode;
     process.exitCode = 0;
     const realErr = console.error;
@@ -149,6 +167,7 @@ describe('palee adopt --all vs a concurrent adoption (#538)', () => {
       console.error = realErr;
       console.log = realLog;
       (fs as any).readFileSync = realRead;
+      (fs as any).openSync = realOpenSync;
     }
     const exit = process.exitCode;
     process.exitCode = priorExit;

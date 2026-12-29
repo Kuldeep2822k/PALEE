@@ -1,0 +1,679 @@
+// ActiveSessionData
+export interface ActiveSessionData {
+    palee_schema: number;
+    session_id: string;
+    topic_id: string;
+    started_at: string;
+    updated_at: string;
+}
+
+// AdoptOptions
+export interface AdoptOptions {
+    difficulty?: Difficulty;
+    dependsOn?: string;
+    all?: boolean;
+    include?: string;
+    exclude?: string;
+    tag?: string;
+    dryRun?: boolean;
+    verbose?: boolean;
+    yes?: boolean;
+    autoChain?: boolean;
+    chainTier?: string;
+    undo?: boolean;
+    dropTitle?: boolean;
+}
+
+// AssessOptions
+export interface AssessOptions {
+    conceptual?: string;
+    practical?: string;
+    debug?: string;
+    feynman?: string;
+    force?: boolean;
+    dryRun?: boolean;
+}
+
+// Assessment
+export interface Assessment {
+    conceptual: number;
+    practical: number;
+    debug: number;
+    feynman: number;
+    assessed_at: string | null;
+}
+
+// AutoChainTier
+export type AutoChainTier = 'strict' | 'full';
+
+// BaseSession
+export interface BaseSession {
+    palee_schema: number;
+    session_id: string;
+    topic_id: string;
+    started_at: string;
+}
+
+// BaseSessionRecord
+export interface BaseSessionRecord {
+    palee_schema: number;
+    session_id: string;
+    topic_id: string;
+    started_at: string;
+}
+
+// CacheEntry
+export interface CacheEntry<T = unknown> {
+    mtime: number;
+    size: number;
+    fingerprint: string;
+    data: T;
+    lastVerified: number;
+    verifyOnce?: boolean;
+}
+
+// ChainPlan
+export interface ChainPlan {
+    orderedPaths: string[];
+    predecessorOf: Map<string, string | null>;
+    hasUnnumbered: boolean;
+    directoryOrderAlphabetical: boolean;
+}
+
+// CollectVaultOptions
+export interface CollectVaultOptions {
+    files?: string[];
+    cache?: FileCache<LoadedTopic>;
+}
+
+// CompletedSession
+export interface CompletedSession extends BaseSession {
+    status: 'completed';
+    ended_at: string;
+}
+
+// CompletedSessionRecord
+export interface CompletedSessionRecord extends BaseSessionRecord {
+    status: 'completed';
+    ended_at: string;
+    duration_minutes?: number;
+}
+
+// CycleValidationError
+export interface CycleValidationError {
+    type: 'cycle';
+    path: string[];
+    message?: string;
+}
+
+// DashboardOptions
+export interface DashboardOptions {
+    json?: boolean;
+}
+
+// DeclaredPrereqRef
+export interface DeclaredPrereqRef {
+    name: string;
+    form: 'wikilink' | 'mdlink';
+}
+
+// DeclaredPrereqResolution
+export interface DeclaredPrereqResolution<T> {
+    resolved: {
+        name: string;
+        target: T;
+    }[];
+    skipped: {
+        name: string;
+        reason: DeclaredPrereqSkip;
+    }[];
+}
+
+// DeclaredPrereqSkip
+export type DeclaredPrereqSkip = 'missing' | 'ambiguous';
+
+// DependsOnSource
+export type DependsOnSource = 'numbered' | 'toc' | 'declared' | 'tie';
+
+// DerivedHotState
+export interface DerivedHotState {
+    lastSessionId: string | null;
+    activeTopicId: string | null;
+    startedAt: string | null;
+    body: string;
+}
+
+// DetectCyclesResult
+export interface DetectCyclesResult {
+    cycles: string[][];
+    truncated: boolean;
+}
+
+// Difficulty
+export type Difficulty = 'beginner' | 'intermediate' | 'advanced';
+
+// DraftRecoveryAction
+export type DraftRecoveryAction = 'resume' | 'save' | 'discard' | 'ignore';
+
+// DraftSession
+export interface DraftSession extends BaseSession {
+    status: 'draft';
+    ended_at: null;
+}
+
+// DraftSessionRecord
+export interface DraftSessionRecord extends BaseSessionRecord {
+    status: 'draft';
+    ended_at: null;
+}
+
+// FileCache
+declare class FileCache<T = unknown> {
+    private cache;
+    private readonly maxEntries;
+    constructor(maxEntries?: number);
+    get(filePath: string): T | null;
+    set(filePath: string, data: T, fingerprint?: string, measured?: FileStatSnapshot): void;
+    private verify;
+    private touch;
+    private evictIfNeeded;
+    invalidate(filePath: string): void;
+    clear(): void;
+}
+
+// FormatCounts
+export interface FormatCounts {
+    topicCount: number;
+    fileCount: number;
+    strict?: boolean;
+}
+
+// FrontmatterResult
+export interface FrontmatterResult {
+    frontmatter: Record<string, unknown> | null;
+    body: string;
+    raw: string | null;
+    doc?: unknown;
+    error?: string;
+}
+
+// HotMemoryData
+export interface HotMemoryData {
+    palee_schema: number;
+    memory_id: string;
+    last_session: string | null;
+    active_topic: string | null;
+    started_at?: string | null;
+    updated_at: string;
+}
+
+// HotMemoryRead
+export interface HotMemoryRead {
+    state: HotMemoryReadState;
+    frontmatter: Partial<HotMemoryData> | null;
+    body: string;
+}
+
+// HotMemoryReadState
+export type HotMemoryReadState = 'ok' | 'missing' | 'no-frontmatter' | 'corrupt' | 'schema-invalid';
+
+// HygieneChainPlan
+export interface HygieneChainPlan extends ChainPlan {
+    backbonePaths: string[];
+    leafPaths: string[];
+    excluded: Map<string, Tier0SkipReason>;
+    alphabeticalNotes: string[];
+    alphabeticalTieNotes: string[];
+    decisions: Map<string, Tier0Decision>;
+    counts: {
+        backbone: number;
+        leaf: number;
+        byReason: Tier0RuleCounts;
+    };
+}
+
+// LoadTopicMetadataOptions
+export interface LoadTopicMetadataOptions {
+    files?: string[];
+}
+
+// LoadTopicsOptions
+export interface LoadTopicsOptions {
+    files?: string[];
+    contents?: Map<string, string>;
+    parsedFrontmatter?: Map<string, Record<string, unknown> | null>;
+    cache?: FileCache<LoadedTopic>;
+}
+
+// LoadedSession
+export interface LoadedSession {
+    sessionId: string;
+    isDraft: boolean;
+    path: string;
+    filePath: string;
+    frontmatter: Record<string, unknown> | null;
+    parseError?: string;
+    readError?: string;
+}
+
+// LoadedTopic
+export interface LoadedTopic extends TopicMetadata {
+    content: string;
+}
+
+// Lock
+declare class Lock {
+    private targetPath;
+    readonly lockPath: string;
+    private heartbeatTimer;
+    private lockData;
+    private lostLock;
+    get lockLost(): boolean;
+    constructor(vaultPath: string, targetPath: string, canonical?: CanonicalLockTarget);
+    acquire(): Promise<void>;
+    acquireSync(): void;
+    startHeartbeat(): void;
+    release(): void;
+}
+
+// LockData
+export interface LockData {
+    lock_id: string;
+    target: string;
+    pid: number;
+    hostname: string;
+    created_at: string;
+}
+
+// MemoryReadError
+export interface MemoryReadError {
+    path: string;
+    readError: string;
+}
+
+// MigrateOptions
+export interface MigrateOptions {
+    fix?: boolean;
+    relabelTies?: boolean;
+    includeUnlabeledTies?: boolean;
+    dryRun?: boolean;
+}
+
+// MissingDependencyValidationError
+export interface MissingDependencyValidationError {
+    type: 'missing_dependency';
+    topic: string;
+    missing: string;
+    message?: string;
+}
+
+// NextOptions
+export interface NextOptions {
+    all?: boolean;
+    json?: boolean;
+}
+
+// NodeError
+export interface NodeError extends Error {
+    code?: string;
+}
+
+// NumericPrefix
+export interface NumericPrefix {
+    n: number;
+    rest: string;
+}
+
+// PaleeConfig
+export interface PaleeConfig {
+    vaultPath?: string;
+    aiProvider?: string;
+    model?: string;
+    baseUrl?: string;
+    aiPrivacyNoticeSeen?: boolean;
+    aiPrivacyNoticeOrigin?: string;
+    apiKey?: string;
+}
+
+// ParsedRoadmapResult
+export interface ParsedRoadmapResult {
+    roadmap: RoadmapFile | null;
+    format?: 'yaml' | 'frontmatter' | 'codeblock' | 'wikilink';
+    sections?: WikilinkRoadmapSection[];
+    error?: string;
+}
+
+// ParsedWikilink
+export interface ParsedWikilink {
+    target: string;
+    alias?: string;
+}
+
+// PlanOptions
+export interface PlanOptions {
+    json?: boolean;
+}
+
+// Progress
+export interface Progress {
+    active_topic_count: number;
+    archived_topic_count?: number;
+    global_mastery: number | null;
+    mastery_status: 'no_data' | 'learning' | 'mastered';
+}
+
+// ProgressOptions
+export interface ProgressOptions {
+    topic?: string;
+    json?: boolean;
+}
+
+// RebuildHotAndIndexOptions
+export interface RebuildHotAndIndexOptions {
+    endingTopicId?: string;
+    lastSessionId?: string;
+}
+
+// ResolvedTopicUpdates
+export interface ResolvedTopicUpdates {
+    palee_id: string;
+    palee_schema: unknown;
+    title: string;
+    difficulty: unknown;
+    depends_on: string[];
+    topic_mastery: unknown;
+    assessed_at: unknown;
+    conceptual?: unknown;
+    practical?: unknown;
+    debug?: unknown;
+    feynman?: unknown;
+    ease_factor: unknown;
+    interval_days: unknown;
+    repetition: unknown;
+    lapses: unknown;
+    last_quality: unknown;
+    last_reviewed_at: unknown;
+    due_at: unknown;
+}
+
+// Review
+export interface Review {
+    interval_days: number;
+    repetition: number;
+    ease_factor: number;
+    lapses: number;
+    last_quality: number | null;
+    last_reviewed_at: string | null;
+    due_at: string | null;
+}
+
+// ReviewOptions
+export interface ReviewOptions {
+    force?: boolean;
+}
+
+// RoadmapFile
+export interface RoadmapFile {
+    topics: RoadmapTopic[];
+}
+
+// RoadmapOptions
+export interface RoadmapOptions {
+    from?: string;
+    yes?: boolean;
+    autoChain?: boolean;
+    dryRun?: boolean;
+}
+
+// RoadmapTopic
+export interface RoadmapTopic {
+    id: string;
+    title: string;
+    path: string;
+    difficulty?: Difficulty;
+    depends_on?: string[];
+    chained?: boolean;
+    order?: number;
+}
+
+// ScanNotesOptions
+export interface ScanNotesOptions {
+    files?: string[];
+    includeContent?: boolean;
+}
+
+// ScannedNote
+export interface ScannedNote {
+    absolutePath: string;
+    relativePath: string;
+    frontmatter: Record<string, unknown> | null;
+    parseError?: string;
+    readError?: string;
+    content?: string;
+}
+
+// Session
+export type Session = CompletedSession | DraftSession;
+
+// SessionIndexRead
+export type SessionIndexRead = {
+    state: 'ok';
+    refs: string[];
+    frontmatter?: Record<string, unknown> | null;
+} | {
+    state: 'missing';
+    refs: null;
+    frontmatter?: null;
+} | {
+    state: 'corrupt';
+    refs: null;
+    frontmatter?: null;
+    parseError: string;
+};
+
+// SessionOptions
+export interface SessionOptions {
+    interactive?: boolean;
+    topic?: string;
+    json?: boolean;
+}
+
+// SessionRecord
+export type SessionRecord = CompletedSessionRecord | DraftSessionRecord;
+
+// Tier0Class
+export type Tier0Class = 'backbone' | 'leaf' | 'excluded';
+
+// Tier0Decision
+export type Tier0Decision = {
+    cls: 'backbone';
+    reason?: undefined;
+} | {
+    cls: 'leaf';
+    reason?: Tier0SkipReason;
+} | {
+    cls: 'excluded';
+    reason: Tier0SkipReason;
+};
+
+// Tier0RuleCounts
+export type Tier0RuleCounts = Record<Tier0SkipReason, number>;
+
+// Tier0SkipReason
+export type Tier0SkipReason = 'repo-meta' | 'translation' | 'template' | 'phase-subtree' | 'invalid-palee-id';
+
+// TieredChainPlan
+export interface TieredChainPlan extends HygieneChainPlan {
+    sourceOf: Map<string, DependsOnSource>;
+    numberedEdgeCount: number;
+    tocEdgeCount: number;
+    tocCandidateCount: number;
+    hasNumberedLayout: boolean;
+    hasTocLayout: boolean;
+}
+
+// TieredComposition
+export interface TieredComposition {
+    tier: AutoChainTier;
+    numbered: HygieneChainPlan;
+    tocPaths: string[];
+}
+
+// TocChainPlan
+export interface TocChainPlan {
+    orderedPaths: string[];
+    predecessorOf: Map<string, string | null>;
+}
+
+// TocEnumeration
+export interface TocEnumeration {
+    tocFiles: string[];
+    documentOrder: string[];
+    skipped: TocSkippedLink[];
+}
+
+// TocLink
+export interface TocLink {
+    raw: string;
+    destination: string | null;
+    skip?: TocSkipReason;
+}
+
+// TocSkipReason
+export type TocSkipReason = 'external' | 'self-anchor' | 'malformed' | 'empty' | 'unescaped-space';
+
+// TocSkippedLink
+export interface TocSkippedLink {
+    tocFile: string;
+    raw?: string;
+    reason: 'escaped-vault' | 'missing' | 'ambiguous' | 'outside-scope' | 'oversized';
+}
+
+// TocTargetCandidate
+export interface TocTargetCandidate {
+    relativePath: string;
+    escapedRoot: boolean;
+}
+
+// Topic
+export interface Topic {
+    palee_schema: number;
+    palee_id: string;
+    topic: string;
+    track?: string;
+    status: 'not_started' | 'learning' | 'paused' | 'archived';
+    difficulty: Difficulty;
+    dependencies?: string[];
+    depends_on?: string[];
+    assessment: Assessment;
+    review: Review;
+}
+
+// TopicMetadata
+export interface TopicMetadata extends TopicNode {
+    id: string;
+    title: string;
+    path: string;
+    filePath: string;
+    frontmatter: Record<string, unknown>;
+}
+
+// TopicNode
+export interface TopicNode {
+    palee_id: string;
+    id?: string;
+    title?: string;
+    path?: string;
+    difficulty?: Difficulty;
+    depends_on?: string[];
+    dependencies?: never;
+    depends_on_source?: DependsOnSource;
+    topic_mastery: number;
+    status?: string;
+    conceptual?: number;
+    practical?: number;
+    debug?: number;
+    feynman?: number;
+    ease_factor?: number;
+    interval_days?: number;
+    repetition?: number;
+    lapses?: number;
+    last_quality?: number | null;
+    assessed_at?: string | null;
+    last_reviewed_at?: string | null;
+    due_at?: string | Date | null;
+    extra?: Record<string, unknown>;
+}
+
+// UpdateOptions
+export interface UpdateOptions {
+    dryRun?: boolean;
+}
+
+// ValidateOptions
+export interface ValidateOptions {
+    fix?: boolean;
+    json?: boolean;
+    strict?: boolean;
+}
+
+// ValidationContext
+export interface ValidationContext {
+    vaultPath: string;
+    files: string[];
+    topics: LoadedTopic[];
+    notes: ScannedNote[];
+    readIncomplete: boolean;
+    memoryReadErrors: MemoryReadError[];
+    sessions: LoadedSession[];
+    sessionIndex: SessionIndexRead;
+    hotMemory: HotMemoryRead;
+}
+
+// ValidationError
+export type ValidationError = MissingDependencyValidationError | CycleValidationError;
+
+// ValidationFixability
+export type ValidationFixability = false | 'safe' | 'manual';
+
+// ValidationIssue
+export interface ValidationIssue {
+    ruleId: string;
+    severity: ValidationSeverity;
+    message: string;
+    file?: string;
+    topicId?: string;
+    sessionId?: string;
+    field?: string;
+    details?: Record<string, unknown>;
+}
+
+// ValidationResult
+export interface ValidationResult {
+    valid: boolean;
+    errors: ValidationError[];
+}
+
+// ValidationRule
+export interface ValidationRule {
+    id: string;
+    description: string;
+    severity: ValidationSeverity;
+    fixable?: ValidationFixability;
+    run(context: ValidationContext): ValidationIssue[];
+}
+
+// ValidationSeverity
+export type ValidationSeverity = 'error' | 'warning';
+
+// WalkOptions
+export interface WalkOptions {
+    followSymlinks?: boolean;
+    excludeDirs?: string[];
+}
+
+// WikilinkRoadmapSection
+export interface WikilinkRoadmapSection {
+    track: string;
+    links: ParsedWikilink[];
+}

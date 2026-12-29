@@ -9,6 +9,8 @@ description: "loadTopics is the boundary every command reads the vault through, 
 
 Accepted
 
+Amended by [ADR-0040](./0040-single-note-selected-read-and-identity-guard.md): cache eviction is decided by Map insertion order rather than by `lastVerified`; the read-cap stat gate carries a second condition, file type; and a cache verification read is bounded by the size the entry records. Notes at each affected decision below.
+
 ## Context
 
 `loadTopics` is the boundary every command reads the vault through, and the v1.0.0 audit round hardened four things about it: what it accepts, what it remembers, what it refuses to read, and how long a lock may outlive its owner. Each fix was small; together they change the cost model and the failure modes of every scan.
@@ -27,9 +29,17 @@ A path already known not to be a topic note costs one `stat` on the next scan ra
 
 `MAX_NOTE_SOURCE_BYTES` bounds what one scan will pull into memory: an exported log or a generated index in the vault is not a note, and reading it whole on every scan made scan cost unbounded. The decline is stat-first — the file is never opened — and silent here by design (the file simply is not a topic, exactly as an unreadable one is not), while `scanNotes` reports the same decline as a per-file diagnostic.
 
+> Amended by ADR-0040: the stat gate now carries a second, independent condition. `isReadableNoteSource` declines a non-regular file as well as an oversized one, so a pipe or device left at a note's pathname is never opened either — reading one can block instead of failing, which is a worse version of the same unbounded-IO problem this decision exists to solve. Both conditions are decided from the one stat, so the cost the decision was about did not change.
+
 ### Stale reads are decided by fingerprint when `mtime` cannot decide
 
 Outside the `UNSETTLED_HORIZON` (2 s), the cache trusted a size + `mtime` match. On filesystems with whole-second `mtime` resolution, a same-second edit keeps `mtime` (and size) identical, so the entry read as a false hit. When the `mtime` carries no sub-second precision, the fingerprint decides: the cached entry is returned only if it still matches and evicted otherwise. The cache Map is LRU-bounded on `lastVerified`, which was previously a write-only field.
+
+> Amended by ADR-0040, two changes to this mechanism, neither of them to the rule above.
+>
+> **Eviction basis.** Recency is Map *insertion* order, not a sort on `lastVerified`: `set` deletes and re-inserts the key so a rewritten entry moves to the newest slot, which `Map.set` on an existing key would not do. `evictIfNeeded` then drops from the front. The field remains, but it no longer decides which entry is sacrificed.
+>
+> **A verification read is bounded by the entry's own recorded size.** Deciding the rule above needs the file re-read and re-hashed, and that read originally took no bound at all — so the cap in the decision immediately above was enforceable on a scan and unenforceable on a cache verification, and a note that grew after it was cached could be pulled into memory whole by the very check meant to be cheap. `readBoundedBySize` opens the file, compares the descriptor's size against `entry.size` before allocating, and declines if it no longer matches. This is a second, independent limit on what one command may pull into memory, which is why it belongs in this record rather than only in a code comment. A cached entry is additionally re-stat'd after the verification, because a matching hash proves only which bytes were hashed, not that the stat beside them still describes them.
 
 ### A lock's liveness is probed, not just timed out
 

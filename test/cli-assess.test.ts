@@ -57,6 +57,66 @@ function readFrontmatter(vaultPath: string, filename: string): Record<string, un
 }
 
 /**
+ * Runs `edit` once the metadata-only pass has finished reading `target`.
+ *
+ * @remarks
+ * `assess` resolves a note with `loadTopicMetadata` and reads its body in a
+ * second pass. `readFrontmatterSlice` is the metadata pass's only reader and it
+ * opens and closes the note exactly once, so its `closeSync` is the seam
+ * between the passes: editing there reproduces a local actor changing the note
+ * after resolution without either pass being mocked. Returns the restore
+ * function; call it in a `finally`.
+ */
+function editAfterMetadataRead(target: string, edit: () => void): () => void {
+  const holder = fs as unknown as Record<string, unknown>;
+  const originalOpen = fs.openSync;
+  const originalClose = fs.closeSync;
+  // The CLI canonicalises the vault root, so on macOS the note arrives as
+  // `/private/var/...` while the fixture was created under `/var/...`. Both
+  // spellings name the file, and the seam has to fire for either.
+  const canonicalTarget = fs.realpathSync(target);
+  const noteFds = new Set<number>();
+  let edited = false;
+  holder.openSync = ((filePath: unknown, ...rest: unknown[]): unknown => {
+    const fd = (originalOpen as unknown as (...args: unknown[]) => unknown).apply(fs, [filePath, ...rest]);
+    if (filePath === target || filePath === canonicalTarget) noteFds.add(fd as number);
+    return fd;
+  }) as typeof fs.openSync;
+  holder.closeSync = ((fd: number): void => {
+    (originalClose as unknown as (descriptor: number) => void).call(fs, fd);
+    if (noteFds.delete(fd) && !edited) {
+      edited = true;
+      edit();
+    }
+  }) as typeof fs.closeSync;
+  return () => {
+    holder.openSync = originalOpen;
+    holder.closeSync = originalClose;
+  };
+}
+
+/** Whether a file symlink can be created inside `dir`; false where the platform forbids it. */
+function canCreateFileLink(dir: string): boolean {
+  const target = path.join(dir, 'probe-target.md');
+  const link = path.join(dir, 'probe-link.md');
+  fs.writeFileSync(target, '');
+  try {
+    fs.symlinkSync(target, link);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    for (const probe of [link, target]) {
+      try {
+        fs.unlinkSync(probe);
+      } catch {
+        // Already gone or never created — nothing to clean up.
+      }
+    }
+  }
+}
+
+/**
  * Runs `palee plan --json` in-process and returns the ids it reports as ready.
  * The ready list is the whole point of the command under test — a mastery score
  * that never moved the list would not have made anything reachable.
@@ -607,6 +667,402 @@ describe('CLI assess — previewing a lowering and naming what it re-hides (#269
         const missing = await captureOutput(() => assessCommand('No Such Topic', { conceptual: '0.5', dryRun: true }));
         assert.strictEqual(process.exitCode, 2, missing);
         assert.match(missing, /No topic found/);
+      }
+    );
+  });
+});
+
+describe('CLI assess — the selected-note read is bound to the vault', () => {
+  test('--dry-run refuses a note swapped for a link outside the vault and prints none of its values', async (t) => {
+    const outsideDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palee-assess-outside-')));
+    try {
+      // Same id and title as the in-vault note, so the identity checks cannot
+      // tell the two apart: only the read guard can stop the preview. The
+      // distinctive stored score is exactly what a leaked preview would print.
+      const secret = note('Prerequisites', [], 0.9, '0.99');
+      const outsideFile = path.join(outsideDir, 'secret.md');
+      fs.writeFileSync(outsideFile, secret, 'utf8');
+
+      await runInTempVault(
+        {
+          'prereq.md': note('Prerequisites', [], 0.9, '0.9'),
+          'gated.md': note('Gated Lesson', ['T-prerequisites']),
+        },
+        async (vaultPath) => {
+          if (!canCreateFileLink(vaultPath)) {
+            t.skip('file symlink creation is not permitted on this platform');
+            return;
+          }
+          const notePath = path.join(vaultPath, 'prereq.md');
+          const restore = editAfterMetadataRead(notePath, () => {
+            fs.unlinkSync(notePath);
+            fs.symlinkSync(outsideFile, notePath);
+          });
+          let output: string;
+          try {
+            output = await captureOutput(() =>
+              assessCommand('Prerequisites', { debug: '0.5', dryRun: true })
+            );
+          } finally {
+            restore();
+          }
+
+          assert.strictEqual(process.exitCode, 3, output);
+          assert.match(output, /Security error: refusing to write outside the vault/);
+          assert.doesNotMatch(output, /Assessment preview/, 'a refused preview must not report anything');
+          assert.doesNotMatch(output, /0\.99/, 'the preview must not print a stored score from outside the vault');
+          assert.strictEqual(fs.readFileSync(outsideFile, 'utf8'), secret, 'the outside file is untouched');
+          assert.ok(fs.lstatSync(notePath).isSymbolicLink(), 'the planted link is left intact');
+        }
+      );
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('CLI assess — the guards behind the selected-note read', () => {
+  test('--dry-run refuses a note replaced with a different topic id after resolution', async () => {
+    await runInTempVault(
+      {
+        'prereq.md': note('Prerequisites', [], 0.9, '0.9'),
+        'gated.md': note('Gated Lesson', ['T-prerequisites']),
+      },
+      async (vaultPath) => {
+        const notePath = path.join(vaultPath, 'prereq.md');
+        const replacement = note('Other Topic', [], 0.9, '0.99');
+        const restore = editAfterMetadataRead(notePath, () => {
+          fs.writeFileSync(notePath, replacement, 'utf8');
+        });
+        let output: string;
+        try {
+          output = await captureOutput(() =>
+            assessCommand('Prerequisites', { debug: '0.5', dryRun: true })
+          );
+        } finally {
+          restore();
+        }
+
+        assert.strictEqual(process.exitCode, 4, output);
+        // A refusal names only what the metadata pass SELECTED. The replacement's
+        // own id is untrusted content and may live outside the vault, so printing
+        // it would turn the error path into the sink the guard closes.
+        assert.match(
+          output,
+          /changed its palee_id after resolution \(resolved as T-prerequisites\)/
+        );
+        assert.doesNotMatch(output, /T-other-topic/, 'the replacement id must not reach the terminal');
+        assert.doesNotMatch(output, /Assessment preview/, 'a refused preview must not report anything');
+        assert.strictEqual(fs.readFileSync(notePath, 'utf8'), replacement, 'the replacement is not rewritten');
+      }
+    );
+  });
+
+  test('--dry-run refuses a note that changed its title after resolution', async () => {
+    await runInTempVault(
+      {
+        'prereq.md': note('Prerequisites', [], 0.9, '0.9'),
+        'gated.md': note('Gated Lesson', ['T-prerequisites']),
+      },
+      async (vaultPath) => {
+        const notePath = path.join(vaultPath, 'prereq.md');
+        // Same `palee_id`, new title: only the title guard can refuse this one.
+        const replacement = note('Prerequisites', [], 0.9, '0.99').replace(
+          'title: Prerequisites',
+          'title: Renamed Topic'
+        );
+        const restore = editAfterMetadataRead(notePath, () => {
+          fs.writeFileSync(notePath, replacement, 'utf8');
+        });
+        let output: string;
+        try {
+          output = await captureOutput(() =>
+            assessCommand('Prerequisites', { debug: '0.5', dryRun: true })
+          );
+        } finally {
+          restore();
+        }
+
+        assert.strictEqual(process.exitCode, 4, output);
+        assert.match(
+          output,
+          /changed its title after resolution \(resolved as "Prerequisites"\)/
+        );
+        assert.doesNotMatch(output, /Renamed Topic/, 'the replacement title must not reach the terminal');
+        assert.doesNotMatch(output, /Assessment preview/);
+        assert.strictEqual(fs.readFileSync(notePath, 'utf8'), replacement, 'the replacement is not rewritten');
+      }
+    );
+  });
+
+  test('a recording refuses a selected note redirected to another in-vault note', async (t) => {
+    await runInTempVault(
+      {
+        'prereq.md': note('Prerequisites', [], 0.9, '0.9'),
+        'gated.md': note('Gated Lesson', ['T-prerequisites']),
+      },
+      async (vaultPath) => {
+        if (!canCreateFileLink(vaultPath)) {
+          t.skip('file symlink creation is not permitted on this platform');
+          return;
+        }
+        // The walk reads `.md` files only, so the redirect target is a note the
+        // metadata pass never saw — and it carries the same id and title, which
+        // leaves the identity checks nothing to reject.
+        const decoy = path.join(vaultPath, 'decoy.txt');
+        const decoyBytes = note('Prerequisites', [], 0.9, '0.99');
+        fs.writeFileSync(decoy, decoyBytes, 'utf8');
+
+        const notePath = path.join(vaultPath, 'prereq.md');
+        const restore = editAfterMetadataRead(notePath, () => {
+          fs.unlinkSync(notePath);
+          fs.symlinkSync(decoy, notePath);
+        });
+        let output: string;
+        try {
+          output = await captureOutput(() => assessCommand('Prerequisites', { debug: '0.5' }));
+        } finally {
+          restore();
+        }
+
+        assert.strictEqual(process.exitCode, 4, output);
+        assert.match(output, /resolves to .* since the metadata pass/);
+        assert.strictEqual(fs.readFileSync(decoy, 'utf8'), decoyBytes, 'the redirect target is untouched');
+        assert.ok(fs.lstatSync(notePath).isSymbolicLink(), 'the planted link is left intact');
+      }
+    );
+  });
+
+  test('a containment refusal carrying a terminal escape is printed sanitized', async () => {
+    await runInTempVault(
+      {
+        'prereq.md': note('Prerequisites', [], 0.9, '0.9'),
+        'gated.md': note('Gated Lesson', ['T-prerequisites']),
+      },
+      async (vaultPath) => {
+        const notePath = path.join(vaultPath, 'prereq.md');
+        const canonical = fs.realpathSync(notePath);
+        // The refusal names the path it resolved. Injecting that resolution puts a
+        // terminal escape in the message without needing a filename Windows
+        // forbids, and the refusal itself is the one the guard really produces.
+        const escaped = path.join(vaultPath, '..', '\u001b[2Jsecret.md');
+        const holder = fs as unknown as Record<string, unknown>;
+        const original = fs.realpathSync;
+        const patched = ((filePath: unknown, ...rest: unknown[]): unknown => {
+          if (filePath === notePath || filePath === canonical) return escaped;
+          return (original as unknown as (...args: unknown[]) => unknown).apply(fs, [filePath, ...rest]);
+        }) as unknown as typeof fs.realpathSync;
+        patched.native = original.native;
+        holder.realpathSync = patched;
+        let output: string;
+        try {
+          output = await captureOutput(() =>
+            assessCommand('Prerequisites', { debug: '0.5', dryRun: true })
+          );
+        } finally {
+          holder.realpathSync = original;
+        }
+
+        assert.strictEqual(process.exitCode, 3, output);
+        assert.match(output, /refusing to write outside the vault/);
+        assert.ok(!output.includes('\u001b'), 'a terminal escape must never reach the output');
+        assert.doesNotMatch(output, /Assessment preview/, 'a refused preview must not report anything');
+      }
+    );
+  });
+
+  test('a POSIX note swapped for an ESC-named file is refused with a sanitized diagnostic', async (t) => {
+    if (process.platform === 'win32') {
+      t.skip('Windows rejects control characters in filenames');
+      return;
+    }
+    const outsideDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palee-assess-esc-')));
+    try {
+      const outsideFile = path.join(outsideDir, '\u001b[2Jsecret.md');
+      const secret = note('Prerequisites', [], 0.9, '0.99');
+      fs.writeFileSync(outsideFile, secret, 'utf8');
+
+      await runInTempVault(
+        {
+          'prereq.md': note('Prerequisites', [], 0.9, '0.9'),
+          'gated.md': note('Gated Lesson', ['T-prerequisites']),
+        },
+        async (vaultPath) => {
+          if (!canCreateFileLink(vaultPath)) {
+            t.skip('file symlink creation is not permitted on this platform');
+            return;
+          }
+          const notePath = path.join(vaultPath, 'prereq.md');
+          const restore = editAfterMetadataRead(notePath, () => {
+            fs.unlinkSync(notePath);
+            fs.symlinkSync(outsideFile, notePath);
+          });
+          let output: string;
+          try {
+            output = await captureOutput(() =>
+              assessCommand('Prerequisites', { debug: '0.5', dryRun: true })
+            );
+          } finally {
+            restore();
+          }
+
+          assert.strictEqual(process.exitCode, 3, output);
+          assert.match(output, /refusing to write outside the vault/);
+          assert.ok(!output.includes('\u001b'), 'the escape in the refused name must be stripped');
+          assert.strictEqual(fs.readFileSync(outsideFile, 'utf8'), secret, 'the outside file is untouched');
+        }
+      );
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+  test('a parent-directory redirect beneath the vault is refused', async (t) => {
+    await runInTempVault(
+      { 'gated.md': note('Gated Lesson', ['T-prerequisites']) },
+      async (vaultPath) => {
+        const noteDir = path.join(vaultPath, 'a');
+        fs.mkdirSync(noteDir, { recursive: true });
+        const notePath = path.join(noteDir, 'prereq.md');
+        fs.writeFileSync(notePath, note('Prerequisites', [], 0.9, '0.9'), 'utf8');
+
+        // A dot-directory, so the metadata pass never lists it as a topic: the
+        // redirected note is the only `T-prerequisites` the vault offers.
+        const archive = path.join(vaultPath, '.archive');
+        fs.mkdirSync(archive, { recursive: true });
+        const archived = note('Prerequisites', [], 0.9, '0.99');
+        fs.writeFileSync(path.join(archive, 'prereq.md'), archived, 'utf8');
+
+        const restore = editAfterMetadataRead(notePath, () => {
+          // The link is created beside the directory first, so a platform that
+          // forbids directory symlinks fails before anything is renamed and the
+          // skip check below still sees the vault as it was.
+          const linkPath = `${noteDir}-link`;
+          fs.symlinkSync(archive, linkPath, 'dir');
+          fs.renameSync(noteDir, `${noteDir}-real`);
+          fs.renameSync(linkPath, noteDir);
+        });
+        let output: string;
+        try {
+          output = await captureOutput(() =>
+            assessCommand('Prerequisites', { debug: '0.5', dryRun: true })
+          );
+        } finally {
+          restore();
+        }
+
+        if (!fs.lstatSync(noteDir).isSymbolicLink()) {
+          t.skip('directory symlink creation is not permitted on this platform');
+          return;
+        }
+        assert.strictEqual(process.exitCode, 4, output);
+        assert.match(output, /resolves to .* since the metadata pass/);
+        assert.doesNotMatch(output, /Assessment preview/, 'a refused preview must not report anything');
+        assert.strictEqual(
+          fs.readFileSync(path.join(archive, 'prereq.md'), 'utf8'),
+          archived,
+          'the redirect target is untouched'
+        );
+      }
+    );
+  });
+
+  // The metadata pass resolves the note; the body read is a separate pass, and a
+  // local actor can remove the note between them. `loadSelectedTopic` then returns
+  // `undefined` and `assess` must refuse as a conflict rather than destructure it.
+  // Removing WITHOUT relinking is what reaches that branch: relinking, as the three
+  // symlink fixtures above do, answers with the containment refusal instead.
+  test('--dry-run refuses a selected note removed after resolution at exit 4, writing nothing', async () => {
+    await runInTempVault(
+      {
+        'prereq.md': note('Prerequisites', [], 0.9, '0.9'),
+        'gated.md': note('Gated Lesson', ['T-prerequisites']),
+      },
+      async (vaultPath) => {
+        const notePath = path.join(vaultPath, 'prereq.md');
+        const siblingPath = path.join(vaultPath, 'gated.md');
+        const siblingBefore = fs.readFileSync(siblingPath, 'utf8');
+
+        // `loader.ts:505-513` swallows a throw out of the seam's `closeSync`
+        // silently, so "the edit ran" is a precondition to assert, not an
+        // assumption — the same discipline as the `grew` and `swapped` guards.
+        let seamFired = false;
+        const restore = editAfterMetadataRead(notePath, () => {
+          fs.unlinkSync(notePath);
+          seamFired = true;
+        });
+        let output: string;
+        try {
+          output = await captureOutput(() =>
+            assessCommand('Prerequisites', { debug: '0.5', dryRun: true })
+          );
+        } finally {
+          restore();
+        }
+
+        assert.ok(seamFired, 'precondition: the metadata pass must have opened and closed the note');
+        assert.ok(!fs.existsSync(notePath), 'precondition: the note really was removed between the passes');
+
+        assert.strictEqual(process.exitCode, 4, output);
+        assert.match(output, /prereq\.md/, 'the refusal must name the note it could not read');
+        // R6 landed: the cause clause states only what the boundary knows, because
+        // `undefined` collapses removal, a non-note replacement, over-cap growth and
+        // a stripped `palee_id` into one sentinel.
+        assert.match(
+          output,
+          /could not be re-read after selection/,
+          `unrecognised refusal wording: ${output.split('\n').filter((l) => /Error/.test(l)).join(' / ')}`
+        );
+        // The class prefix is pinned separately from the cause clause, because
+        // `isConflictError` (`src/storage/atomic-write.ts`) accepts
+        // `message.startsWith('OCC conflict:')` as an ALTERNATIVE to
+        // `code === 'ECONFLICT'`. Dropping the prefix while keeping the code leaves
+        // the exit code untouched and silently changes the answer for any consumer
+        // keying on the sentence, so the sentence needs its own guard.
+        assert.match(
+          output,
+          /OCC conflict: Topic note /,
+          'the refusal must keep the prefix a message-keying conflict consumer matches on'
+        );
+        assert.doesNotMatch(output, /Security error/, 'this is not the containment branch');
+        assert.doesNotMatch(output, /since the metadata pass/, 'this is not the destination-moved branch');
+        assert.doesNotMatch(output, /Assessment preview/, 'a refused command reports nothing');
+        assert.strictEqual(fs.readFileSync(siblingPath, 'utf8'), siblingBefore, 'the sibling note is untouched');
+      }
+    );
+  });
+});
+
+describe('CLI assess — the availability report describes the revision read', () => {
+  test('a same-id, same-title edit between the passes is reported from the body, not the snapshot', async () => {
+    // The metadata pass sees Prerequisites with no prerequisites. The body read
+    // then finds the same topic depending on the lesson that depends on it: a
+    // cycle, so the engine quarantines both. A report built from the metadata
+    // snapshot would instead name that lesson as one the lowering re-hid.
+    const freshRevision = note('Prerequisites', ['T-gated-lesson'], 0.9, '0.9');
+
+    await runInTempVault(
+      {
+        'prereq.md': note('Prerequisites', [], 0.9, '0.9'),
+        'gated.md': note('Gated Lesson', ['T-prerequisites']),
+      },
+      async (vaultPath) => {
+        const notePath = path.join(vaultPath, 'prereq.md');
+        const restore = editAfterMetadataRead(notePath, () => {
+          fs.writeFileSync(notePath, freshRevision, 'utf8');
+        });
+        let output: string;
+        try {
+          output = await captureOutput(() =>
+            assessCommand('Prerequisites', { conceptual: '0', practical: '0', debug: '0', feynman: '0', dryRun: true })
+          );
+        } finally {
+          restore();
+        }
+
+        assert.strictEqual(process.exitCode ?? 0, 0, output);
+        assert.match(output, /mastery\s+0\.9 → 0/, 'the previous mastery must come from the body read');
+        assert.match(output, /No topic changes availability/);
+        assert.doesNotMatch(output, /no longer offered by palee plan/);
       }
     );
   });

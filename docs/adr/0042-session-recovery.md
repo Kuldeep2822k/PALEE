@@ -1,4 +1,4 @@
-# ADR-0040: Session Ownership and Exact Recovery
+# ADR-0042: Session Ownership and Exact Recovery
 
 ## Status
 

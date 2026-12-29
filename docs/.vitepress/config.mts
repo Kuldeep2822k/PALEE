@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module'
+import katex from 'katex'
 import { defineConfig } from 'vitepress'
 
 const require = createRequire(import.meta.url)
@@ -21,8 +22,51 @@ const config = defineConfig({
       }
     },
     markdown: {
-      math: true,
       config(md) {
+        // These docs use single-line $...$ and $$...$$ inside Markdown paragraphs.
+        md.inline.ruler.before('escape', 'palee_math', (state, silent) => {
+          const start = state.pos
+          if (state.src[start] !== '$') return false
+          const delimiter = state.src.startsWith('$$', start) ? '$$' : '$'
+          const from = start + delimiter.length
+          if (/\s/.test(state.src[from])) return false
+
+          let depth = 0
+          let end = from
+          while (end < state.posMax && state.src[end] !== '\n') {
+            const ch = state.src[end]
+            // Leave code spans to Markdown, but allow literal backticks in TeX groups.
+            if (ch === '`' && depth === 0) return false
+            if (ch === '\\') end++
+            else if (ch === '{') depth++
+            else if (ch === '}' && depth > 0) depth--
+            else if (state.src.startsWith(delimiter, end)) break
+            end++
+          }
+          const next = end + delimiter.length
+          if (next > state.posMax || state.src[end] !== '$' || end === from ||
+              /\s/.test(state.src[end - 1]) || /\d/.test(state.src[next])) return false
+
+          if (!silent) {
+            const token = state.push('palee_math', '', 0)
+            // Keep TeX braces out of the Markdown attributes parser.
+            token.meta = state.src.slice(from, end)
+            token.markup = delimiter
+          }
+          state.pos = next
+          return true
+        })
+        md.renderer.rules.palee_math = (tokens, idx) => {
+          const token = tokens[idx]
+          const html = katex.renderToString(token.meta, {
+            displayMode: token.markup === '$$',
+            trust: false,
+            throwOnError: true
+          })
+          // KaTeX keeps the source in MathML. Vue must leave nested TeX braces alone.
+          return `<span v-pre>${html}</span>`
+        }
+
         const fence = md.renderer.rules.fence
         if (!fence) return
         md.renderer.rules.fence = (tokens, idx, options, env, self) => {
@@ -134,6 +178,10 @@ const config = defineConfig({
             { text: 'Topic and Assessment Schema', link: '/05-1-topic-and-assessment-schema' },
             { text: 'Configuration and CLI Option Types', link: '/05-2-configuration-and-cli-option-types' }
           ]
+        },
+        {
+          text: 'Library API',
+          link: '/10-library-api'
         },
         {
           text: 'Testing',

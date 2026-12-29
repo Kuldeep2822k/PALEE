@@ -78,7 +78,7 @@ To prevent file corruption during system crashes, power interruptions, or incomp
 On Windows filesystems, file locks held briefly by virus scanners, search indexers, or cloud sync clients can cause transient `EPERM` or `EBUSY` exceptions during rename. `atomicWrite` implements an exponential backoff retry loop:
 - **Attempts**: Up to 5 attempts (`WINDOWS_RETRY_ATTEMPTS = 5`).
 - **Initial Delay**: 50 ms (`WINDOWS_RETRY_INITIAL_DELAY_MS = 50`), doubling each retry (`WINDOWS_RETRY_MULTIPLIER = 2`) with $\pm 25\%$ jitter (`WINDOWS_RETRY_JITTER = 0.25`), capped at 300 ms (`WINDOWS_RETRY_MAX_DELAY_MS = 300`). The policy lives in [src/storage/retry-policy.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/retry-policy.ts), which exports `windowsRetryDelay`; `atomicWrite` still implements the retry loop.
-- **Cleanup**: If all retries are exhausted, temporary files are cleaned up (`fs.unlinkSync(tempPath)`) and the error is rethrown. This runs only on a *handled* error: a process killed by a signal reaches neither this branch nor any `finally`, because no handler exists on the write path (the only `SIGINT` listener in `src/` closes a readline prompt in `src/cli/config.ts`) — which is the residue step 2 above reclaims.
+- **Cleanup**: If all retries are exhausted, temporary files are cleaned up (`fs.unlinkSync(tempPath)`) and the error is rethrown. This runs only on a *handled* error: a process killed by a signal reaches neither this branch nor any `finally`, because no handler exists on the write path — which is the residue step 2 above reclaims.
 
 ### Read Cap on the Write Paths
 
