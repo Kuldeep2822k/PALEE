@@ -10,7 +10,7 @@ A hot-memory fingerprint cannot detect a concurrent marker publication. Save can
 
 ## Decision
 
-Across session actions an exact vault path follows exact ID and title but precedes substring lookup. This keeps a displayed path stable across start, draft and end. Historical identity can prevent a fuzzy match without authorizing acknowledgement. A clean end leaves no active topic, and a matching legacy owner is still live. Only a different active topic makes the last-session link evidence of displacement.
+Across session actions an exact vault path follows exact ID and title but precedes substring lookup; a query shaped like a vault path is resolved before that ladder as that exact path — or by an exact ID spelling the same string, with an id/path collision ambiguous — never against a title or substring. This keeps a displayed path stable across start, draft and end. Historical identity can prevent a fuzzy match without authorizing acknowledgement. A clean end leaves no active topic, and a matching legacy owner is still live. Only a different active topic makes the last-session link evidence of displacement.
 
 Acquire the vault's session-state lock before individual file locks for start publication, end, Save and derived rebuilds. Release it in a finally block. Prompts run outside the lock. Keep atomic writes, fingerprint checks and marker compare-and-delete. Only a markerless decision may preserve legacy hot state.
 

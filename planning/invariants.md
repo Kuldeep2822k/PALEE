@@ -40,7 +40,7 @@ Every invariant is addressed by its stable `INV-` ID (for example `INV-11`), nev
 
 ## Resolution and CLI
 
-- **INV-27** — Resolution precedence is exact ID, exact title (case-insensitive), then case-insensitive ID/title substring, and finally the exact vault path. Session start, draft and end promote the exact vault path ahead of substrings (ADR-0042). End checks historical identity after exact live matches and before substrings. Legacy alias, normalized-slug and token-distance rungs are planned, not shipped; INV-28 governs ambiguity at every shipped rung.
+- **INV-27** — Resolution precedence is exact ID, exact title (case-insensitive), then case-insensitive ID/title substring, and finally the exact vault path. A query shaped like a vault path (a separator or a `.md` suffix) is resolved before that ladder as that exact path — or by an exact ID spelling the same string, with an id/path collision ambiguous — never against a title or substring. Session start, draft and end promote the exact vault path ahead of substrings (ADR-0042). End checks historical identity after exact live matches and before substrings. Legacy alias, normalized-slug and token-distance rungs are planned, not shipped; INV-28 governs ambiguity at every shipped rung.
 - **INV-28** — Ambiguous matches require interactive selection or return a deterministic non-interactive error.
 - **INV-29** — Non-AI commands open no network sockets.
 - **INV-30** — `--json`/`PALEE_JSON` output contains no ANSI control sequences.
@@ -129,7 +129,7 @@ with no implementation in this release.
 | INV-24 | implemented | `test/application-next-prerequisite-gate.test.ts` | Missing dependencies block and warn. |
 | INV-25 | implemented | `test/engine-dependency.test.ts` | Cycles quarantined with exact paths. |
 | INV-26 | implemented | `test/application-record-assessment.test.ts` | Unlock score is readyAfter - readyBefore. |
-| INV-27 | implemented | `test/cli-topic-resolution.test.ts` | Exact ID, exact title, case-insensitive ID/title substring, then exact vault path; ambiguity is INV-28. |
+| INV-27 | implemented | `test/cli-topic-resolution.test.ts` | Exact ID, exact title, case-insensitive ID/title substring, then exact vault path; a path-shaped query resolves as that path or an exact ID, never a title or substring; ambiguity is INV-28. |
 | INV-28 | implemented | `test/cli-topic-resolution.test.ts` | Ambiguity is a deterministic non-interactive error. |
 | INV-29 | implemented | `test/ai-network-boundary.test.ts` | Only the AI connection path opens a socket. |
 | INV-30 | implemented | `test/cli-json-output.test.ts` | Machine JSON escapes C1 and bidi controls inside the serialized string; `JSON.parse` recovers the value. |
