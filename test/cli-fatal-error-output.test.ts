@@ -140,7 +140,7 @@ describe('Entry-point fatal output contract (#320, #338)', () => {
   test('fatal JSON escapes terminal controls without dropping message bytes', () => {
     const suffix = '\u009b\u202e';
     const run = runFatal(['dashboard', '--json'], { suffix });
-    const line = payloadLine(run.stdout);
+    const line = payloadLine(run.stderr);
     assert.ok(line);
     assert.doesNotMatch(line, /[\u009b\u202e]/u);
     assert.strictEqual(JSON.parse(line).error, MARKER + ' ' + suffix);

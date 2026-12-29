@@ -212,6 +212,7 @@ export interface HotMemoryRead {
     state: HotMemoryReadState;
     frontmatter: Partial<HotMemoryData> | null;
     body: string;
+    expectation?: HotMemoryWriteExpectation;
 }
 
 // HotMemoryReadState
@@ -269,6 +270,7 @@ declare class Lock {
     private lockData;
     private lostLock;
     get lockLost(): boolean;
+    isHeldSync(): boolean;
     constructor(vaultPath: string, targetPath: string, canonical?: CanonicalLockTarget);
     acquire(): Promise<void>;
     acquireSync(): void;
@@ -371,7 +373,10 @@ export interface ProgressOptions {
 // RebuildHotAndIndexOptions
 export interface RebuildHotAndIndexOptions {
     endingTopicId?: string;
+    endingSessionId?: string;
     lastSessionId?: string;
+    preserveActiveTopicId?: string;
+    preserveStartedAt?: string | null;
 }
 
 // ResolvedTopicUpdates
@@ -473,6 +478,7 @@ export type SessionIndexRead = {
 
 // SessionOptions
 export interface SessionOptions {
+    session?: string;
     interactive?: boolean;
     topic?: string;
     json?: boolean;
