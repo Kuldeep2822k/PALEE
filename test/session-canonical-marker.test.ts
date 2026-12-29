@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { sessionCommand } from '../src/cli/session';
 import { saveConfig } from '../src/cli/config';
+import { getRecordedDraftCheckpoints } from '../src/storage/drafts';
 import {
   computeFingerprint,
   formatCheckpointMarker,
@@ -13,7 +14,6 @@ import {
   readActiveSession,
   hasCompletedSession,
   recoverDraft,
-  getRecordedDraftCheckpoints,
   loadSessions,
   rebuildHotAndIndex,
   updateHotMemory,

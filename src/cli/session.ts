@@ -1,5 +1,6 @@
-import { acquireSessionState, rebuildUnderSessionLock, isConfirmedSession, sessionStateGuard } from '../storage/hot-index';
-import { parseSessionNote, sessionNoteState } from '../storage/sessions';
+import { acquireSessionState, captureActiveSessionState, captureHotMemoryExpectation, rebuildUnderSessionLock, isConfirmedSession, sessionStateGuard } from '../storage/hot-index';
+import { isValidSessionId, parseSessionNote, sessionNoteState } from '../storage/sessions';
+import { getRecordedDraftCheckpoints } from '../storage/drafts';
 import type { Lock } from '../storage/lock';
 import readline from 'readline';
 import { loadConfig } from './config';
@@ -26,7 +27,6 @@ import {
   resetHotMemory,
   updateHotMemory,
   readHotMemory,
-  captureHotMemoryExpectation,
   deriveHotState,
   resolveActiveTopic,
   computeFingerprint,
@@ -36,13 +36,10 @@ import {
   generateDraftId,
   recoverDraft,
   readActiveSession,
-  captureActiveSessionState,
   writeActiveSession,
   clearActiveSession,
   getConsumedDraftPaths,
-  getRecordedDraftCheckpoints,
   hasCompletedSession,
-  isValidSessionId,
   formatCheckpointMarker,
   parseFrontmatter,
 } from '../storage';
