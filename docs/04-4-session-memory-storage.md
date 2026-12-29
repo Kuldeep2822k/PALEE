@@ -119,11 +119,11 @@ The `recoverDraft` function handles four distinct actions [src/storage/memory.ts
 
 ## Topic Resolution Logic
 
-When starting or ending a session, the system must determine the `active_topic`. The resolver follows a specific precedence [src/cli/session.ts#91-160](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/session.ts#L91-L160):
+When starting or ending a session, the system must determine the `active_topic`. The resolver follows a specific precedence [src/cli/session.ts#105-183](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/session.ts#L105-L183):
 
 1. Explicit selection. `end --session <id>` acknowledges only a confirmed completion with matching filename and stored identity. It preserves drafts. For `end --topic`, exact live ID, title and normalized path precede historical identity, which precedes fuzzy matches. A prior completion plus an unconsumed checkpoint without a matching live marker is ambiguous even if legacy hot memory names the topic. End refuses with exit 2. Save the checkpoint interactively to preserve its text. Start and draft use the same live precedence, including exact path before substring, without historical lookup. A clean end cannot be acknowledged from `last_session` alone unless a different topic is active.
-2. Canonical Marker: If no flag is provided, `.palee/active-session.md` names the in-progress session's topic [src/cli/session.ts#132-145](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/session.ts#L132-L145)
-3. Hot Memory Fallback: a vault that predates the marker falls back to `hot.md`'s `active_topic`. `hot.md` is a derived view, so it never overrides a marker that names a session [src/cli/session.ts#146-150](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/session.ts#L146-L150)
+2. Canonical Marker: If no flag is provided, `.palee/active-session.md` names the in-progress session's topic [src/cli/session.ts#171-176](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/session.ts#L171-L176)
+3. Hot Memory Fallback: a vault that predates the marker falls back to `hot.md`'s `active_topic`. `hot.md` is a derived view, so it never overrides a marker that names a session [src/cli/session.ts#177-182](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/session.ts#L177-L182)
 4. None: If neither holds a usable value, nothing resolves — `start`, `draft`, and `end` each refuse with exit code `2` instead of proceeding, and a refused `start` creates no new active session and prints no success banner (#546)
 
 ### Natural Language to Code Mapping

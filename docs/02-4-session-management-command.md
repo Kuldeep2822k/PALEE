@@ -51,7 +51,7 @@ If an unexpected interruption occurs (such as terminal closure or system reboot)
 
 When `palee session start` is executed:
 - **Non-Interactive Mode**: Alerts the user that unconfirmed drafts exist and suggests running `palee session start --interactive` (exiting with code `2` or emitting `status: 'drafts_pending'` in JSON mode).
-- **Interactive Mode (`-i, --interactive`)**: Prompts the user with four recovery options for each orphaned draft [src/cli/session.ts#96-112](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/session.ts#L96-L112):
+- **Interactive Mode (`-i, --interactive`)**: Prompts the user with four recovery options for each orphaned draft [src/cli/session.ts#738-825](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/session.ts#L738-L825):
   - `[R]esume`: Continues the previous session, retaining the draft.
   - `[S]ave`: Immediately finalizes and converts the draft into a confirmed session note (`S-*.md`), calculating true elapsed duration from its `started_at` timestamp, and unlinks the draft. The note is kept when that unlink is skipped (the draft's lock is held, or it changed during the save), so the recovery can be retried; a `session end` note that merely recorded the checkpoint is not reused, because it never held the draft's notes.
   - `[D]iscard`: Safely unlinks the orphaned draft checkpoint via `deleteSessionNote()`.
