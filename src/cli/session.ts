@@ -534,7 +534,13 @@ function retainedCheckpointNames(vaultPath: string, sessionId: string, topicId: 
         names.push(name);
       }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') continue;
+      // Containment refusals always stop recovery. Another read error on a
+      // later checkpoint keeps the revisions already proven earlier in the
+      // note, mirroring the old short-circuit at the first retained match.
+      if (!isContainmentError(error) && names.length > 0) break;
+      throw error;
     }
   }
   return names;
@@ -658,12 +664,14 @@ function findPendingCompletion(
     try {
       content = fs.readFileSync(note, 'utf8');
     } catch (error) {
-      readFailure ??= asError(error);
+      readFailure ??= new Error(
+        `Unreadable session note ${sanitizeForDisplay(id)}: ${sanitizeForDisplay(asError(error).message)}`
+      );
       continue;
     }
     const { frontmatter: fm, error, body } = parseSessionNote(content);
     if (error !== undefined) {
-      readFailure ??= new Error(`Unreadable session note ${id}: malformed frontmatter`);
+      readFailure ??= new Error(`Unreadable session note ${sanitizeForDisplay(id)}: malformed frontmatter`);
       continue;
     }
     if (!isConfirmedSession(fm) || fm.session_id !== id || fm.status !== 'completed' || fm.topic_id !== topicId) continue;

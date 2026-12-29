@@ -2458,4 +2458,40 @@ describe('Session canonical-marker semantics', () => {
     assert.strictEqual(result.session_id, 'S-20260101T000000-cccccccc');
   });
 
+  test('a later unreadable checkpoint keeps an earlier proven revision', async () => {
+    const dir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(dir, { recursive: true });
+    const started = '2026-01-01T00:00:00.000Z';
+    const bytesA = `---\npalee_schema: 1\nsession_id: DRAFT-S-keep0001\ntopic_id: T-A\nstarted_at: "${started}"\nstatus: draft\n---\n# Draft Session: DRAFT-S-keep0001\n\nFirst notes\n`;
+    const bytesB = `---\npalee_schema: 1\nsession_id: DRAFT-S-late0002\ntopic_id: T-A\nstarted_at: "${started}"\nstatus: draft\n---\n# Draft Session: DRAFT-S-late0002\n\nSecond notes\n`;
+    fs.writeFileSync(path.join(dir, 'DRAFT-S-keep0001.md'), bytesA, 'utf8');
+    fs.writeFileSync(path.join(dir, 'DRAFT-S-late0002.md'), bytesB, 'utf8');
+    const markerA = formatCheckpointMarker('DRAFT-S-keep0001.md', computeFingerprint(bytesA));
+    const markerB = formatCheckpointMarker('DRAFT-S-late0002.md', computeFingerprint(bytesB));
+    await seedCompleted(
+      'S-20260101T000000-dddddddd',
+      'T-A',
+      started,
+      `Completed learning session for T-A.\nDuration: 1 min.\n${markerA}\n${markerB}`
+    );
+    const originalRead = fs.readFileSync;
+    fs.readFileSync = ((filePath: any, options?: any) => {
+      if (String(filePath).endsWith('DRAFT-S-late0002.md')) {
+        const err = new Error('EACCES: permission denied') as NodeJS.ErrnoException;
+        err.code = 'EACCES';
+        throw err;
+      }
+      return originalRead(filePath, options);
+    }) as typeof fs.readFileSync;
+    try {
+      await sessionCommand('end', { topic: 'T-A', json: true });
+    } finally {
+      fs.readFileSync = originalRead;
+    }
+    const result = JSON.parse(capturedLogs.join('')) as { session_id: string; warnings: string[] };
+    assert.strictEqual(process.exitCode, undefined, 'the proven revision still authorizes acknowledgement');
+    assert.strictEqual(result.session_id, 'S-20260101T000000-dddddddd');
+    assert.ok(result.warnings.join(' ').includes('DRAFT-S-late0002.md'), 'the unread checkpoint is still reported');
+  });
+
 });
