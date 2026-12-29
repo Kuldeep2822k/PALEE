@@ -334,6 +334,18 @@ describe('SM-2 Algorithm', () => {
     assert.strictEqual(due.getMonth(), 0); // January
   });
 
+  test('computeDueDate preserves the local time of day of a Date baseline', () => {
+    const base = new Date(2026, 0, 1, 15, 30, 45, 123);
+    const due = computeDueDate(base, 1);
+    assert.strictEqual(due.getFullYear(), 2026);
+    assert.strictEqual(due.getMonth(), 0);
+    assert.strictEqual(due.getDate(), 2);
+    assert.strictEqual(due.getHours(), 15);
+    assert.strictEqual(due.getMinutes(), 30);
+    assert.strictEqual(due.getSeconds(), 45);
+    assert.strictEqual(due.getMilliseconds(), 123);
+  });
+
   test('computeDueDate parses date-only YYYY-MM-DD strings in local time', () => {
     const due = computeDueDate('2026-08-20', 6);
     assert.strictEqual(due.getFullYear(), 2026);

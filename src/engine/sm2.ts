@@ -237,8 +237,9 @@ function processReview(
  * Parses a stored calendar day or instant into a `Date`.
  *
  * @param raw - A `Date`, a date-only `YYYY-MM-DD` string, or any parseable date string
- * @returns A local-midnight `Date` for a date-only value, the parsed instant for other
- *   strings, or `null` when the value is empty or unparseable
+ * @returns A clone of a valid `Date`, a local-midnight `Date` for a date-only
+ *   value, the parsed instant for other strings, or `null` when the value is
+ *   empty or unparseable
  *
  * @remarks
  * One parser for both the write path (`computeDueDate`) and the read path
@@ -250,12 +251,9 @@ function processReview(
 function parseCalendarDay(raw: string | Date): Date | null {
   if (raw instanceof Date) {
     if (Number.isNaN(raw.getTime())) return null;
-    // Clone and zero the local time; the year/month/day constructor maps years
-    // 0-99 to 1900-1999, so a legitimate `Date` with local year 99 would move a
-    // century. `setHours` preserves the calendar day the caller gave us.
-    const date = new Date(raw.getTime());
-    date.setHours(0, 0, 0, 0);
-    return date;
+    // A `Date` is an instant, not a calendar-day literal: keep its local time so
+    // `computeDueDate` advances whole days without moving the time of day.
+    return new Date(raw.getTime());
   }
   // A caller that bypassed the exported type (an epoch number, a frontmatter
   // value of another type) has no calendar day; return null rather than
