@@ -347,18 +347,12 @@ async function acknowledgeRecordedSession(
   // unrelated completed topic must not erase it: the rebuild derives
   // active_topic from the absent marker, so capture the legacy state first and
   // restore it once the acknowledgement is done.
-  let legacyActive: { topic: string; startedAt: string | null } | null = null;
+  let legacyActiveTopic: string | null = null;
   try {
     if (readActiveSession(vaultPath) === null) {
-      const before = readHotMemory(vaultPath);
-      const active = resolveActiveTopic(before);
+      const active = resolveActiveTopic(readHotMemory(vaultPath));
       if (active && (exactRetry || active !== topicId)) {
-        legacyActive = {
-          topic: active,
-          startedAt: before.frontmatter && typeof before.frontmatter.started_at === 'string'
-            ? before.frontmatter.started_at
-            : null,
-        };
+        legacyActiveTopic = active;
       }
     }
   } catch {
@@ -372,9 +366,7 @@ async function acknowledgeRecordedSession(
   await rebuildUnderSessionLock(vaultPath, stateLock, {
     endingTopicId: topicId,
     endingSessionId: sessionId,
-    ...(legacyActive
-      ? { preserveActiveTopicId: legacyActive.topic, preserveStartedAt: legacyActive.startedAt }
-      : {}),
+    ...(legacyActiveTopic !== null ? { preserveActiveTopicId: legacyActiveTopic } : {}),
   });
 
   // Acknowledging a recorded end must not retire the checkpoints its note

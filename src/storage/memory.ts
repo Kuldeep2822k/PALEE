@@ -31,6 +31,7 @@
 export type {
   HotMemoryRead,
   HotMemoryReadState,
+  HotMemoryWriteExpectation,
   DerivedHotState,
   RebuildHotAndIndexOptions,
   ActiveSessionWriteExpectation,

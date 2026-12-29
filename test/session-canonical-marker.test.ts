@@ -1566,6 +1566,20 @@ describe('Session canonical-marker semantics', () => {
     assert.strictEqual(hot.frontmatter?.started_at, started);
   });
 
+  test('a moved markerless active topic conflicts instead of restoring the captured one', async () => {
+    await updateHotMemory(vaultDir, null, 'T-C', '', '2026-01-01T00:00:00.000Z');
+    const before = fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8');
+    await assert.rejects(
+      rebuildHotAndIndex(vaultDir, { endingTopicId: 'T-old', endingSessionId: 'S-old', preserveActiveTopicId: 'T-A' }),
+      /OCC conflict: hot\.md now names T-C/
+    );
+    assert.strictEqual(
+      fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'),
+      before,
+      'the newer legacy topic is neither replaced nor cleared'
+    );
+  });
+
   test('a displaced exact live topic cannot consume a newer checkpoint', async () => {
     const started = new Date().toISOString();
     await seedCompleted('S-old', 'T-A', started, 'Original');

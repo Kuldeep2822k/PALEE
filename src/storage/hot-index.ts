@@ -887,15 +887,14 @@ export interface RebuildHotAndIndexOptions {
    */
   lastSessionId?: string;
   /**
-   * Markerless-vault active state to keep. The rebuild derives `active_topic`
-   * from the absent marker, so a legacy session that lives only in `hot.md`
-   * would otherwise be erased by an unrelated acknowledgement. The value is
-   * honoured only while the same captured snapshot still names it; an
-   * intervening write conflicts rather than resurrecting an ended topic.
+   * Markerless-vault active state the caller observed before the rebuild: the
+   * rebuild derives `active_topic` from the absent marker, so a legacy session
+   * that lives only in `hot.md` would otherwise be erased by an unrelated
+   * acknowledgement. The value is honoured only while the rebuild's own read of
+   * `hot.md` still names it; when another writer moved the markerless topic in
+   * between, the rebuild conflicts instead of resurrecting the captured one.
    */
   preserveActiveTopicId?: string;
-  /** `started_at` that belongs to {@link preserveActiveTopicId}. */
-  preserveStartedAt?: string | null;
 }
 
 /**
@@ -1020,7 +1019,7 @@ export async function rebuildUnderSessionLock(
   const beforeCommit = sessionStateGuard(lock);
   const legacy = options.preserveActiveTopicId === undefined ? undefined : readHotMemory(vaultPath);
   const hotExpectation = legacy?.expectation ?? captureHotMemoryExpectation(vaultPath);
-  const preserveActiveTopicId = legacy && resolveActiveTopic(legacy);
+  const preserveActiveTopicId = legacy ? resolveActiveTopic(legacy) : null;
   const legacyStart = legacy?.frontmatter?.started_at;
   const preserveStartedAt = typeof legacyStart === 'string' ? legacyStart.trim() : null;
 
@@ -1080,6 +1079,16 @@ export async function rebuildUnderSessionLock(
     derived.lastSessionId = options.lastSessionId;
   }
   if (preserveActiveTopicId && readActiveSession(vaultPath) === null) {
+    if (options.preserveActiveTopicId !== undefined && preserveActiveTopicId !== options.preserveActiveTopicId) {
+      // Another markerless writer moved the active topic after the caller
+      // captured it. Restoring the captured topic would resurrect a superseded
+      // session, and silently keeping the newer one would discard the caller's
+      // decision; surface the conflict so a retry re-captures the current state.
+      throw Object.assign(
+        new Error(`OCC conflict: hot.md now names ${preserveActiveTopicId}, not the captured legacy topic ${options.preserveActiveTopicId}`),
+        { code: 'ECONFLICT' }
+      );
+    }
     // Bound to the snapshot checked above: the write below carries its
     // fingerprint, so an end that removed this legacy topic meanwhile conflicts
     // instead of being undone by the restoration.

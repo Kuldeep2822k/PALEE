@@ -218,6 +218,12 @@ export interface HotMemoryRead {
 // HotMemoryReadState
 export type HotMemoryReadState = 'ok' | 'missing' | 'no-frontmatter' | 'corrupt' | 'schema-invalid';
 
+// HotMemoryWriteExpectation
+export interface HotMemoryWriteExpectation {
+    fingerprint: string | null;
+    expectExists: boolean;
+}
+
 // HygieneChainPlan
 export interface HygieneChainPlan extends ChainPlan {
     backbonePaths: string[];
@@ -376,7 +382,6 @@ export interface RebuildHotAndIndexOptions {
     endingSessionId?: string;
     lastSessionId?: string;
     preserveActiveTopicId?: string;
-    preserveStartedAt?: string | null;
 }
 
 // ResolvedTopicUpdates
