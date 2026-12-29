@@ -2256,4 +2256,59 @@ describe('Session canonical-marker semantics', () => {
       bLock.release();
     }
   });
+
+  test('a denied checkpoint read still finds a newer retained completion', async () => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const deniedPath = path.join(sessionsDir, 'DRAFT-S-denied01.md');
+    fs.writeFileSync(
+      deniedPath,
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-denied01\ntopic_id: T-A\nstarted_at: "2026-01-01T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nDenied revision\n',
+      'utf8'
+    );
+    const deniedFingerprint = computeFingerprint(fs.readFileSync(deniedPath, 'utf8'));
+    const readablePath = path.join(sessionsDir, 'DRAFT-S-readable1.md');
+    fs.writeFileSync(
+      readablePath,
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-readable1\ntopic_id: T-A\nstarted_at: "2026-01-02T00:00:00.000Z"\nstatus: draft\n---\n# Draft\n\nReadable revision\n',
+      'utf8'
+    );
+    const readableFingerprint = computeFingerprint(fs.readFileSync(readablePath, 'utf8'));
+    await seedCompleted(
+      'S-20260101T000000-aaaaaaaa',
+      'T-A',
+      '2026-01-01T00:00:00.000Z',
+      `Completed learning session for T-A.\nDuration: 1 min.\n${formatCheckpointMarker('DRAFT-S-denied01.md', deniedFingerprint)}`
+    );
+    await seedCompleted(
+      'S-20260102T000000-bbbbbbbb',
+      'T-A',
+      '2026-01-02T00:00:00.000Z',
+      `Completed learning session for T-A.\nDuration: 1 min.\n${formatCheckpointMarker('DRAFT-S-readable1.md', readableFingerprint)}`
+    );
+    // A newer save for another topic moves last_session off both completions.
+    await seedCompleted('S-20260103T000000-cccccccc', 'T-B', '2026-01-03T00:00:00.000Z', 'Completed learning session for T-B.');
+    await seedMarker('S-20260104T000000-dddddddd', 'T-B', '2026-01-04T00:00:00.000Z');
+    await updateHotMemory(vaultDir, 'S-20260103T000000-cccccccc', 'T-B', 'Notes', '2026-01-04T00:00:00.000Z');
+
+    const originalRead = fs.readFileSync;
+    fs.readFileSync = ((filePath: any, options?: any) => {
+      if (String(filePath).endsWith('DRAFT-S-denied01.md')) {
+        const err = new Error('EACCES: permission denied') as NodeJS.ErrnoException;
+        err.code = 'EACCES';
+        throw err;
+      }
+      return originalRead(filePath, options);
+    }) as typeof fs.readFileSync;
+    try {
+      await sessionCommand('end', { topic: 'T-A' });
+    } finally {
+      fs.readFileSync = originalRead;
+    }
+
+    assert.strictEqual(process.exitCode, undefined, 'the valid completion is acknowledged');
+    assert.match(capturedLogs.join('\n'), /Session already recorded: S-20260102T000000-bbbbbbbb/);
+    assert.strictEqual(fs.existsSync(readablePath), true, 'the recorded checkpoint stays for Save recovery');
+  });
+
 });

@@ -621,7 +621,17 @@ function findPendingCompletion(
     }
     if (!isConfirmedSession(fm) || fm.session_id !== id || fm.status !== 'completed' || fm.topic_id !== topicId) continue;
     if (options.anyCompletion) return id;
-    if (!hasRetainedCheckpointRevision(vaultPath, id, topicId)) continue;
+    let retained: boolean;
+    try {
+      retained = hasRetainedCheckpointRevision(vaultPath, id, topicId);
+    } catch (error) {
+      // A denied checkpoint read on one completion must not hide a valid
+      // retained match in another; containment refusals stay fail-closed.
+      if (isContainmentError(error)) throw error;
+      readFailure ??= asError(error);
+      continue;
+    }
+    if (!retained) continue;
     const parsed = Date.parse(String(fm.started_at));
     const started = Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
     if (!best || started >= best.started) best = { id, started };
