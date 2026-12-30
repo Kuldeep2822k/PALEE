@@ -297,29 +297,20 @@ describe('Fingerprinting', () => {
   });
 });
 
-/**
- * #548 A36: `FrontmatterResult.doc` is deprecated — produced, read by nobody,
- * and kept only because removing a field from an interface re-exported from
- * `src/index.ts` is a breaking change for library consumers. This pins the
- * decision: the field stays until the next major, and a drive-by deletion in a
- * cleanup PR has to redden a test and be argued for.
- */
-describe('deprecated `doc` field (#548 A36)', () => {
-  test('is still produced for a parseable mapping', () => {
-    const parsed = parseFrontmatter(`---
-palee_id: T-a
----
-# Body
-`);
-    assert.strictEqual(parsed.frontmatter?.palee_id, 'T-a');
-    assert.ok(parsed.doc !== undefined, 'the deprecated field is still populated');
+describe('frontmatter result shape (#548 A36)', () => {
+  test('returns the mapping, source and body without exposing the YAML document', () => {
+    const raw = 'doc: user metadata # keep this YAML comment';
+    const body = '# Body\r\n';
+    const parsed = parseFrontmatter(`---\r\n${raw}\r\n---\r\n${body}`);
+    assert.deepStrictEqual(parsed.frontmatter, { doc: 'user metadata' });
+    assert.strictEqual(parsed.raw, raw);
+    assert.strictEqual(parsed.body, body);
+    assert.strictEqual(Object.hasOwn(parsed, 'doc'), false);
   });
 
-  test('is absent on the no-frontmatter and error paths, as before', () => {
-    assert.strictEqual(parseFrontmatter('# No frontmatter\n').doc, undefined);
-    assert.strictEqual(parseFrontmatter(`---
-palee_id: [unclosed
----
-`).doc, undefined);
+  test('keeps the document absent on missing, empty and malformed frontmatter', () => {
+    for (const note of ['# No frontmatter\n', '---\n---\n', '---\npalee_id: [unclosed\n---\n']) {
+      assert.strictEqual(Object.hasOwn(parseFrontmatter(note), 'doc'), false);
+    }
   });
 });

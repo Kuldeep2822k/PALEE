@@ -193,7 +193,6 @@ export interface FrontmatterResult {
     frontmatter: Record<string, unknown> | null;
     body: string;
     raw: string | null;
-    doc?: unknown;
     error?: string;
 }
 

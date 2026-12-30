@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **Breaking (library, next major):** `parseFrontmatter` no longer returns the deprecated `FrontmatterResult.doc` YAML document. Read values from `result.frontmatter`, or parse non-null `result.raw` if you need the YAML document itself. CLI behavior and vault formats are unchanged ([#548, A36](https://github.com/Kuldeep2822k/PALEE/issues/548)).
+
 ### Changed
 
 - Session commands prefer exact paths over substring matches. Starts, ends, Saves and rebuilds coordinate writes. A topic with history and unsaved drafts requires a matching live marker for ordinary completion.

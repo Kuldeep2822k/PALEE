@@ -23,6 +23,10 @@ import {
 
 For an intentional type change, run `npm run build` followed by `node --import tsx test/public-api-report.ts` and review the diff. Treat removals, renames and incompatible changes to required fields as breaking changes.
 
+### Reading Frontmatter
+
+`parseFrontmatter(note)` returns the parsed metadata in `frontmatter`, the Markdown body in `body`, the original YAML header text in `raw`, and an optional diagnostic in `error`. The deprecated top-level `doc` field is removed in the next major release. Read values from `result.frontmatter`. For comment-aware inspection, parse non-null `result.raw` with your own YAML parser. To edit a note while preserving its formatting, pass the original note to `updateFrontmatter`.
+
 ### Deep imports
 
 The package predates its `exports` map, so every path that used to be importable still resolves:
