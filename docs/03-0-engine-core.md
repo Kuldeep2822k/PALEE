@@ -24,6 +24,8 @@ The engine is structured into three dedicated subsystems:
 2. **4-Pillar Pedagogical Mastery Engine** (`src/engine/mastery.ts`): Evaluates holistic learner competency across Conceptual, Practical, Debugging, and Feynman dimensions with double-weighted communication scoring and score clamping.
 3. **Dependency Graph Engine** (`src/engine/dependency.ts`): Manages prerequisite graphs as a Directed Acyclic Graph (DAG), validates graph integrity, detects circular references via iterative Tarjan SCC analysis, and calculates prerequisite readiness against the `0.70` mastery threshold.
 
+The engine modules consume shared types — `Review` for SM-2, `TopicNode` and `ValidationError` for the graph — defined in [Data Model and Types](./05-0-data-model-and-types.md).
+
 ---
 
 ## Overview
