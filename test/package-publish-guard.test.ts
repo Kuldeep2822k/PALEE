@@ -28,6 +28,7 @@ const root = path.resolve(__dirname, '..');
  */
 describe('npm publish build guard (#336)', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as {
+    repository: { url: string };
     scripts: Record<string, string>;
   };
   const releasePath = path.join(root, '.github/workflows/release.yml');
@@ -35,10 +36,11 @@ describe('npm publish build guard (#336)', () => {
   const release = fs.readFileSync(releasePath, 'utf8');
   const packer = fs.readFileSync(path.join(root, 'scripts/pack-package.js'), 'utf8');
 
-  type Step = { run?: string; env?: Record<string, string>; shell?: string };
-  type Jobs = Record<string, { steps?: Step[] }>;
+  type Step = { run?: string; env?: Record<string, string>; shell?: string; if?: string };
+  type Jobs = Record<string, { steps?: Step[]; 'timeout-minutes'?: number }>;
 
-  const releaseJobs = (parseDocument(release).toJSON() as { jobs: Jobs }).jobs;
+  const workflow = parseDocument(release).toJSON() as { jobs: Jobs; env: Record<string, string> };
+  const releaseJobs = workflow.jobs;
   const ciJobs = (parseDocument(fs.readFileSync(ciPath, 'utf8')).toJSON() as { jobs: Jobs }).jobs;
 
   test('publishing rebuilds from source, then packs and verifies the tarball (#336, #565 P3-15)', () => {
@@ -82,6 +84,87 @@ describe('npm publish build guard (#336)', () => {
     assert.ok(packAt > -1, 'verify-and-pack invokes the pack helper');
     assert.ok(buildAt > -1, 'verify-and-pack builds from source');
     assert.ok(buildAt < packAt, 'and builds before packing it');
+  });
+
+  test('a repository rename stops the release until the npm publisher is updated', () => {
+    const repository = pkg.repository.url.replace(/^git\+https:\/\/github\.com\//, '').replace(/\.git$/, '');
+    assert.strictEqual(workflow.env.NPM_TRUSTED_REPOSITORY, repository);
+    const preflight = releaseJobs['verify-and-pack']?.steps?.[0];
+    assert.strictEqual(preflight?.if, 'github.repository != env.NPM_TRUSTED_REPOSITORY');
+    assert.match(preflight.run ?? '', /npm trusted publisher/);
+    assert.match(preflight.run ?? '', /^exit 1$/m);
+  });
+
+  test('Windows retries the actual install past the v2.0.0 tarball delay', () => {
+    const smoke = releaseJobs['smoke-test'];
+    const install = smoke?.steps?.find((step) => step.run?.includes('npm install -g'));
+    assert.strictEqual(install?.shell, 'bash');
+    const run = install.run ?? '';
+    const windowSeconds = Number(run.match(/^deadline=\$\(\(SECONDS \+ (\d+)\)\)$/m)?.[1]);
+    const installSeconds = Number(
+      run.match(/if timeout (\d+)s npm install -g --prefer-online "@kuldeep2822k\/palee@\$VERSION"; then/)?.[1],
+    );
+    assert.ok(windowSeconds >= 15 * 60, 'allow 15 minutes for the tarball to become available');
+    assert.ok(installSeconds > 0 && installSeconds <= 60, 'bound each attempt');
+    const jobSeconds = (smoke?.['timeout-minutes'] ?? 0) * 60;
+    // An attempt can straddle the deadline, followed by one final bounded install.
+    assert.ok(jobSeconds - windowSeconds - 2 * installSeconds >= 180, 'leave time for setup and smoke checks');
+  });
+
+  test('the retry deadline counts install time as well as sleeps', () => {
+    const install = releaseJobs['smoke-test']?.steps?.find((step) => step.run?.includes('npm install -g'));
+    assert.ok(install?.run);
+    // Windows also ships a WSL launcher named bash.exe. Use the Bash bundled with Git.
+    let bash = 'bash';
+    if (process.platform === 'win32') {
+      const gitPath = execFileSync('git', ['--exec-path'], {
+        encoding: 'utf8',
+        timeout: CLI_SPAWN_TIMEOUT_MS,
+      });
+      bash = path.resolve(gitPath.trim(), '../../../bin/bash.exe');
+    }
+    // Five-second installs land on the deadline. With 25-second installs, the
+    // attempt starting at 880s finishes at 905s and must retry immediately.
+    const fixture = [
+      'unset SECONDS', // Reassigning after unset makes it an ordinary variable.
+      'SECONDS=0',
+      'npm() { exit 2; }',
+      'timeout() {',
+      '  [[ "$*" == "60s npm install -g --prefer-online @kuldeep2822k/palee@2.0.0" ]] || exit 2',
+      '  start=$SECONDS',
+      '  SECONDS=$((SECONDS + INSTALL_SECONDS))',
+      '  (( start >= READY_AT ))',
+      '}',
+      'sleep() { SECONDS=$((SECONDS + $1)); }',
+      'trap \'echo "elapsed=$SECONDS"\' EXIT',
+    ].join('\n');
+    const command = fixture + '\n' + install.run;
+    const cases = [
+      { installSeconds: 5, readyAt: 0, status: 0, elapsed: 5 },
+      { installSeconds: 5, readyAt: 900, status: 0, elapsed: 905 },
+      { installSeconds: 5, readyAt: 901, status: 1, elapsed: 905 },
+      { installSeconds: 25, readyAt: 900, status: 0, elapsed: 930 },
+      { installSeconds: 25, readyAt: 906, status: 1, elapsed: 930 },
+    ];
+    for (const { installSeconds, readyAt, status, elapsed } of cases) {
+      const result = spawnSync(
+        bash,
+        ['--noprofile', '--norc', '-eo', 'pipefail', '-c', command],
+        {
+          env: {
+            ...process.env,
+            VERSION: '2.0.0',
+            READY_AT: String(readyAt),
+            INSTALL_SECONDS: String(installSeconds),
+          },
+          encoding: 'utf8',
+          timeout: CLI_SPAWN_TIMEOUT_MS,
+        },
+      );
+      assert.ifError(result.error);
+      assert.strictEqual(result.status, status, result.stderr);
+      assert.strictEqual(result.stdout.trim().split('\n').at(-1), `elapsed=${elapsed}`);
+    }
   });
 
   test('the release job publishes the verified artifact, not the working tree', () => {
