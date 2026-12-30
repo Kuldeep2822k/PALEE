@@ -34,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- The selected-note read checks containment and skips non-regular files. Where the filesystem supplies a stable file identity, it checks that the opened file is the one selected. Machine-readable output escapes terminal control characters without changing the values recovered by a JSON parser. ([#678](https://github.com/Kuldeep2822k/PALEE/pull/678), [#673](https://github.com/Kuldeep2822k/PALEE/pull/673))
+- The selected-note read checks containment and skips non-regular files. Where the filesystem supplies a stable file identity, it compares the opened file with the file at the checked path just before opening it. Machine-readable output escapes terminal control characters without changing the values recovered by a JSON parser. ([#678](https://github.com/Kuldeep2822k/PALEE/pull/678), [#673](https://github.com/Kuldeep2822k/PALEE/pull/673))
 - The docs build now renders equations with KaTeX instead of MathJax, removing the affected documentation-only dependencies without changing the CLI's runtime dependencies. ([#700](https://github.com/Kuldeep2822k/PALEE/pull/700))
 
 ## [1.2.1] - 2026-12-01
