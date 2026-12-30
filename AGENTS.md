@@ -32,18 +32,24 @@ Plain relative imports; no path aliases. Data fields are snake_case, code identi
 
 ## Commands
 
+From the repository root on a clean checkout:
+
 ```bash
-npm ci
-npm run check          # typecheck, lint, agent-guide gate
-npm test               # full suite, 4 workers
-npm run build          # tsc + dist/package.json; required before CLI-spawning tests
-node --import tsx --test test/engine-sm2.test.ts   # one file
-npm run test:coverage  # c8 thresholds
-npm run docs:build     # VitePress docs; run if docs/ changed
-npm pack && node scripts/verify-tarball.js
+npm ci --ignore-scripts --no-workspaces
+npm run check
+npm test
 ```
 
-CI also runs the built artifact on the Node floor. Do not add a second build step to a test command.
+`npm run check` runs typecheck, lint and the agent-guide gate. On a clean checkout, the `npm test` pretest hook builds `dist/` before the full suite.
+
+Choose additional checks by task:
+
+- One engine test: `node --import tsx --test test/engine-sm2.test.ts`.
+- Coverage: use `npm run test:coverage` in place of `npm test`.
+- Docs site changes: use `npm ci` instead of the CLI-only install above, then run `npm run docs:build`.
+- Package contents: with current `dist/`, run `npm pack && node scripts/verify-tarball.js`. If the build is missing or stale, run `npm run build` first.
+
+CI also runs the built artifact on the Node floor.
 
 ## Invariants an edit can break silently
 

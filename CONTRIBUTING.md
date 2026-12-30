@@ -21,12 +21,14 @@ npm run check
 npm test
 ```
 
-When those commands exit `0`, the clone is green. The `check` script runs the typecheck and lint gates; `npm test` builds `dist/` through the `pretest` hook before running the full test suite.
+When those commands exit `0`, the clone is green. The `check` script runs typecheck, lint and the agent-guide gate. On a clean checkout, the `npm test` pretest hook builds `dist/` before the full suite.
 
-For release-shaped changes — including build output, `package.json`, or anything shipped in the tarball — also run:
+For release-shaped changes — including build output, `package.json`, or anything shipped in the tarball — reuse the build from the passing tests:
 
 ```bash
-npm run build && npm pack && node scripts/verify-tarball.js
+npm pack && node scripts/verify-tarball.js
 ```
+
+For a standalone package check, run `npm run build` first if `dist/` is missing or stale.
 
 Tests use real temporary directories and spawn the built CLI, so changes should be verified through the same paths users run.
