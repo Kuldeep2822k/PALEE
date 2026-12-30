@@ -696,9 +696,11 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     assert.deepStrictEqual(completedSessionPaths(), firstSessions, 'unchanged retry must remain idempotent');
   });
 
-  test('recoverDraft save retry writes a new session on a metadata-only started_at refresh', async () => {
-    const oldStartedAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-    const newStartedAt = new Date(Date.now() - (10 * 60 - 60) * 1000).toISOString();
+  test('recoverDraft save retry writes a new session on a metadata-only started_at refresh', async (t) => {
+    // Freeze recovery's clock, not the lock timers. Neither start should trigger the 24h clamp.
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2024-01-01T12:00:00Z') });
+    const oldStartedAt = '2024-01-01T11:50:00.000Z';
+    const newStartedAt = '2024-01-01T11:51:00.000Z';
     const draft = await writeDraftCheckpoint(
       vaultDir,
       'DRAFT-S-ssss0022',
