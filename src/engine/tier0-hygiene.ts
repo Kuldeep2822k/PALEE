@@ -26,7 +26,7 @@
  * "chain as a lesson".
  */
 
-import { compareStrings, PHASE_KEYWORDS } from './lesson-order';
+import { compareStrings, parseNumericPrefix, PHASE_KEYWORDS } from './lesson-order';
 
 /** Role a note may play in batch adoption or an auto-chain plan after Tier-0 hygiene. */
 export type Tier0Class = 'backbone' | 'leaf' | 'excluded';
@@ -618,17 +618,10 @@ function classifyNote(relPath: string, paleeId: unknown, repoMetaStems: readonly
 }
 
 /**
- * Numeric lesson number of a file stem, using the same separator-or-end and
- * 3-digit contract as `auto-chain.ts`'s exported `parseNumericPrefix`. Kept
- * local so this module has no import edge into `auto-chain.ts`; the engine
- * module remains the single public parser for the CLI.
+ * Numeric lesson number of a file stem, delegated to the one numeric-prefix
+ * parser in `lesson-order.ts` so the separator and 3-digit rules cannot drift
+ * between Tier-0 and the numbered chain (#655).
  */
 function parseStemNumber(stem: string): number | null {
-  const match = /^(\d{1,3})(?:[-_.\s](.*)|$)/.exec(stem.trim());
-  if (!match) {
-    return null;
-  }
-  // Group 1 is mandatory in the pattern above
-  const n = parseInt(match[1] ?? '', 10);
-  return Number.isSafeInteger(n) ? n : null;
+  return parseNumericPrefix(stem)?.n ?? null;
 }

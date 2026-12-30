@@ -219,6 +219,12 @@ describe('Tier-0 hygiene predicates (PAL-205-B, INV-46)', () => {
       assert.deepStrictEqual(classifyNoteForChain('03-cpp/02-templates.md'), { cls: 'backbone' });
       assert.deepStrictEqual(classifyNoteForChain('04-jinja-templates/01-a.md'), { cls: 'backbone' });
       assert.strictEqual(cls('01-x/02-template-literals.md'), 'backbone');
+      // #655 — the shared numeric-prefix contract: a 4-digit year is not a
+      // lesson number, so `2024-templates.md` does not become exempt.
+      assert.deepStrictEqual(classifyNoteForChain('2024-templates.md'), {
+        cls: 'excluded',
+        reason: 'template',
+      });
     });
 
     it('matches template as a whole token, not as a substring', () => {
