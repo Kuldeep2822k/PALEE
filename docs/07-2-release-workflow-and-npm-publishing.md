@@ -6,7 +6,7 @@ description: "The PALEE release pipeline is a highly automated, multi-stage work
 # Release Workflow and NPM Publishing
 ::: details Relevant Source Files
 
-- [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
+- [.github/workflows/release.yml](https://github.com/Kuldeep2822k/PALEE/blob/main/.github/workflows/release.yml)
 - [package-lock.json](https://github.com/Kuldeep2822k/cli/blob/main/package-lock.json)
 - [scripts/verify-tarball.js](https://github.com/Kuldeep2822k/cli/blob/main/scripts/verify-tarball.js)
 
@@ -16,7 +16,7 @@ The PALEE release pipeline is a highly automated, multi-stage workflow designed 
 
 ## Release Pipeline Architecture
 
-The workflow is defined in `.github/workflows/release.yml` and consists of four distinct jobs that enforce strict quality gates before a package is made public.
+The workflow in `.github/workflows/release.yml` runs five jobs. The build and platform tests gate publication, followed by the GitHub release and a Windows smoke test.
 
 ### Workflow Trigger and Concurrency
 
@@ -82,7 +82,9 @@ The tarball assertions are not CI-only. `prepublishOnly` rebuilds `dist/` from s
 
 Publishing waits on two jobs: `verify-and-pack`, which produces the artifact it uploads, and `test-platforms`, which runs the same operating-system and Node matrix CI runs [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml). The gate lives here rather than depending on CI's tag run because a GitHub Actions job cannot depend on another workflow's result — without it, a macOS or Windows failure could occur while the ubuntu-only release path published anyway. `test/ci-workflow-matrix.test.ts` asserts the two matrices stay identical, so the release cannot quietly gate a narrower claim than CI tests.
 
-The publishing job uses the `npm-release` environment and requires `id-token: write` for OIDC-based authentication [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
+The publishing job uses the `npm-release` environment and requires `id-token: write` for OIDC authentication. The [npm trusted publisher](https://docs.npmjs.com/trusted-publishers/) must allow `npm publish` for `Kuldeep2822k/PALEE`, workflow `release.yml`, environment `npm-release`.
+
+Before building, the workflow compares the running repository with `NPM_TRUSTED_REPOSITORY` in `release.yml`. After a rename, update the trusted publisher in npm first, then update that value and the repository URL in `package.json`. If npm returns `ENEEDAUTH`, a maintainer can inspect the live settings with `npm trust list @kuldeep2822k/palee` and rerun the failed jobs after correcting them.
 
 To ensure the pipeline is idempotent (safe to re-run), it performs a pre-check using `npm view`. It queries the registry for the specific version being released; if the version already exists, the publish step is skipped to avoid "cannot modify existing version" errors [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 
@@ -103,7 +105,7 @@ Once the NPM publish is successful, the workflow creates a GitHub Release using 
 
 The final job runs on `windows-latest` to verify the package's behavior in a non-POSIX environment.
 
-Because the NPM registry often has a slight propagation delay (replication lag), the smoke test implements a retry loop. It attempts to install the package globally up to 30 times, waiting 10 seconds between each attempt [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
+The registry can list a version before its tarball is downloadable. The Windows job retries the global install of the exact version with `--prefer-online`. The 15-minute retry window includes time spent in npm and waits of up to 15 seconds between attempts. If an install starts before the deadline and fails after it, the job retries immediately. The first attempt to start at or after the deadline is the last. Git Bash limits each install to 60 seconds. The 20-minute job timeout also covers setup and the smoke checks.
 
 The real-command smoke ships with the repository, not with the published package, so the job's first step is a pinned `actions/checkout` [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 

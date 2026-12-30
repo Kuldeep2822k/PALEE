@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The release workflow now checks the repository name against the expected npm trusted publisher before building. The Windows smoke test retries the exact published version for up to 15 minutes while npm makes the tarball available.
+
 ## [2.0.0] - 2026-12-31
 
 ### Added
