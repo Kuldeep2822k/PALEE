@@ -12,7 +12,7 @@ import {
 } from '../storage';
 import { tiedByName, compareLessonOrderTier0 } from '../engine/auto-chain';
 import { programName } from './program-name';
-import { classifyNoteForChain } from '../engine/tier0-hygiene';
+import { classifyNoteForLegacyTie } from '../engine/tier0-hygiene';
 import { MigrateOptions } from '../types';
 
 /** A note whose stored `depends_on` was ordered by its filename, not its number. */
@@ -148,11 +148,14 @@ function survivingSiblingBetween(siblings: string[], predBase: string, ownBase: 
  *   looks exactly like a chain edge. The chain only ever wrote `depends_on`, so
  *   the alias is a person's spelling or a pre-auto-chain build's, and the union
  *   hides which entry is whose: indistinguishable means refused.
- * - **either endpoint excluded by Tier-0 hygiene.** `classifyNoteForChain` drops
- *   repo-meta (`index.md`, `license.md`), translation copies and templates from
- *   the plan before any edge is written, so an edge between two of them is not
- *   one the planner could have produced however its names rank. The check is the
- *   shipped classifier, not a restatement of it.
+ * - **either endpoint excluded by Tier-0 hygiene.** `classifyNoteForLegacyTie`
+ *   drops repo-meta (`index.md`, `license.md`), translation copies and templates
+ *   from the plan before any edge is written, so an edge between two of them is
+ *   not one the planner could have produced however its names rank. The check is
+ *   the shipped classifier under the pre-#703 repo-meta blocklist, not a
+ *   restatement of it: `_navbar.md` and `_sidebar.md` were ordinary topics when
+ *   these edges were written, so they stay eligible here — current batch plans
+ *   still exclude them (#703).
  *
  * Every remaining signal — same directory, rank equality
  * ({@link tiedByName}), direction ({@link compareLessonOrderTier0}), and the
@@ -162,8 +165,8 @@ function survivingSiblingBetween(siblings: string[], predBase: string, ownBase: 
  */
 function unlabeledEdgeCouldComeFromTheChain(note: LoadedTopic, pred: LoadedTopic): boolean {
   if (note.frontmatter.dependencies !== undefined) return false;
-  if (classifyNoteForChain(note.path, note.frontmatter.palee_id).cls === 'excluded') return false;
-  return classifyNoteForChain(pred.path, pred.frontmatter.palee_id).cls !== 'excluded';
+  if (classifyNoteForLegacyTie(note.path, note.frontmatter.palee_id).cls === 'excluded') return false;
+  return classifyNoteForLegacyTie(pred.path, pred.frontmatter.palee_id).cls !== 'excluded';
 }
 
 /**
