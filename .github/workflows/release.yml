@@ -236,20 +236,18 @@ jobs:
         run: |
           echo "Waiting for npm registry to propagate @kuldeep2822k/palee@$VERSION..."
           # v2.0.0 metadata was visible before its tarball. Retry the actual install.
-          max_attempts=61
-          for ((attempt = 1; attempt <= max_attempts; attempt++)); do
-            if npm install -g --prefer-online "@kuldeep2822k/palee@$VERSION"; then
-              echo "Successfully installed @kuldeep2822k/palee@$VERSION!"
-              exit 0
+          deadline=$((SECONDS + 900))
+          until timeout 60s npm install -g --prefer-online "@kuldeep2822k/palee@$VERSION"; do
+            remaining=$((deadline - SECONDS))
+            if (( remaining <= 0 )); then
+              echo "Failed to install @kuldeep2822k/palee@$VERSION within the retry window."
+              exit 1
             fi
-            if (( attempt == max_attempts )); then
-              break
-            fi
-            echo "Install attempt $attempt/$max_attempts failed. Retrying in 15 seconds..."
-            sleep 15
+            delay=$((remaining < 15 ? remaining : 15))
+            echo "Install failed. Retrying in $delay seconds..."
+            sleep "$delay"
           done
-          echo "Failed to install @kuldeep2822k/palee@$VERSION after $max_attempts attempts."
-          exit 1
+          echo "Successfully installed @kuldeep2822k/palee@$VERSION!"
 
       - name: Verify Exact Version Match
         shell: pwsh

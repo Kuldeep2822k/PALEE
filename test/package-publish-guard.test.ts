@@ -100,13 +100,17 @@ describe('npm publish build guard (#336)', () => {
     const install = smoke?.steps?.find((step) => step.run?.includes('npm install -g'));
     assert.strictEqual(install?.shell, 'bash');
     const run = install.run ?? '';
-    assert.match(run, /if npm install -g --prefer-online "@kuldeep2822k\/palee@\$VERSION"; then/);
-    assert.match(run, /attempt <= max_attempts/);
-    const attempts = Number(run.match(/^max_attempts=(\d+)$/m)?.[1]);
-    const delay = Number(run.match(/^\s*sleep (\d+)$/m)?.[1]);
-    const waitSeconds = (attempts - 1) * delay;
-    assert.ok(waitSeconds >= 15 * 60, 'allow 15 minutes for the tarball to become available');
-    assert.ok(waitSeconds < (smoke?.['timeout-minutes'] ?? 0) * 60, 'leave time for the smoke checks');
+    const windowSeconds = Number(run.match(/^deadline=\$\(\(SECONDS \+ (\d+)\)\)$/m)?.[1]);
+    const installSeconds = Number(
+      run.match(/until timeout (\d+)s npm install -g --prefer-online "@kuldeep2822k\/palee@\$VERSION"; do/)?.[1],
+    );
+    assert.match(run, /remaining=\$\(\(deadline - SECONDS\)\)/);
+    assert.match(run, /if \(\( remaining <= 0 \)\); then[\s\S]*?exit 1/);
+    assert.match(run, /delay=\$\(\(remaining < 15 \? remaining : 15\)\)\s+.*\s+sleep "\$delay"/);
+    assert.ok(windowSeconds >= 15 * 60, 'allow 15 minutes for the tarball to become available');
+    assert.ok(installSeconds > 0 && installSeconds <= 60, 'bound each attempt');
+    const jobSeconds = (smoke?.['timeout-minutes'] ?? 0) * 60;
+    assert.ok(jobSeconds - windowSeconds - installSeconds >= 180, 'leave time for setup and smoke checks');
   });
 
   test('the release job publishes the verified artifact, not the working tree', () => {

@@ -105,7 +105,7 @@ Once the NPM publish is successful, the workflow creates a GitHub Release using 
 
 The final job runs on `windows-latest` to verify the package's behavior in a non-POSIX environment.
 
-The registry can list a version before its tarball is downloadable. The Windows job retries the global install of the exact version with `--prefer-online` every 15 seconds, allowing 60 waits across 61 attempts. The 20-minute job timeout includes setup, installation and the smoke checks.
+The registry can list a version before its tarball is downloadable. The Windows job retries the global install of the exact version with `--prefer-online`. The 15-minute retry window includes time spent in npm and waits of up to 15 seconds between attempts. Git Bash limits each install to 60 seconds, including the final attempt at the deadline. The 20-minute job timeout also covers setup and the smoke checks.
 
 The real-command smoke ships with the repository, not with the published package, so the job's first step is a pinned `actions/checkout` [.github/workflows/release.yml](https://github.com/Kuldeep2822k/cli/blob/main/.github/workflows/release.yml)
 
