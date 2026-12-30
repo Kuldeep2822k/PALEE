@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The release workflow now checks the repository name against the expected npm trusted publisher before building. The Windows smoke test retries the exact published version for up to 15 minutes while npm makes the tarball available.
+- Batch adoption excludes Docsify navigation files (`_navbar.md`, `_sidebar.md`) as repo metadata in both plain and `--auto-chain` scans, while unnumbered sibling notes such as `for-teachers.md` remain eligible leaves. `migrate --relabel-ties --include-unlabeled-ties` keeps reading the pre-#703 blocklist, so an old tie behind a navigation file is still demotable. ([#715](https://github.com/Kuldeep2822k/PALEE/pull/715))
 
 ## [2.0.0] - 2026-12-31
 

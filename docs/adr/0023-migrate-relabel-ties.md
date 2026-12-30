@@ -9,6 +9,8 @@ description: "ADR-0009 split gating by provenance, and #234 stopped the engine f
 
 Accepted
 
+Amended by ADR-0044: legacy tie eligibility reads the pre-#703 repo-meta blocklist (`_navbar`/`_sidebar` stay ordinary names); every other predicate is unchanged.
+
 ## Context
 
 ADR-0009 split gating by provenance, and #234 stopped the engine from *writing* `depends_on_source: numbered` on a filename tie. That fix was forward-only by construction: a vault adopted before #234 stored the alphabetical tie as `numbered`, `numbered` gates, and `adopt` deliberately never rewrites an adopted note (INV-46) — so those notes stayed locked after the engine stopped producing the label, permanently, because nothing raises `topic_mastery` on its own.

@@ -52,6 +52,13 @@ export type Tier0Decision =
   | { cls: 'excluded'; reason: Tier0SkipReason };
 
 /**
+ * #703 — Docsify's per-directory navigation docs: repo scaffolding, never
+ * topics. Spread into {@link REPO_META_STEMS} so the legacy tie arm can
+ * subtract the same names without restating them.
+ */
+const DOCSIFY_NAV_STEMS: readonly string[] = ['_navbar', '_sidebar'];
+
+/**
  * B1 — repo-meta basenames excluded from chaining and batch adoption
  * (compared case-insensitively against the `.md` stem; `.md` files only).
  */
@@ -72,6 +79,7 @@ export const REPO_META_STEMS: readonly string[] = [
   'sponsor',
   'translations',
   '_404',
+  ...DOCSIFY_NAV_STEMS,
   'agents',
   'cname',
   'index',
@@ -79,6 +87,18 @@ export const REPO_META_STEMS: readonly string[] = [
   'toc',
   'contents',
 ];
+
+/**
+ * B1 for legacy tie eligibility: today's blocklist minus the stems #703 added.
+ * `migrate --relabel-ties --include-unlabeled-ties` asks whether the older
+ * planner could have written a stored edge; that planner treated `_navbar.md`
+ * and `_sidebar.md` as ordinary topics, so an existing tie behind one stays
+ * demotable. Derived once from {@link REPO_META_STEMS} and
+ * {@link DOCSIFY_NAV_STEMS} so the two arms cannot drift apart on any name.
+ */
+const LEGACY_REPO_META_STEMS: readonly string[] = REPO_META_STEMS.filter(
+  (stem) => !DOCSIFY_NAV_STEMS.includes(stem)
+);
 
 /** B4 — directory segments whose subtrees must never chain internally. */
 export const PHASE_DIR_SEGMENTS: readonly string[] = [
@@ -523,6 +543,32 @@ export function isContentDocName(basename: string): boolean {
  * ```
  */
 export function classifyNoteForChain(relPath: string, paleeId?: unknown): Tier0Decision {
+  return classifyNote(relPath, paleeId, REPO_META_STEMS);
+}
+
+/**
+ * Classifies one vault-relative note path for the legacy tie migration, under
+ * the repo-meta blocklist as it stood before #703: `_navbar` and `_sidebar`
+ * remain ordinary names.
+ *
+ * @param relPath - Vault-relative POSIX path (`01-a/02-b.md`)
+ * @param paleeId - Frontmatter `palee_id` value as parsed, when the scan has it
+ * @returns The role and, for non-backbone notes, the counted skip reason
+ *
+ * @remarks
+ * `migrate --relabel-ties --include-unlabeled-ties` asks whether an older
+ * planner could have written a stored edge. That planner treated the Docsify
+ * navigation files as ordinary topics, so reading them as excluded would skip
+ * a tie the pass exists to demote and leave a lesson gated on a navigation
+ * file. Never use this for a current plan — batch adoption and auto-chain call
+ * {@link classifyNoteForChain}.
+ */
+export function classifyNoteForLegacyTie(relPath: string, paleeId?: unknown): Tier0Decision {
+  return classifyNote(relPath, paleeId, LEGACY_REPO_META_STEMS);
+}
+
+/** Shared implementation; the two exported arms differ only in the B1 blocklist they read. */
+function classifyNote(relPath: string, paleeId: unknown, repoMetaStems: readonly string[]): Tier0Decision {
   const normalized = relPath.replace(/\\/g, '/');
   const segments = normalized.split('/');
   const basename = segments[segments.length - 1] ?? '';
@@ -538,7 +584,7 @@ export function classifyNoteForChain(relPath: string, paleeId?: unknown): Tier0D
     // file that can never be a lesson gate the lessons around it (#330).
     return { cls: 'leaf' };
   }
-  if (inList(REPO_META_STEMS, stem)) {
+  if (inList(repoMetaStems, stem)) {
     return { cls: 'excluded', reason: 'repo-meta' };
   }
   if (isTemplateName(stem) || dirSegments.some(isTemplateName)) {

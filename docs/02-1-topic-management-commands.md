@@ -426,6 +426,8 @@ A note is demoted only when the numbered plan really could have produced its edg
 3. **no same-rank sibling still on disk sits strictly between them**: such a skipping edge the chain never wrote, so it keeps gating (#251). Deleting the middle note is what makes the edge adjacent again, and then it demotes;
 4. the label is `numbered`, or absent with `--include-unlabeled-ties`. A label that is present but unrecognized (`depends_on_source: numbering`) is left alone — somebody edited it, and overwriting a typo is not this pass's call (#266).
 
+For an unlabeled edge the pass also asks Tier-0 hygiene under the **pre-#703** repo-meta blocklist: `index.md` and `license.md`, translation copies and templates keep the edge gated, while the Docsify navigation files `_navbar.md` and `_sidebar.md` that current batch adoption excludes stay eligible, because the planner those edges came from treated them as ordinary topics (#703, ADR-0044).
+
 The pass re-reads each note and its predecessor immediately before writing, so a vault that moves underneath it is refused rather than rewritten from a stale decision. Running it twice finds nothing the second time.
 
 ### What the report says

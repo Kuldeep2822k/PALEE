@@ -3,6 +3,7 @@ import assert from 'node:assert';
 import { planAutoChain, planAutoChainWithHygiene } from '../src/engine/auto-chain';
 import {
   classifyNoteForChain,
+  classifyNoteForLegacyTie,
   compareLessonOrderTier0,
   isContentDocName,
   isPhaseSubtree,
@@ -59,6 +60,36 @@ describe('Tier-0 hygiene predicates (PAL-205-B, INV-46)', () => {
     it('excludes meta names nested in lesson dirs and only for .md', () => {
       assert.strictEqual(cls('01-beginners/LICENSE.md'), 'excluded');
       assert.strictEqual(cls('module/license.md'), 'excluded');
+    });
+
+    // #703 — Docsify's per-directory navigation files are repo scaffolding, not
+    // study topics; batch adoption must exclude them in both modes.
+    it('excludes Docsify navigation files from batch adoption', () => {
+      for (const name of ['_navbar.md', '_sidebar.md', '_NavBar.MD', 'docs/_sidebar.md']) {
+        assert.deepStrictEqual(
+          classifyNoteForChain(name),
+          { cls: 'excluded', reason: 'repo-meta' },
+          `${name} must be excluded as repo meta`
+        );
+      }
+      // The name rule is exact: lessons that merely mention the words stay.
+      assert.strictEqual(cls('01-x/02-sidebar-layout.md'), 'backbone');
+      assert.strictEqual(cls('01-x/custom-sidebar.md'), 'leaf');
+
+      // The legacy tie migration reads the pre-#703 blocklist: these names were
+      // ordinary topics when the edges that pass judges were written (#703).
+      for (const name of ['_navbar.md', '_sidebar.md', 'docs/_sidebar.md']) {
+        assert.strictEqual(
+          classifyNoteForLegacyTie(name).cls,
+          'leaf',
+          `${name} must stay eligible for the legacy tie migration`
+        );
+      }
+      assert.deepStrictEqual(
+        classifyNoteForLegacyTie('LICENSE.md'),
+        { cls: 'excluded', reason: 'repo-meta' },
+        'the rest of the blocklist is still enforced for legacy ties'
+      );
     });
 
     it('does not fire on a real lesson that merely mentions a meta word', () => {

@@ -69,3 +69,4 @@ Page titles and content headings use Title Case. ADR titles follow the same conv
 | [ADR-0041: A Machine Surface for the Five Vault Commands](./0041-machine-surface-for-vault-commands.md) | A Machine Surface for the Five Vault Commands | Accepted (2026-12-09) |
 | [ADR-0042: Session Ownership and Exact Recovery](./0042-session-recovery.md) | Session Ownership and Exact Recovery | Accepted |
 | [ADR-0043: Keep the YAML Document Private to Frontmatter Parsing](./0043-frontmatter-result-boundary.md) | Keep the YAML Document Private to Frontmatter Parsing | Proposed |
+| [ADR-0044: Legacy Tie Eligibility Uses the Pre-#703 Repo-Meta Blocklist](./0044-legacy-tie-hygiene-eligibility.md) | Legacy Tie Eligibility Uses the Pre-#703 Repo-Meta Blocklist | Proposed |

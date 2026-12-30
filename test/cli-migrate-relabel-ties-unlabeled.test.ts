@@ -294,8 +294,8 @@ ${result.stdout}`);
     test('an unlabeled note the planner never chained is refused', () => {
       // Tier-0 hygiene removes `index`/`license` from the plan entirely, so an
       // edge between two of them cannot be one the chain wrote, however the
-      // filenames rank. This is the shipped `classifyNoteForChain` predicate, not
-      // a restatement of it.
+      // filenames rank. This is the shipped `classifyNoteForLegacyTie`
+      // predicate, not a restatement of it.
       const plain = (id: string, file: string, deps: string[]): string => [
         '---', `palee_id: ${id}`, 'palee_schema: 1', `title: ${file}`, 'difficulty: beginner',
         `depends_on: [${deps.join(', ')}]`, 'topic_mastery: 0', '---', '', `# ${file}`, '',
@@ -311,6 +311,25 @@ ${result.stdout}`);
 ${result.stdout}`);
       assert.strictEqual(frontmatterOf(vaultDir, 'm/license.md')?.depends_on_source, undefined);
       assert.ok(!readyIds(configDir).includes('T-l'), 'and its gate stands');
+    });
+
+    test('a Docsify navigation endpoint stays eligible for the legacy tie migration (#703)', () => {
+      // #703 added `_navbar`/`_sidebar` to the batch repo-meta blocklist, but
+      // the unlabeled 0.5.x planner chained them as ordinary notes. This edge
+      // is exactly the tie the pass exists to demote: if the migration read the
+      // new blocklist, it would leave `overview` gated on the nav file forever.
+      const { vaultDir, configDir } = freshVault({
+        'm/overview.md': unlabeledNote('T-o', 'Overview', ['T-s']),
+        'm/_sidebar.md': unlabeledNote('T-s', 'Sidebar', []),
+      });
+      const result = runCLI(['migrate', '--relabel-ties', '--include-unlabeled-ties'], configDir);
+      assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+      assert.match(result.stdout, /Relabelled 1 of 1 notes/,
+        `the historical tie must still be demotable:\n${result.stdout}`);
+      const fm = frontmatterOf(vaultDir, 'm/overview.md');
+      assert.strictEqual(fm?.depends_on_source, 'tie');
+      assert.deepStrictEqual(fm?.depends_on, ['T-s'], 'depends_on is never changed');
+      assert.ok(readyIds(configDir).includes('T-o'), 'and the lesson comes off the gated side');
     });
 
     test('an unlabeled note with an unresolvable prerequisite is left to validate', () => {
