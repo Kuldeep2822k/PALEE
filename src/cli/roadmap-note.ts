@@ -14,7 +14,11 @@
 
 import fs from 'fs';
 import path from 'path';
-import { noteExceedsReadCap, oversizedNoteDiagnostic } from '../storage/source-cap';
+import {
+  MAX_NOTE_SOURCE_BYTES,
+  noteExceedsReadCap,
+  oversizedNoteDiagnostic,
+} from '../storage/source-cap';
 import { sanitizePathForDisplay } from './display-safety';
 
 /**
@@ -114,7 +118,21 @@ export function readBoundNote(targetPath: string, expected: fs.Stats): string {
     if (noteExceedsReadCap(opened.size)) {
       throw new Error(oversizedNoteDiagnostic(opened.size));
     }
-    return fs.readFileSync(fd, 'utf8');
+    // #655 — `opened.size` is a snapshot: a note that grew after the fstat was
+    // read whole by `readFileSync(fd, 'utf8')`, so the cap bounded nothing.
+    // Read at most one byte past the ceiling, reject that byte before decoding,
+    // and keep a note of exactly the cap valid.
+    const buffer = Buffer.allocUnsafe(MAX_NOTE_SOURCE_BYTES + 1);
+    let total = 0;
+    while (total < buffer.length) {
+      const read = fs.readSync(fd, buffer, total, buffer.length - total, null);
+      if (read === 0) break;
+      total += read;
+    }
+    if (total > MAX_NOTE_SOURCE_BYTES) {
+      throw new Error(oversizedNoteDiagnostic(total));
+    }
+    return buffer.toString('utf8', 0, total);
   } finally {
     fs.closeSync(fd);
   }
