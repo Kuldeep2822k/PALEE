@@ -26,15 +26,34 @@ import { collectVault } from '../src/validation/collect-vault';
 /** Symlink type that works on both POSIX and Windows. */
 const LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 
+// The link (or outside path) and vault are siblings in a tree owned by one test.
+function withVaultFixture(run: (vault: string, root: string) => void): void {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-relative-path-'));
+  try {
+    const vault = path.join(root, 'vault');
+    fs.mkdirSync(vault);
+    run(vault, root);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 describe('relativeVaultPath: symlinked vault root (macOS temp-dir shape)', () => {
+  test('cleans up the first directory when later fixture setup fails', (t) => {
+    let fixtureRoot: string | undefined;
+    assert.throws(() => withVaultFixture((vault, root) => {
+      fixtureRoot = root;
+      // The regression guard itself must not leave a fixture behind if it fails.
+      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      fs.mkdirSync(vault);
+    }), { code: 'EEXIST' });
+    assert.ok(fixtureRoot);
+    assert.strictEqual(fs.existsSync(fixtureRoot), false);
+  });
+
   test('symlinked root yields the same clean relative path as the direct root', () => {
-    const realRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-real-root-'));
-    // The link lives in its own unique directory: a name shared with a concurrent
-    // run would make the second `symlinkSync` throw EEXIST, and the cleanup below
-    // would then unlink the first run's link out from under it.
-    const linkHome = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-link-root-'));
-    const linkRoot = path.join(linkHome, 'link');
-    try {
+    withVaultFixture((realRoot, root) => {
+      const linkRoot = path.join(root, 'link');
       fs.mkdirSync(path.join(realRoot, 'sub'));
       fs.writeFileSync(path.join(realRoot, 'topic.md'), '# T');
       fs.writeFileSync(path.join(realRoot, 'sub', 'note.md'), '# N');
@@ -59,17 +78,12 @@ describe('relativeVaultPath: symlinked vault root (macOS temp-dir shape)', () =>
       );
       // Agreement with the direct (non-symlinked) root's answer.
       assert.strictEqual(relativeVaultPath(realRoot, path.join(realRoot, 'sub', 'note.md')), 'sub/note.md');
-    } finally {
-      fs.rmSync(linkHome, { recursive: true, force: true });
-      fs.rmSync(realRoot, { recursive: true, force: true });
-    }
+    });
   });
 
   test('symlinked root does not corrupt scanner, loader, or collector paths', () => {
-    const real = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-real-scan-'));
-    const linkHome = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-link-scan-'));
-    const link = path.join(linkHome, 'link');
-    try {
+    withVaultFixture((real, root) => {
+      const link = path.join(root, 'link');
       fs.symlinkSync(real, link, LINK_TYPE);
       fs.writeFileSync(
         path.join(real, 'topic.md'),
@@ -88,22 +102,16 @@ describe('relativeVaultPath: symlinked vault root (macOS temp-dir shape)', () =>
       const ctx = collectVault(link);
       assert.deepStrictEqual(ctx.topics.map((t) => t.path), ['topic.md']);
       assert.deepStrictEqual(ctx.notes.map((n) => n.relativePath), ['topic.md']);
-    } finally {
-      fs.rmSync(linkHome, { recursive: true, force: true });
-      fs.rmSync(real, { recursive: true, force: true });
-    }
+    });
   });
 
   test('a path genuinely outside the vault keeps its escaping relative path', () => {
-    const vault = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-outside-root-'));
-    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-truly-outside-'));
-    try {
+    withVaultFixture((vault, root) => {
+      const outside = path.join(root, 'outside');
+      fs.mkdirSync(outside);
       const rel = relativeVaultPath(vault, path.join(outside, 'note.md'));
       assert.ok(rel.startsWith('..'), `outside-vault path must stay escaping, got: ${rel}`);
-    } finally {
-      fs.rmSync(vault, { recursive: true, force: true });
-      fs.rmSync(outside, { recursive: true, force: true });
-    }
+    });
   });
 
   test('valid filenames starting with .. are not misread as parent traversal (Greptile P2)', () => {
@@ -112,10 +120,8 @@ describe('relativeVaultPath: symlinked vault root (macOS temp-dir shape)', () =>
     // API — the walker's dot-file exclusion never runs), the containment
     // check must accept it and return the clean canonical relative path,
     // not mistake it for `..`/`../` and keep the escaping lexical garbage.
-    const real = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-real-dotdot-'));
-    const linkHome = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-link-dotdot-'));
-    const link = path.join(linkHome, 'link');
-    try {
+    withVaultFixture((real, root) => {
+      const link = path.join(root, 'link');
       fs.symlinkSync(real, link, LINK_TYPE);
       fs.writeFileSync(path.join(real, '..notes.md'), '# double-dot name\n', 'utf8');
       fs.mkdirSync(path.join(real, 'sub'));
@@ -131,9 +137,6 @@ describe('relativeVaultPath: symlinked vault root (macOS temp-dir shape)', () =>
         files: [path.join(real, '..notes.md'), path.join(real, 'sub', '..nested.md')],
       });
       assert.deepStrictEqual(notes.map((n) => n.relativePath), ['..notes.md', 'sub/..nested.md']);
-    } finally {
-      fs.rmSync(linkHome, { recursive: true, force: true });
-      fs.rmSync(real, { recursive: true, force: true });
-    }
+    });
   });
 });
