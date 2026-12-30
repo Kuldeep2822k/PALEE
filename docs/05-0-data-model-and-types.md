@@ -163,7 +163,7 @@ These types support the internal workings of the storage layer and the command-l
 
 - **`PaleeConfig`**: Defines user environment settings in `config.json`, including `vaultPath`, `aiProvider`, and `model`. The file is read from `$PALEE_CONFIG_DIR` when set — otherwise the per-user `%LOCALAPPDATA%\palee` on Windows, the per-user `~/.config/palee` elsewhere — so each user account keeps its own default vault path, provider and model [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts) [src/cli/config.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config.ts).
 - **`CacheEntry<T>`**: Generic schema for in-memory file cache entries tracking `mtime`, `size`, `fingerprint`, `data`, and `lastVerified` [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts).
-- **`FrontmatterResult`**: Result object from CST parsing holding `frontmatter`, `body`, `raw`, `doc`, and optional `error` [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts).
+- **`FrontmatterResult`**: Result object from CST parsing holding `frontmatter`, `body`, `raw`, and optional `error` [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts).
 - **`ValidationError` & `ValidationResult`**: Vault integrity error representations (`duplicate_id`, `missing_dependency`, `cycle`) and aggregated validation status [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts).
 - **CLI Options**: Specific argument interfaces including `AdoptOptions`, `NextOptions`, `PlanOptions`, `DashboardOptions`, `ProgressOptions`, `ValidateOptions`, `SessionOptions`, and `RoadmapOptions` [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts).
 
