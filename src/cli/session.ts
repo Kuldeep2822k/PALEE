@@ -24,6 +24,7 @@ import {
   getDrafts,
   getTopicDrafts,
   deleteTopicDrafts,
+  deleteSessionNote,
   resetHotMemory,
   updateHotMemory,
   readHotMemory,
@@ -715,6 +716,57 @@ function findPendingCompletion(
 }
 
 /**
+ * Retires the consumed checkpoint leftovers a completed `session end` could not
+ * clean up — its target lock was held, or the draft changed during the pass.
+ *
+ * @param vaultPath - Absolute path to the vault root
+ * @param draftPaths - Scanned draft checkpoint paths, in `getDrafts` order
+ * @returns The paths still unresolved after the attempt, in input order
+ *
+ * @remarks
+ * #655 — a non-interactive `session start` used to refuse on every leftover
+ * draft, including one a completed session already recorded under its exact
+ * revision, trapping the learner behind a decision they had already made with
+ * no menu in reach. Evidence is **strict**: only a versioned marker naming the
+ * draft's current fingerprint counts, never a legacy path-only marker, which
+ * cannot say which revision it consumed
+ * (`getConsumedDraftPaths(..., { strictRevision: true })`). Each retirement goes
+ * through `deleteSessionNote` under the target's own lock and re-checks that
+ * fingerprint there, so a draft held by a live writer or refreshed after the
+ * scan survives and still blocks the start — the same refusal as before, with
+ * nothing deleted on a guess. Interactive starts do not call this gate: their
+ * menu must still offer Save/Discard/Resume for a session-end checkpoint.
+ */
+function retireConsumedDraftLeftovers(vaultPath: string, draftPaths: string[]): string[] {
+  if (draftPaths.length === 0) return draftPaths;
+  const records: Array<{ path: string; fingerprint: string }> = [];
+  for (const draftPath of draftPaths) {
+    try {
+      // Containment before the read: a checkpoint path can be swapped for a
+      // link after `getDrafts`, and this gate must not read through it.
+      assertContainedInVault(vaultPath, draftPath);
+      const content = fs.readFileSync(draftPath, 'utf8');
+      records.push({ path: draftPath, fingerprint: computeFingerprint(content) });
+    } catch (err: unknown) {
+      if (isContainmentError(err)) throw err;
+      // An unreadable draft has no provable revision; it stays unresolved so
+      // the existing refusal or menu path names it.
+    }
+  }
+  if (records.length === 0) return draftPaths;
+  const consumed = getConsumedDraftPaths(vaultPath, records, { strictRevision: true });
+  if (consumed.size === 0) return draftPaths;
+  const remaining = new Set(draftPaths);
+  for (const record of records) {
+    if (!consumed.has(record.path)) continue;
+    if (deleteSessionNote(vaultPath, record.path, record.fingerprint)) {
+      remaining.delete(record.path);
+    }
+  }
+  return draftPaths.filter((p) => remaining.has(p));
+}
+
+/**
  * CLI command handler for managing learning session lifecycle and working memory.
  *
  * @param action - Session action: `'start'`, `'end'`, `'draft'`, or `'list'`
@@ -767,7 +819,19 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
     }
 
     if (action === 'start') {
-      const drafts = getDrafts(vaultPath);
+      let drafts = getDrafts(vaultPath);
+      if (!options.interactive && drafts.length > 0) {
+        // #655 — a completed `session end` can leave a checkpoint it already
+        // recorded for its exact revision behind (a held lock, a refresh during
+        // the pass). A non-interactive start has no menu to resolve it, so
+        // retire those before deciding the pending-draft refusal: the learner's
+        // decision was made, and the gate retries the removal under the target's
+        // own lock and fingerprint. Interactive starts keep the menu below
+        // (ADR-0038's Save path must still offer to store the notes), and any
+        // leftover the gate cannot retire — locked, changed, legacy-only
+        // evidence — still refuses non-interactively.
+        drafts = retireConsumedDraftLeftovers(vaultPath, drafts);
+      }
 
       if (drafts.length > 0) {
         if (jsonMode && !options.interactive) {
@@ -848,6 +912,13 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         }
 
         const unresolvedDrafts: string[] = [];
+        /** Per-draft outcomes for the machine summary: why it was kept and which
+         * session a Save resolved to (#655). */
+        const unresolvedOutcomes: Array<{
+          draft: string;
+          reason: 'locked' | 'fingerprint_mismatch' | 'stdin_closed';
+          session_id: string | null;
+        }> = [];
         let lockSkipped = false;
         let fingerprintSkipped = false;
         let stdinInterrupted = false;
@@ -856,6 +927,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
             const draftName = path.basename(draftPath);
             if (inputExhausted) {
               unresolvedDrafts.push(draftName);
+              unresolvedOutcomes.push({ draft: draftName, reason: 'stdin_closed', session_id: null });
               stdinInterrupted = true;
               continue;
             }
@@ -872,12 +944,15 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
             }
             if (!recoveryAction) {
               unresolvedDrafts.push(draftName);
+              unresolvedOutcomes.push({ draft: draftName, reason: 'stdin_closed', session_id: null });
               stdinInterrupted = true;
               continue;
             }
             let skipReason: 'locked' | 'fingerprint_mismatch' | null = null;
-            const resolved = await recoverDraft(vaultPath, draftPath, recoveryAction, (reason) => {
+            let skipSessionId: string | null = null;
+            const resolved = await recoverDraft(vaultPath, draftPath, recoveryAction, (reason, sessionId) => {
               skipReason = reason;
+              skipSessionId = sessionId ?? null;
             });
             if (!resolved) {
               // A discard or save whose unlink was skipped (either because the
@@ -886,6 +961,11 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
               // stays unresolved for this run, because starting a session on top
               // of it would contradict the choice just made.
               unresolvedDrafts.push(draftName);
+              unresolvedOutcomes.push({
+                draft: draftName,
+                reason: skipReason ?? 'locked',
+                session_id: skipSessionId,
+              });
               if (skipReason === 'fingerprint_mismatch') {
                 fingerprintSkipped = true;
               } else if (skipReason === 'locked') {
@@ -913,6 +993,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           if (jsonMode) {
             console.error(stringifyMachineOutput(errorEnvelope(why, {
               unresolved_drafts: unresolvedDrafts,
+              draft_outcomes: unresolvedOutcomes,
               remedy: 'Run "palee session start --interactive" at a terminal to resolve them.',
             })));
           } else {

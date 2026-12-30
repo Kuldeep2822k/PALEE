@@ -183,7 +183,7 @@ export async function recoverDraft(
   vaultPath: string,
   draftPath: string,
   action: DraftRecoveryAction,
-  onSkip?: (reason: 'locked' | 'fingerprint_mismatch') => void
+  onSkip?: (reason: 'locked' | 'fingerprint_mismatch', sessionId?: string) => void
 ): Promise<boolean> {
   const lock = action === 'save' ? await acquireSessionState(vaultPath) : undefined;
   try {
@@ -198,7 +198,7 @@ async function applyRecovery(
   draftPath: string,
   action: DraftRecoveryAction,
   lock: Lock | undefined,
-  onSkip?: (reason: 'locked' | 'fingerprint_mismatch') => void
+  onSkip?: (reason: 'locked' | 'fingerprint_mismatch', sessionId?: string) => void
 ): Promise<boolean> {
   if (!fs.existsSync(draftPath)) return true; // Already gone — the requested end state holds.
 
@@ -475,7 +475,13 @@ async function applyRecovery(
     // the unlink itself fails the draft survives and the pass above recognises the
     // session it already produced instead of minting a second one.
     await rebuildUnderSessionLock(vaultPath, lock);
-    return deleteSessionNote(vaultPath, draftPath, draftFingerprint, onSkip);
+    // #655 — a Save that wrote or reused a session but whose unlink was skipped
+    // still knows which session the draft resolved to. Hand it to the caller's
+    // skip callback so the machine summary can name it; a discard has none.
+    const resolvedSessionId = alreadySavedSessionId ?? newSessionId;
+    return deleteSessionNote(vaultPath, draftPath, draftFingerprint, (reason) => {
+      onSkip?.(reason, resolvedSessionId);
+    });
   }
 
   if (action === 'resume') {
@@ -643,12 +649,17 @@ export function isVersionedCheckpointMarker(line: string, draftFileName: string)
  * A caller that supplies paths alone has no revision to compare, so any marker for
  * that filename counts as consumed; that is the contract this helper shipped with,
  * and it stays available because the helper is part of the exported storage surface.
+ *
+ * @param options - `strictRevision` drops the legacy fallback entirely: only an
+ * exact versioned match counts, applied by the session-start leftover gate so a
+ * path-only marker never authorizes deleting a draft (#655).
  */
-export function getConsumedDraftPaths(vaultPath: string, draftPaths: readonly string[]): Set<string>;
-export function getConsumedDraftPaths(vaultPath: string, drafts: readonly { path: string; fingerprint: string }[]): Set<string>;
+export function getConsumedDraftPaths(vaultPath: string, draftPaths: readonly string[], options?: { strictRevision?: boolean }): Set<string>;
+export function getConsumedDraftPaths(vaultPath: string, drafts: readonly { path: string; fingerprint: string }[], options?: { strictRevision?: boolean }): Set<string>;
 export function getConsumedDraftPaths(
   vaultPath: string,
-  drafts: readonly string[] | readonly { path: string; fingerprint: string }[]
+  drafts: readonly string[] | readonly { path: string; fingerprint: string }[],
+  options?: { strictRevision?: boolean }
 ): Set<string> {
   const records = (drafts as readonly (string | { path: string; fingerprint: string })[]).map(
     (draft): { path: string; fingerprint: string | null } =>
@@ -690,10 +701,18 @@ export function getConsumedDraftPaths(
       // An unreadable completed note cannot prove that this draft was consumed.
     }
   }
+  // #655 — the strict revision mode exists for the session-start leftover
+  // gate: only a versioned marker naming this draft's exact current fingerprint
+  // proves consumption there. A legacy path-only marker cannot say which
+  // revision was consumed, so it must never authorize deleting a draft.
+  const strictRevision = options?.strictRevision === true;
   for (const draft of records) {
     if (draft.fingerprint === null) {
-      if (pathOnlySeen.has(draft.path)) consumed.add(draft.path);
-    } else if (exactRevision.has(draft.path) || (legacyMarkerSeen.has(draft.path) && !anyVersioned.has(draft.path))) {
+      if (!strictRevision && pathOnlySeen.has(draft.path)) consumed.add(draft.path);
+    } else if (
+      exactRevision.has(draft.path) ||
+      (!strictRevision && legacyMarkerSeen.has(draft.path) && !anyVersioned.has(draft.path))
+    ) {
       consumed.add(draft.path);
     }
   }

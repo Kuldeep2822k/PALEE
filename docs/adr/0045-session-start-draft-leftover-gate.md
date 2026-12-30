@@ -1,0 +1,23 @@
+# ADR-0045: Retiring Consumed Draft Leftovers Before Session Start
+
+## Status
+
+Proposed
+
+## Context
+
+ADR-0038 made draft retirement session-scoped, lock-guarded and versioned, and made `session start` refuse while any draft checkpoint is pending. That refusal is right for an unresolved choice. It is a trap for a choice already applied: a `session end` that wrote its completed note but whose unlink was skipped — its target lock was held, or the draft changed during the pass — leaves a checkpoint on disk that a confirmed session records under its exact fingerprint. A later non-interactive `session start` saw a pending draft, emitted `drafts_pending` and exited 2, with no command able to clear the leftover short of an interactive Save/Discard.
+
+An earlier attempt to gate this in the #611 round was reverted. It decided from an unlocked snapshot of the marker list and accepted legacy path-only markers. Both were unsafe: an unlocked snapshot races a concurrent writer, and a path-only marker cannot say which revision it consumed.
+
+## Decision
+
+`session start` attempts to retire consumed draft leftovers before its pending-draft refusal **when it is non-interactive** — the mode with no menu to resolve them. Evidence is strict: `getConsumedDraftPaths(..., { strictRevision: true })` counts only a versioned marker naming the draft's exact current fingerprint; a legacy path-only marker never authorizes deletion. Each removal goes through `deleteSessionNote` under the draft's own lock and re-checks the fingerprint there. A draft the gate cannot retire — locked, changed since the scan, or proven only by a legacy marker — stays in place and the existing refusal (exit 2 / `drafts_pending`) names it. Interactive starts keep the menu, so a lock-retained session-end checkpoint still offers Save to store its notes (ADR-0038). The gate adds only the evidence rule and the non-interactive scope; retirement uses the same helper and primitive as the rest of the lifecycle.
+
+## Consequences
+
+- A lock-skipped `session end` no longer wedges the next non-interactive `session start`: the consumed checkpoint is retired under its lock and the start proceeds.
+- Interactive starts still show the recovery menu for a lock-retained session-end checkpoint, so the explicit Save path that stores the draft's notes (ADR-0038) remains available.
+- Legacy vaults whose only consumption record is path-only still refuse at exit 2 and leave the draft; nothing is deleted on legacy evidence.
+- A draft refreshed after the consuming session wrote its marker no longer matches the exact fingerprint, so it survives and still blocks.
+- `getConsumedDraftPaths` gains an optional `strictRevision` mode; the default used by `session end`'s Tier-1 scan keeps its existing legacy fallback.
