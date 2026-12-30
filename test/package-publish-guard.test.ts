@@ -104,13 +104,49 @@ describe('npm publish build guard (#336)', () => {
     const installSeconds = Number(
       run.match(/until timeout (\d+)s npm install -g --prefer-online "@kuldeep2822k\/palee@\$VERSION"; do/)?.[1],
     );
-    assert.match(run, /remaining=\$\(\(deadline - SECONDS\)\)/);
-    assert.match(run, /if \(\( remaining <= 0 \)\); then[\s\S]*?exit 1/);
-    assert.match(run, /delay=\$\(\(remaining < 15 \? remaining : 15\)\)\s+.*\s+sleep "\$delay"/);
     assert.ok(windowSeconds >= 15 * 60, 'allow 15 minutes for the tarball to become available');
     assert.ok(installSeconds > 0 && installSeconds <= 60, 'bound each attempt');
     const jobSeconds = (smoke?.['timeout-minutes'] ?? 0) * 60;
     assert.ok(jobSeconds - windowSeconds - installSeconds >= 180, 'leave time for setup and smoke checks');
+  });
+
+  test('the retry deadline counts install time as well as sleeps', () => {
+    const install = releaseJobs['smoke-test']?.steps?.find((step) => step.run?.includes('npm install -g'));
+    assert.ok(install?.run);
+    // Windows also ships a WSL launcher named bash.exe. Use the Bash bundled with Git.
+    const bash = process.platform === 'win32'
+      ? path.resolve(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../../bin/bash.exe')
+      : 'bash';
+    // Run the workflow step with a simulated clock. Each failed install consumes
+    // five seconds, so the last attempt starts at 900s after 45 waits of 15s.
+    const fixture = [
+      'unset SECONDS', // Reassigning after unset makes it an ordinary variable.
+      'SECONDS=0',
+      'npm() { exit 2; }',
+      'timeout() {',
+      '  [[ "$*" == "60s npm install -g --prefer-online @kuldeep2822k/palee@2.0.0" ]] || exit 2',
+      '  start=$SECONDS',
+      '  SECONDS=$((SECONDS + 5))',
+      '  (( start >= READY_AT ))',
+      '}',
+      'sleep() { SECONDS=$((SECONDS + $1)); }',
+      'trap \'echo "elapsed=$SECONDS"\' EXIT',
+    ].join('\n');
+    const command = fixture + '\n' + install.run;
+    for (const [readyAt, status, elapsed] of [[0, 0, 5], [900, 0, 905], [901, 1, 905]]) {
+      const result = spawnSync(
+        bash,
+        ['--noprofile', '--norc', '-eo', 'pipefail', '-c', command],
+        {
+          env: { ...process.env, VERSION: '2.0.0', READY_AT: String(readyAt) },
+          encoding: 'utf8',
+          timeout: CLI_SPAWN_TIMEOUT_MS,
+        },
+      );
+      assert.ifError(result.error);
+      assert.strictEqual(result.status, status, result.stderr);
+      assert.strictEqual(result.stdout.trim().split('\n').at(-1), `elapsed=${elapsed}`);
+    }
   });
 
   test('the release job publishes the verified artifact, not the working tree', () => {
