@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createTestVault, TestVaultEnv } from './test-env';
-import { Lock, computeFingerprint, writeDraftCheckpoint } from '../../src/storage';
+import { Lock, computeFingerprint, writeDraftCheckpoint, recoverDraft } from '../../src/storage';
 
 describe('Tier 2: Boundary & Corner Cases', () => {
   let env: TestVaultEnv;
@@ -427,7 +427,7 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       // would claim a deletion that never happened.
       assert.deepStrictEqual(
         endWarnings,
-        [`⚠ Draft ${draftName} is locked by another process and was left in place.`],
+        [`⚠ Draft ${draftName} is locked by another process and was left in place. Run "palee session start -i" to Save or Discard it.`],
         'the retained draft is named, with its real reason'
       );
       assert.deepStrictEqual(endConsumed, [], 'a retained draft was not consumed');
@@ -534,7 +534,7 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       });
     }
 
-    test('B4.19: a retained consumed draft does not block a new draft-only session', async () => {
+    test('B4.19: an ambiguous retry preserves both the retained and new checkpoints', async () => {
       env.createTopics(['T-draftonly']);
       env.run(['session', 'draft', '--topic', 'T-draftonly']);
       const [firstDraft] = env.listSessions().drafts;
@@ -557,14 +557,13 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       assert.strictEqual(draftsAfter.length, 2, 'a new unconsumed draft should exist alongside the retained one');
 
       const secondEnd = env.run(['session', 'end', '--json', '--topic', 'T-draftonly']);
-      assert.strictEqual(secondEnd.status, 0, `expected draft-only session to end: ${secondEnd.stderr}`);
-      const parsed = JSON.parse(secondEnd.stdout);
-      assert.strictEqual(parsed.status, 'recorded');
-      assert.strictEqual(env.listSessions().confirmed.length, 2);
-      assert.strictEqual(env.listSessions().drafts.length, 0);
+      assert.strictEqual(secondEnd.status, 2);
+      assert.match(JSON.parse(secondEnd.stderr).error, /unsaved checkpoint/);
+      assert.strictEqual(env.listSessions().confirmed.length, 1);
+      assert.deepStrictEqual(env.listSessions().drafts, draftsAfter);
     });
 
-    test('B4.20: a retained consumed checkpoint refreshed at the same path is consumed by the next session end', async () => {
+    test('B4.20: a retry preserves a checkpoint refreshed at the same path', async () => {
       env.createTopics(['T-refresh-e2e']);
       env.run(['session', 'draft', '--topic', 'T-refresh-e2e']);
       const [draftName] = env.listSessions().drafts;
@@ -590,13 +589,23 @@ describe('Tier 2: Boundary & Corner Cases', () => {
         'Refreshed checkpoint notes at same path'
       );
 
+      const originalId = env.listSessions().confirmed[0]?.replace(/\.md$/, '');
+      assert.ok(originalId);
+      const retry = () => env.run(['session', 'end', '--session', originalId, '--json']);
+      const beforeSave = retry();
+      assert.strictEqual(beforeSave.status, 0, beforeSave.stderr);
+      assert.strictEqual(JSON.parse(beforeSave.stdout).session_id, originalId);
       const secondEnd = env.run(['session', 'end', '--json', '--topic', 'T-refresh-e2e']);
-      assert.strictEqual(secondEnd.status, 0, `expected refreshed checkpoint to end a new session: ${secondEnd.stderr}`);
-      const parsed = JSON.parse(secondEnd.stdout);
-      assert.strictEqual(parsed.status, 'recorded');
-      assert.deepStrictEqual(parsed.consumed_drafts, [draftName]);
+      assert.strictEqual(secondEnd.status, 2);
+      assert.match(JSON.parse(secondEnd.stderr).error, /unsaved checkpoint/);
+      assert.strictEqual(env.listSessions().confirmed.length, 1);
+      assert.match(fs.readFileSync(draftAbs, 'utf8'), /Refreshed checkpoint notes at same path/);
+      assert.strictEqual(await recoverDraft(env.vaultDir, draftAbs, 'save'), true);
+      const afterSave = retry();
+      assert.strictEqual(afterSave.status, 0, afterSave.stderr);
+      assert.strictEqual(JSON.parse(afterSave.stdout).session_id, originalId);
       assert.strictEqual(env.listSessions().confirmed.length, 2);
-      assert.strictEqual(env.listSessions().drafts.length, 0);
+      assert.deepStrictEqual(env.listSessions().drafts, []);
     });
 
     test('B4.21: lock-blocked recovery save followed by lock release and session end creates no duplicate note', async () => {
@@ -652,14 +661,15 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       // 5. Release lock and run session end for T.
       const endRes = env.run(['session', 'end', '--json', '--topic', topicId]);
 
-      // 6. Verify no second completed note is created for the unchanged checkpoint.
-      assert.strictEqual(endRes.status, 2, `${endRes.stdout}${endRes.stderr}`);
-      assert.strictEqual(endRes.stdout, '', 'refused end must emit no recorded session payload');
-      assert.match(endRes.stderr, /no active session/);
+      // 6. The retry acknowledges the saved note and retires the checkpoint that
+      // note records; no second completed note is created.
+      assert.strictEqual(endRes.status, 0, `${endRes.stdout}${endRes.stderr}`);
+      assert.match(endRes.stdout, /"status":"already_recorded"/);
+      assert.strictEqual(endRes.stderr, '', 'acknowledgement reports no refusal');
 
       const afterEndSessions = env.listSessions();
       assert.deepStrictEqual(afterEndSessions.confirmed, afterStartSessions.confirmed, 'session end must not create a second completed note');
-      assert.deepStrictEqual(afterEndSessions.drafts, [draftName]);
+      assert.deepStrictEqual(afterEndSessions.drafts, afterStartSessions.drafts, 'the checkpoint is left for Save recovery');
       assert.strictEqual(fs.existsSync(activeMarkerPath), false);
       const index = env.readSessionIndex();
       assert.ok(index !== null);

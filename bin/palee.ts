@@ -5,6 +5,7 @@
  * Implements all Phase 1 commands (deterministic only, no AI)
  */
 
+import { stringifyMachineOutput } from '../src/cli/display-safety';
 import { Option, program, type Command } from 'commander';
 import packageJson from '../package.json';
 import { ExitCode } from '../src/cli/exit-code-values';
@@ -272,6 +273,7 @@ program
   .argument('<action>', 'Action: start, draft, end, list')
   .option('-i, --interactive', 'Run in interactive mode')
   .option('--topic <id>', 'Topic ID for session')
+  .option('--session <id>', 'Acknowledge a recorded session (end only)')
   .option('--json', 'Output in JSON format')
   .action(lazyHandler(() => import('../src/cli/session')));
 
@@ -392,7 +394,7 @@ function reportFatal(error: unknown): void {
     // the same one handlers emit; `code` is included here because the fatal
     // path owns it. A caller that parses stdout for success documents can no
     // longer mistake a crash for one.
-    console.error(JSON.stringify(errorEnvelope(message, { code: ExitCode.Unexpected })));
+    console.error(stringifyMachineOutput(errorEnvelope(message, { code: ExitCode.Unexpected })));
   } else if (isDebugEnabled() && error instanceof Error && error.stack) {
     // The message is the user-facing diagnostic; the stack is a debugging
     // artifact that #338 reports being dumped on every fatal error.

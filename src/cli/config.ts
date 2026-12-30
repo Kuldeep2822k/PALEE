@@ -11,7 +11,7 @@ import readline from 'readline';
 import type { Readable } from 'node:stream';
 import { PaleeConfig, NodeError } from '../types';
 import { ExitCode, exitCodeFor } from './exit-codes';
-import { escapeForDisplay, sanitizeForDisplay } from './display-safety';
+import { escapeForDisplay, sanitizeForDisplay, stringifyMachineOutput } from './display-safety';
 import { isJsonOutput, emitError } from './onboarding';
 import { errorEnvelope } from './json-contract';
 import { getConfigPath } from './config-path';
@@ -1265,7 +1265,7 @@ async function confirmCredentialRetarget(
  * thing — the text arm is unchanged, so no existing output moves.
  */
 function emitStatus(json: boolean, human: string, payload: Record<string, unknown>): void {
-  if (json) console.log(JSON.stringify(payload));
+  if (json) console.log(stringifyMachineOutput(payload));
   else console.log(human);
 }
 
@@ -1317,7 +1317,7 @@ async function configCommand(
     if (!action || action === 'show') {
       const config = loadConfig();
       if (json) {
-        console.log(JSON.stringify({
+        console.log(stringifyMachineOutput({
           vault_path: config.vaultPath ?? null,
           ai_provider: config.aiProvider ?? null,
           base_url: config.baseUrl ?? null,
@@ -1590,7 +1590,7 @@ async function configCommand(
               : 'none configured';
         const replyText = describeForeignText(settings.apiKey, reply.text);
         if (json) {
-          console.log(JSON.stringify({
+          console.log(stringifyMachineOutput({
             status: 'ok',
             reachable: true,
             endpoint,
@@ -1638,7 +1638,7 @@ async function configCommand(
 
     const validActions = ['show', 'set-vault', 'set-provider', 'set-base-url', 'set-api-key', 'unset-api-key', 'test-connection', 'set-model'];
     if (json) {
-      console.error(JSON.stringify(errorEnvelope(`unknown action '${action}'`, { valid_actions: validActions })));
+      console.error(stringifyMachineOutput(errorEnvelope(`unknown action '${action}'`, { valid_actions: validActions })));
     } else {
       console.error(`Error: unknown action '${action}'`);
       console.error(`Valid actions: ${validActions.join(', ')}`);

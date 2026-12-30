@@ -1,6 +1,6 @@
 import { loadConfig } from './config';
 import { emitError, isJsonOutput, printEmptyVaultOnboarding, validateVaultPath } from './onboarding';
-import { sanitizeForDisplay } from './display-safety';
+import { sanitizeForDisplay, stringifyMachineOutput } from './display-safety';
 import { dueAtIso, masteryFields } from './json-contract';
 import { exitCodeFor } from './exit-codes';
 /**
@@ -64,9 +64,9 @@ async function nextCommand(options: NextOptions = {}): Promise<void> {
     if (totalTopics === 0) {
       if (jsonMode) {
         if (options.all) {
-          console.log(JSON.stringify({ due_topics: [], total_topics: 0, next: null, status, blocked: [] }));
+          console.log(stringifyMachineOutput({ due_topics: [], total_topics: 0, next: null, status, blocked: [] }));
         } else {
-          console.log(JSON.stringify({ next: null, due_count: 0, total_topics: 0, status, blocked: [] }));
+          console.log(stringifyMachineOutput({ next: null, due_count: 0, total_topics: 0, status, blocked: [] }));
         }
         return;
       }
@@ -84,7 +84,7 @@ async function nextCommand(options: NextOptions = {}): Promise<void> {
           waiting_on: t.waiting_on,
         }));
         if (options.all) {
-          console.log(JSON.stringify({
+          console.log(stringifyMachineOutput({
             due_topics: [],
             total_topics: totalTopics,
             next: null,
@@ -92,7 +92,7 @@ async function nextCommand(options: NextOptions = {}): Promise<void> {
             blocked,
           }));
         } else {
-          console.log(JSON.stringify({
+          console.log(stringifyMachineOutput({
             next: null,
             due_count: 0,
             total_topics: totalTopics,
@@ -128,7 +128,7 @@ async function nextCommand(options: NextOptions = {}): Promise<void> {
       }));
 
       if (options.all) {
-        console.log(JSON.stringify({
+        console.log(stringifyMachineOutput({
           due_topics: serializedDue,
           total_topics: totalTopics,
           next: serializedDue[0] || null,
@@ -136,7 +136,7 @@ async function nextCommand(options: NextOptions = {}): Promise<void> {
           blocked,
         }));
       } else {
-        console.log(JSON.stringify({
+        console.log(stringifyMachineOutput({
           next: serializedDue[0] || null,
           due_count: dueTopics.length,
           total_topics: totalTopics,

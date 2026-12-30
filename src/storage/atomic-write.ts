@@ -212,6 +212,13 @@ export interface AtomicWriteOptions {
    * pre-#327 behaviour: a fingerprint is verified when given, nothing otherwise.
    */
   expectExists?: boolean;
+  /**
+   * Runs inside the target lock after the OCC check and before any bytes are
+   * written. A caller whose write decision depends on state the fingerprint
+   * cannot express — a session note completing while its marker is republished —
+   * throws here to abort without touching the destination.
+   */
+  beforeCommit?: () => void;
 }
 
 /**
@@ -479,6 +486,11 @@ async function atomicWrite(
       });
     }
 
+    // A decision the fingerprint cannot express (e.g. "only publish this marker
+    // while its session note is still in progress") is re-tested here, inside the
+    // lock and after OCC, so a throw leaves the destination untouched.
+    options.beforeCommit?.();
+
     const tempPath = `${resolvedTarget}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
 
     // Strays from earlier runs that were killed mid-write are reclaimed here, once
@@ -488,6 +500,7 @@ async function atomicWrite(
     // mutated the directory.
     reapStaleTempsForTarget(resolvedTarget, tempPath);
 
+    const bytes = Buffer.from(newContent, 'utf8');
     for (let attempt = 1; attempt <= WINDOWS_RETRY_ATTEMPTS; attempt++) {
       try {
         // The bound is re-asserted as the last step before the filesystem is
@@ -547,7 +560,13 @@ async function atomicWrite(
             if (statErr.code !== 'ENOENT') throw statErr;
           }
           fd = fs.openSync(tempPath, 'w');
-          fs.writeSync(fd, newContent);
+          // A short write can split a UTF-8 character. Resume at the byte offset.
+          let offset = 0;
+          while (offset < bytes.length) {
+            const written = fs.writeSync(fd, bytes, offset, bytes.length - offset);
+            if (written <= 0) throw new Error('Temporary file write made no progress');
+            offset += written;
+          }
           if (priorMode !== null) {
             // Before the fsync so the flushed metadata already carries the mode;
             // no-op on win32, where NTFS ignores these bits.
@@ -576,6 +595,11 @@ async function atomicWrite(
             modified: 'was modified by a concurrent takeover during the write',
           });
         }
+
+        // Re-run the caller's guard at the commit point: the first call happened
+        // before the temp write/fsync, and the state it tested can change while
+        // those synchronous calls and any rename retry wait run.
+        options.beforeCommit?.();
 
         fs.renameSync(tempPath, resolvedTarget);
 

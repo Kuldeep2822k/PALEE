@@ -9,12 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Session commands prefer exact paths over substring matches. Starts, ends, Saves and rebuilds coordinate writes. A topic with history and unsaved drafts requires a matching live marker for ordinary completion.
+
 - Documentation now renders inline and display equations with KaTeX at build time.
 
 - **Configuration actions have their own help.** Run `palee config --help` for the command list or `palee config set-api-key --help` for the flags and input sources for that action.
 - **Lock and containment refusals exit on their documented classes** (`4` and `3`): an exhausted transient-handle budget is a lock conflict, and every containment refusal is built by one constructor. See ADR-0039.
 
 ### Added
+
+- `palee session end --session <id>` acknowledges one existing completion after Save or a topic switch without consuming drafts.
 
 - **Single-note selected read**: `loadSelectedTopic(vaultPath, filePath)` opens exactly the one note a command resolved, instead of loading every body in the vault to get it. The path is asserted against the vault before it is opened, and the bytes are then read from the file whose identity was verified at open, so a note swapped for a link or another file between the metadata pass and the read is refused rather than read and rewritten. What remains is a *content* replacement at that same certified path carrying the selected note's own `palee_id` and title: it is indistinguishable from a legitimate concurrent edit, is not detectable at read time, and is covered by the fingerprint check `atomicWrite` makes under the target lock ([#678](https://github.com/Kuldeep2822k/cli/pull/678)).
 - **AI prompt templates** ([#642](https://github.com/Kuldeep2822k/cli/issues/642)): `src/ai/prompts.ts` holds the Socratic tutor and session-summary templates as plain data, one shared prompt-injection guard, and `wrapUntrusted`, which escapes fence markers found in learner material.
@@ -39,6 +43,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The removed-note wording no longer asserts a cause it cannot distinguish.** `Topic note X does not exist or was removed` becomes `Topic note X could not be re-read after selection`, because the same refusal covers a vanished note, a note grown past the read cap, and a note whose `palee_id` was stripped — only the first of which is gone. The exit code stays `4` and the `OCC conflict:` prefix is deliberately kept, since `isConflictError` also matches that prefix ([#678](https://github.com/Kuldeep2822k/cli/pull/678)).
 - **A library caller that passes an alias-spelled in-vault path now exits `4` where it exited `0`.** `TopicMetadata.resolvedPath` and `loadSelectedTopic`'s third parameter are removed: no command ever populated the field, because the walker does not emit alias spellings, so the branch that consumed it was unreachable in every shipped path and the parameter was a caller-supplied trust anchor. The surviving comparison refuses an alias whose spelling differs from the canonical path instead of loading it — safe, because the read is still behind the containment assertion, and false for a stable alias. A caller that wants the aliased note passes the canonical path. Not a breaking change for any CLI user ([#678](https://github.com/Kuldeep2822k/cli/pull/678)).
 - **A broken `yaml` install fails the read path, and nothing wider.** `parseFrontmatter` loads the runtime outside its per-file error handling, so the loaders propagate it and a corrupt install fails the command instead of reporting a vault of non-topics. That is scoped to these call sites: other callers of `parseFrontmatter` still swallow the failure, so no document claims a layer-wide guarantee ([#678](https://github.com/Kuldeep2822k/cli/pull/678)).
+- **Session recovery** ([#673](https://github.com/Kuldeep2822k/cli/pull/673)) treats an unclosed YAML header as incomplete history and allocates a fresh ID when a session note already occupies the intended path. Retrying Save recognizes earlier saves under legacy filenames when the text and checkpoint revision match.
+- **Vault writes** ([#673](https://github.com/Kuldeep2822k/cli/pull/673)) finish partial writes before publishing a file. Session rebuilds check their original lock before committing both hot memory and the index.
+- **Legacy session IDs** ([#673](https://github.com/Kuldeep2822k/cli/pull/673)) with dots or internal spaces now work in both `session end --session` and history scans. A prior completion under these IDs protects fresh drafts from accidental deletion.
+- **Recorded retries** ([#673](https://github.com/Kuldeep2822k/cli/pull/673)) trim `last_session` and prefer a matching retained checkpoint over a newer Save even when another note is unreadable. Incomplete history still blocks fuzzy selection when neither source identifies the topic.
+- **Concurrent session starts** ([#673](https://github.com/Kuldeep2822k/cli/pull/673)) exit `4` if another writer takes over the session lock or edits the marker before publication. This also protects edits that keep the same session ID during a retry.
 
 ## [1.2.1] - 2026-12-01
 

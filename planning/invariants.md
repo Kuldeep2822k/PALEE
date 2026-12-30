@@ -40,7 +40,7 @@ Every invariant is addressed by its stable `INV-` ID (for example `INV-11`), nev
 
 ## Resolution and CLI
 
-- **INV-27** — Resolution precedence is exact ID, exact title/filename, legacy alias, normalized slug, then token-distance match.
+- **INV-27** — Resolution precedence is exact ID, exact title (case-insensitive), then case-insensitive ID/title substring, and finally the exact vault path. A query shaped like a vault path (a separator or a `.md` suffix) is resolved before that ladder as that exact path — or by an exact ID spelling the same string, with an id/path collision ambiguous — never against a title or substring. Session start, draft and end promote the exact vault path ahead of substrings (ADR-0042). End checks historical identity after exact live matches and before substrings. Legacy alias, normalized-slug and token-distance rungs are planned, not shipped; INV-28 governs ambiguity at every shipped rung.
 - **INV-28** — Ambiguous matches require interactive selection or return a deterministic non-interactive error.
 - **INV-29** — Non-AI commands open no network sockets.
 - **INV-30** — `--json`/`PALEE_JSON` output contains no ANSI control sequences.
@@ -83,6 +83,13 @@ Every invariant is addressed by its stable `INV-` ID (for example `INV-11`), nev
 
 - **INV-50** — A command that resolved a note in one pass reads exactly that note's body back, and refuses instead of following: a path that resolves outside the vault is declined before it is opened, a path whose relative position below the canonical vault root changed is refused, and a path that cannot be resolved at all is classified by whether a retry can change the answer — momentary `EPERM` exits `4`, a permanent resolution failure exits `3`, and neither opens the file. The body read comes from the file whose identity was verified at open: the certified path is `lstat`ed, gated for type and size, opened, and the descriptor's `dev`/`ino` compared with that stat before the bytes are taken from the descriptor, so a substitution before the open is refused as `ECONFLICT` and no path is re-resolved at read time; where a volume reports `ino === 0` the identity comparison discriminates nothing and is skipped, which is a named limitation rather than a binding that held. A note that will not read back at all is reported as un-re-readable, never as a cause the boundary cannot distinguish, and a refusal never echoes the replacement's `palee_id` or title. The read is single-note and unguarded on the scan paths by design. Recorded in ADR-0040; pinned in `test/storage-loader.test.ts`, the `review`/`assess` removed-note fixtures, and the round-5 certified-path race fixture `test/storage-certified-read.test.ts`.
 
+## Session State Ownership
+
+- **INV-51** — Session state has one owner. `.palee/active-session.md` is canonical for the in-progress session: with no `--topic`, `start`, `draft` and `end` resolve the marker's topic before `hot.md`'s derived `active_topic`, and `session start` names the marker's session in its already-active warning even when `hot.md` already carries a start that was interrupted between its two writes. Continuing a marker-owned session takes its `started_at` from that marker, never from a `hot.md` that may name the interrupted switch, and the reuse decision is re-checked against the marker after the `hot.md` write and again inside the marker lock before publication, so a start cannot publish an ID an overlapping end has just completed. A completion note is write-once: `writeSessionNote` creates but never replaces, so a second end at a canonical session ID conflicts and acknowledges the committed note instead of fingerprinting and overwriting it. `clearActiveSession` verifies the expected session ID after taking the marker lock and never deletes a replacement marker: a live writer yields (`locked`, cleanup deferred to a later end), a marker owned by another session is left untouched (`different`), and a repair-needed lock error is propagated rather than reported as contention. A retried end acknowledges the durable note, resolves it from `last_session` while a different topic is active even when the topic note has been deleted — an `end`-only route, never permission for a new draft, and exact recorded identity outranks a fuzzy live match (an exact live ID or title still wins) — or, when a newer save moved `last_session`, from the retained checkpoints the old note records. It clears the ended topic from `hot.md` only while the marker still names that session instance, and leaves the checkpoints that note names in place for Save recovery — the note records their markers, not their notes. The derived-view decision and its `hot.md` write share one captured OCC snapshot, so an intervening write conflicts instead of being validated as the same version: an ending rebuild clears the topic when its marker is already gone and preserves a newer owner's topic and start. Acknowledging that retry never deletes the checkpoints the note names: it reports them and clears the marker, leaving the checkpoint for Save recovery because the note records markers, not notes. When a topic has a prior completion and an unsaved checkpoint without a matching uncompleted marker, it refuses (exit `2`) and directs the learner to interactive Save/Discard instead of recording a draft-only end: the checkpoint must not be unlinked unless its notes were saved. `session start` carries a completed-but-unacknowledged marker's session ID into `hot.md` as `last_session` before replacing it, and re-points `last_session` at the note when the completion lands while the start is between its two writes, so the old end's retry can still find and acknowledge its note after a later start reclaims the marker. Acknowledging a completed topic in a markerless vault leaves an unrelated legacy `active_topic` in place.
+
+
+- **INV-52** — Exact `session end --session <id>` acknowledges only the named confirmed completion, preserves checkpoints and never clears a replacement marker. Start publication, end, Save and derived rebuilds acquire the session coordination lock before per-file locks (ADR-0042).
+
 ## Implementation status
 
 This table is the register's status column and is enforced by `test/invariants-register-status.test.ts`.
@@ -115,17 +122,17 @@ with no implementation in this release.
 | INV-17 | implemented | `test/engine-sm2.test.ts` | Intervals 1/6/round, capped at MAX_INTERVAL_DAYS. |
 | INV-18 | implemented | `test/engine-sm2.test.ts` | Lapses only after prior repetitions. |
 | INV-19 | implemented | `test/engine-sm2.test.ts` | Interval floor of 1. |
-| INV-20 | known-defect | `src/application/due-topics.ts` | No vault timezone; date-only due_at is read as a UTC instant (WS4-004; fixed on the PR2 branch). |
+| INV-20 | implemented | `test/application-due-topics.test.ts` | Date-only `due_at` is a local calendar day; both read and write paths share `parseCalendarDay`. |
 | INV-21 | implemented | `test/engine-mastery.test.ts` | Weighted formula with feynman double-weighted. |
 | INV-22 | implemented | `test/cli-json-output.test.ts` | Archived topics excluded, paused included. |
 | INV-23 | implemented | `test/cli-json-output.test.ts` | Zero active topics yields null + no_data. |
 | INV-24 | implemented | `test/application-next-prerequisite-gate.test.ts` | Missing dependencies block and warn. |
 | INV-25 | implemented | `test/engine-dependency.test.ts` | Cycles quarantined with exact paths. |
 | INV-26 | implemented | `test/application-record-assessment.test.ts` | Unlock score is readyAfter - readyBefore. |
-| INV-27 | known-defect | `src/cli/topic-query.ts` | Exact ID then substring only; no exact-title rung (WS4-005; fixed on the PR2 branch). |
+| INV-27 | implemented | `test/cli-topic-resolution.test.ts` | Exact ID, exact title, case-insensitive ID/title substring, then exact vault path; a path-shaped query resolves as that path or an exact ID, never a title or substring; ambiguity is INV-28. |
 | INV-28 | implemented | `test/cli-topic-resolution.test.ts` | Ambiguity is a deterministic non-interactive error. |
 | INV-29 | implemented | `test/ai-network-boundary.test.ts` | Only the AI connection path opens a socket. |
-| INV-30 | known-defect | `src/cli/display-safety.ts` | JSON string values are not escaped (WS4-002; fixed on the PR2 branch). |
+| INV-30 | implemented | `test/cli-json-output.test.ts` | Machine JSON escapes C1 and bidi controls inside the serialized string; `JSON.parse` recovers the value. |
 | INV-31 | implemented | `src/cli/roadmap.ts` | The importer performs no network or AI call. |
 | INV-32 | implemented | `test/cli-exit-codes.test.ts` | A roadmap is validated before any vault mutation. |
 | INV-33 | deferred | `—` | Phase 2 guided roadmap generation; no implementation (WS4-009). |
@@ -146,3 +153,5 @@ with no implementation in this release.
 | INV-48 | implemented | `test/storage-wikilink.test.ts` | Fail-closed wikilink roadmap rules. |
 | INV-49 | implemented | `test/draft-cleanup-session-scoped.test.ts` | Only the drafts a session consumed are retired. |
 | INV-50 | implemented | `test/storage-certified-read.test.ts` | Selected reads check containment and file identity before reading the note. |
+| INV-51 | implemented | `test/session-canonical-marker.test.ts` | Session state has one owner: the marker is canonical, completion notes are write-once, retries acknowledge by exact identity. |
+| INV-52 | implemented | `test/session-canonical-marker.test.ts` | Exact `session end --session <id>` acknowledges only the named completion; start, end, Save and rebuilds take the session coordination lock first. |

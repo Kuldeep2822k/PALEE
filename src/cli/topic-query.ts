@@ -30,7 +30,7 @@ type TopicQueryResolution<T extends TopicMetadata = TopicMetadata> =
  * the lookup itself case-insensitive; on POSIX `W/One.md` is a different file and
  * must not resolve to `w/one.md`.
  */
-function normalizeTopicPath(value: string): string {
+export function normalizeTopicPath(value: string): string {
   const slashed = value.replace(/\\/g, '/').replace(/^\.\//, '');
   return process.platform === 'win32' ? slashed.toLowerCase() : slashed;
 }
@@ -86,15 +86,22 @@ function resolveOneSpelling<T extends TopicMetadata>(
   // specific request into an ambiguity error that writes nothing — nor, under
   // the first-match-wins resolution `progress` used to do, silently report on
   // the wrong topic.
-  const exact = loaded.filter((t) => t.palee_id === query);
+  const exactId = loaded.filter((t) => t.palee_id === query);
+  // INV-27's second rung: an exact title (case-insensitive, because a learner
+  // typing a displayed title should not have to match its capitalisation) beats
+  // a longer title that merely contains it. Without this rung `Git` and
+  // `Git Rebase` resolved to an ambiguity error even though one title is exact.
+  const exactTitle = loaded.filter((t) => t.title.toLowerCase() === query.toLowerCase());
   const candidates =
-    exact.length > 0
-      ? exact
-      : loaded.filter(
-          (t) =>
-            t.palee_id.includes(query) ||
-            t.title.toLowerCase().includes(query.toLowerCase())
-        );
+    exactId.length > 0
+      ? exactId
+      : exactTitle.length > 0
+        ? exactTitle
+        : loaded.filter(
+            (t) =>
+              t.palee_id.toLowerCase().includes(query.toLowerCase()) ||
+              t.title.toLowerCase().includes(query.toLowerCase())
+          );
 
   if (candidates.length > 1) return { kind: 'ambiguous', candidates };
   // `noUncheckedIndexedAccess` types `candidates[0]` as possibly-undefined; the

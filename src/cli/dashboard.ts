@@ -12,7 +12,7 @@ import { dueAtIso, masteryFields } from './json-contract';
 
 import { loadConfig } from './config';
 import { emitError, isJsonOutput, printEmptyVaultOnboarding, validateVaultPath } from './onboarding';
-import { sanitizeForDisplay } from './display-safety';
+import {  sanitizeForDisplay , stringifyMachineOutput } from './display-safety';
 import { exitCodeFor } from './exit-codes';
 import { Difficulty, DashboardOptions } from '../types';
 
@@ -69,7 +69,7 @@ async function dashboardCommand(options: DashboardOptions = {}): Promise<void> {
 
     if (topics.length === 0) {
       if (jsonMode) {
-        console.log(JSON.stringify({
+        console.log(stringifyMachineOutput({
           total_topics: 0,
           active_topic_count: 0,
           archived_topic_count: 0,
@@ -135,7 +135,7 @@ async function dashboardCommand(options: DashboardOptions = {}): Promise<void> {
     const next = actionable.find((t) => t.status !== 'archived') ?? null;
 
     if (jsonMode) {
-      console.log(JSON.stringify({
+      console.log(stringifyMachineOutput({
         total_topics: topics.length,
         active_topic_count: total,
         archived_topic_count: archivedCount,

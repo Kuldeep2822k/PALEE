@@ -91,7 +91,7 @@ Each CLI command has a corresponding TypeScript interface that defines its accep
 | `ProgressOptions` | `palee progress` | `topic` (string), `json` (boolean) [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts) |
 | `ValidateOptions` | `palee validate` | `fix` (boolean), `json` (boolean), `strict` (boolean) [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts) |
 | `RoadmapOptions` | `palee roadmap` | `from` (string), `yes` (boolean) [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts) |
-| `SessionOptions` | `palee session` | `interactive` (boolean), `topic` (string), `json` (boolean) [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts) |
+| `SessionOptions` | `palee session` | `session` (string, end only), `interactive` (boolean), `topic` (string), `json` (boolean) [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts) |
 | `UpdateOptions` | `palee update` | `dryRun` (boolean) |
 
 ### Implementation Detail: Adopt Command
