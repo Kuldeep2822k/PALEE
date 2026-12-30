@@ -1,0 +1,172 @@
+import { test, describe, before, after, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import roadmapCommand from '../src/cli/roadmap';
+import { saveConfig } from '../src/cli/config';
+import { Lock, parseFrontmatter } from '../src/storage';
+
+/**
+ * #655 — two roadmap-import races that used to escape the per-topic isolation:
+ *
+ * 1. `realpathSync` ran outside `inspectExistingNote`'s lstat try, so a target
+ *    removed between the two calls threw before the per-topic loop and failed
+ *    the whole import instead of blocking that one topic.
+ * 2. A new note that depends on `T-a` could be written before `T-a`'s update
+ *    (which removes `T-a`'s dangling edge to it) hit an OCC conflict, leaving
+ *    both edges on disk as a cycle the dangling-edge report cannot see.
+ */
+describe('roadmap import isolates inspection races and never lands a cycle (#655)', () => {
+  let tempDir: string;
+  let prevConfigDir: string | undefined;
+
+  before(() => {
+    tempDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palee-roadmap-races-')));
+    prevConfigDir = process.env.PALEE_CONFIG_DIR;
+    process.env.PALEE_CONFIG_DIR = tempDir;
+  });
+
+  after(() => {
+    process.exitCode = undefined;
+    if (prevConfigDir === undefined) delete process.env.PALEE_CONFIG_DIR;
+    else process.env.PALEE_CONFIG_DIR = prevConfigDir;
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    process.exitCode = undefined;
+  });
+
+  afterEach(() => {
+    process.exitCode = undefined;
+  });
+
+  function note(id: string, title: string, storedDeps: string[]): string {
+    return [
+      '---',
+      'palee_schema: 1',
+      `palee_id: ${id}`,
+      `title: ${title}`,
+      ...(storedDeps.length > 0 ? ['depends_on:', ...storedDeps.map((dep) => `  - ${dep}`)] : ['depends_on: []']),
+      'topic_mastery: 0',
+      '---',
+      '',
+      `# ${title}`,
+      '',
+    ].join('\n');
+  }
+
+  async function capture(run: () => Promise<void>): Promise<string> {
+    const origLog = console.log;
+    const origError = console.error;
+    let transcript = '';
+    console.log = (...args: unknown[]) => { transcript += args.map((a) => String(a)).join(' ') + '\n'; };
+    console.error = (...args: unknown[]) => { transcript += args.map((a) => String(a)).join(' ') + '\n'; };
+    try {
+      await run();
+    } finally {
+      console.log = origLog;
+      console.error = origError;
+    }
+    return transcript;
+  }
+
+  test('a target removed between lstat and realpath blocks only that topic', async () => {
+    const dir = path.join(tempDir, 'realpath-race');
+    const vault = path.join(dir, 'vault');
+    fs.mkdirSync(path.join(vault, 'n'), { recursive: true });
+    saveConfig({ vaultPath: vault });
+
+    const alphaPath = path.join(vault, 'n', 'alpha.md');
+    const bravoPath = path.join(vault, 'n', 'bravo.md');
+    fs.writeFileSync(alphaPath, note('T-alpha', 'Alpha', []), 'utf8');
+    fs.writeFileSync(bravoPath, note('T-bravo', 'Bravo', []), 'utf8');
+    const yaml = path.join(dir, 'roadmap.yaml');
+    fs.writeFileSync(
+      yaml,
+      [
+        'topics:',
+        '  - id: T-alpha',
+        '    title: Alpha Rewritten',
+        '    path: n/alpha.md',
+        '    depends_on: []',
+        '  - id: T-bravo',
+        '    title: Bravo Rewritten',
+        '    path: n/bravo.md',
+        '    depends_on: []',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const originalRealpath = fs.realpathSync;
+    (fs as any).realpathSync = (...args: unknown[]) => {
+      const p = args[0];
+      if (typeof p === 'string' && path.resolve(p) === path.resolve(bravoPath)) {
+        throw Object.assign(new Error(`ENOENT: no such file or directory, realpath '${p}'`), { code: 'ENOENT' });
+      }
+      return (originalRealpath as (...a: unknown[]) => unknown).apply(fs, args);
+    };
+
+    let transcript: string;
+    try {
+      transcript = await capture(async () => {
+        await roadmapCommand({ from: yaml, yes: true });
+      });
+    } finally {
+      (fs as any).realpathSync = originalRealpath;
+    }
+
+    assert.strictEqual(Number(process.exitCode), 1, `one blocked topic is a partial import:\n${transcript}`);
+    assert.match(fs.readFileSync(alphaPath, 'utf8'), /Alpha Rewritten/, 'the other topic still lands');
+    assert.match(fs.readFileSync(bravoPath, 'utf8'), /# Bravo\n/, 'the blocked note keeps its bytes');
+    assert.match(transcript, /T-bravo/, `the blocked topic must be named:\n${transcript}`);
+  });
+
+  test('a failed removal first blocks the dependent write instead of landing a cycle', async () => {
+    const dir = path.join(tempDir, 'occ-cycle');
+    const vault = path.join(dir, 'vault');
+    fs.mkdirSync(path.join(vault, 'n'), { recursive: true });
+    saveConfig({ vaultPath: vault });
+
+    // T-a holds a dangling edge to the not-yet-existing T-b.
+    const alphaPath = path.join(vault, 'n', 'alpha.md');
+    fs.writeFileSync(alphaPath, note('T-a', 'Alpha', ['T-b']), 'utf8');
+    const yaml = path.join(dir, 'roadmap.yaml');
+    fs.writeFileSync(
+      yaml,
+      [
+        'topics:',
+        '  - id: T-b',
+        '    title: Bravo',
+        '    path: n/b.md',
+        '    depends_on: [T-a]',
+        '  - id: T-a',
+        '    title: Alpha Updated',
+        '    path: n/alpha.md',
+        '    depends_on: []',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    // T-a's update — the removal of its dangling edge — will hit this lock.
+    const lock = new Lock(vault, alphaPath);
+    await lock.acquire();
+    let transcript: string;
+    try {
+      transcript = await capture(async () => {
+        await roadmapCommand({ from: yaml, yes: true });
+      });
+    } finally {
+      lock.release();
+    }
+
+    assert.strictEqual(Number(process.exitCode), 4, `the conflict still sets the conflict exit code:\n${transcript}`);
+    assert.ok(!fs.existsSync(path.join(vault, 'n', 'b.md')), 'the dependent note must not be created');
+    const alphaFm = parseFrontmatter(fs.readFileSync(alphaPath, 'utf8')).frontmatter;
+    assert.deepStrictEqual(alphaFm?.depends_on, ['T-b'], 'the failed note keeps its stored edge');
+    assert.match(transcript, /T-b/, `the skipped dependent must be named:\n${transcript}`);
+  });
+});

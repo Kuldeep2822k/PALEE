@@ -100,7 +100,16 @@ function inspectExistingNote(
   if (stat.isSymbolicLink() || !stat.isFile()) {
     return { stat, blocker: 'is not a regular file' };
   }
-  const relRealTarget = path.relative(resolvedVault, fs.realpathSync(targetPath));
+  // #655 — realpath can fail here when the file disappears between the lstat
+  // and the resolve. Left uncaught, that is a thrown batch instead of one
+  // blocked topic, which is the isolation the caller promises.
+  let realTarget: string;
+  try {
+    realTarget = fs.realpathSync(targetPath);
+  } catch (e: unknown) {
+    return { stat, blocker: `could not be inspected: ${(e as Error).message}` };
+  }
+  const relRealTarget = path.relative(resolvedVault, realTarget);
   if (
     path.isAbsolute(relRealTarget) ||
     relRealTarget === '..' ||
@@ -315,6 +324,27 @@ export async function importRoadmapTopics(
 ): Promise<void> {
   const { vaultPath, resolvedVault, topics, existingTopicsById } = input;
 
+  /**
+   * Effective dependency list for a roadmap topic: its declared list when the
+   * entry carries one, otherwise the edges its note already stores.
+   */
+  const declaredDepsOf = (topic: RoadmapTopic): string[] =>
+    topic.depends_on ?? existingTopicsById.get(topic.id)?.depends_on ?? [];
+
+  /**
+   * #655 — write topics that remove a stored edge first, then other updates,
+   * then creations. A pair like `T-a: remove the dangling edge to T-b` and
+   * `T-b: depends on T-a` must attempt the removal before the creation that
+   * would complete its loop; otherwise a failed removal lands a stored cycle.
+   */
+  const writeRank = (topic: RoadmapTopic): number => {
+    const stored = existingTopicsById.get(topic.id)?.depends_on ?? [];
+    const declared = declaredDepsOf(topic);
+    if (stored.some((dep) => !declared.includes(dep))) return 0;
+    return existingTopicsById.has(topic.id) ? 1 : 2;
+  };
+  const orderedTopics = [...topics].sort((a, b) => writeRank(a) - writeRank(b));
+
   // #267: a note this command cannot read keeps the edges it already carries, so
   // the declared graph has to still be acyclic with those edges in it before any
   // of this batch writes.
@@ -339,8 +369,35 @@ export async function importRoadmapTopics(
    */
   const finalIdByPath = new Map<string, string>();
   const writtenEdges: { from: string; to: string }[] = [];
+  /** Dependency lists this run has actually landed, by topic id (#655 cycle guard). */
+  const writtenStateById = new Map<string, string[]>();
 
-  for (const topic of topics) {
+  /**
+   * #655 — once any write has failed, the stored graph can deviate from the
+   * declared acyclic one (a failed update keeps its old edges). Before writing
+   * the next topic, ask whether the effective state would close a cycle; if so
+   * skip it rather than land a graph `palee validate` must repair. Independent
+   * topics still import, preserving the partial-import promise.
+   */
+  const closesCycleOnDisk = (candidateId: string, candidateDeps: string[]): boolean => {
+    const effective = new Map<string, TopicNode>();
+    for (const [id, existing] of existingTopicsById) {
+      effective.set(id, {
+        palee_id: id,
+        depends_on: writtenStateById.get(id) ?? existing.depends_on ?? [],
+        topic_mastery: 0,
+      });
+    }
+    for (const [id, deps] of writtenStateById) {
+      if (!effective.has(id)) {
+        effective.set(id, { palee_id: id, depends_on: deps, topic_mastery: 0 });
+      }
+    }
+    effective.set(candidateId, { palee_id: candidateId, depends_on: candidateDeps, topic_mastery: 0 });
+    return detectCyclesBounded(effective).cycles.length > 0;
+  };
+
+  for (const topic of orderedTopics) {
     const absolutePath = canonicalDeclaredPath(resolvedVault, topic.path);
 
     if (!isWithinVault(resolvedVault, absolutePath)) {
@@ -405,6 +462,17 @@ export async function importRoadmapTopics(
       // One composition for the pre-write graph check and this write, so the
       // bytes the check sized are the bytes that land.
       const { paleeData, updatedContent } = composeTopicWrite(input, topic, content, existingData);
+      const candidateDeps = Array.isArray(paleeData.depends_on)
+        ? paleeData.depends_on.filter((dep): dep is string => typeof dep === 'string')
+        : [];
+      if (failed > 0 && closesCycleOnDisk(topic.id, candidateDeps)) {
+        console.error(
+          `  - Failed ${sanitizeForDisplay(topic.id)} (${sanitizePathForDisplay(topic.path)}): ` +
+            'writing it would close a dependency cycle left by an earlier failed write'
+        );
+        failed++;
+        continue;
+      }
       // #565 P1-10 review: validation bounded the note that was there, not the note
       // this write produces. The pre-write graph check predicts this verdict from
       // the bytes on disk (`blockedWriteIds`), so reaching it means the note
@@ -430,9 +498,12 @@ export async function importRoadmapTopics(
         path.relative(resolvedVault, resolvedTargetPath).replace(/\\/g, '/'),
         topic.id
       );
-      const writtenDeps = Array.isArray(paleeData.depends_on) ? (paleeData.depends_on as unknown[]) : [];
+      const writtenDeps = Array.isArray(paleeData.depends_on)
+        ? (paleeData.depends_on as unknown[]).filter((dep): dep is string => typeof dep === 'string')
+        : [];
+      writtenStateById.set(topic.id, writtenDeps);
       for (const dep of writtenDeps) {
-        if (typeof dep === 'string') writtenEdges.push({ from: topic.id, to: dep });
+        writtenEdges.push({ from: topic.id, to: dep });
       }
     } catch (err: unknown) {
       const targetPath = topic.path;
