@@ -40,12 +40,12 @@ npm run check
 npm test
 ```
 
-`npm run check` runs typecheck, lint and the agent-guide gate. The full suite runs via `npm test`; its pretest hook builds `dist/` only when missing or stale.
+`npm run check` runs typecheck, lint and the agent-guide gate. On a clean checkout, the `npm test` pretest hook builds `dist/` before the full suite.
 
 Choose additional checks by task:
 
 - One engine test: `node --import tsx --test test/engine-sm2.test.ts`.
-- Coverage: use `npm run test:coverage` instead of running the full suite twice.
+- Coverage: use `npm run test:coverage` in place of `npm test`.
 - Docs site changes: use `npm ci` instead of the CLI-only install above, then run `npm run docs:build`.
 - Package contents: with current `dist/`, run `npm pack && node scripts/verify-tarball.js`. If the build is missing or stale, run `npm run build` first.
 

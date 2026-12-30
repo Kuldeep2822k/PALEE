@@ -21,7 +21,7 @@ npm run check
 npm test
 ```
 
-When those commands exit `0`, the clone is green. The `check` script runs typecheck, lint and the agent-guide gate. Before the full suite, the `pretest` hook builds `dist/` if it is missing or stale.
+When those commands exit `0`, the clone is green. The `check` script runs typecheck, lint and the agent-guide gate. On a clean checkout, the `npm test` pretest hook builds `dist/` before the full suite.
 
 For release-shaped changes — including build output, `package.json`, or anything shipped in the tarball — reuse the build from the passing tests:
 
