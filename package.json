@@ -1,11 +1,11 @@
 {
   "name": "@kuldeep2822k/palee",
-  "version": "1.2.1",
+  "version": "2.0.0",
   "description": "A smart, AI-powered study tracker that optimizes learning with spaced repetition and dependency-aware recommendations.",
   "homepage": "https://kuldeep2822k.github.io/PALEE/",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Kuldeep2822k/cli.git"
+    "url": "git+https://github.com/Kuldeep2822k/PALEE.git"
   },
   "main": "dist/src/index.js",
   "types": "dist/src/index.d.ts",

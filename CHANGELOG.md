@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-31
+
 ### Added
 
 - Run `palee config --help` to list configuration actions, or `palee config set-api-key --help` for that action's flags and input sources. Existing invocations still work. ([#692](https://github.com/Kuldeep2822k/PALEE/pull/692))
