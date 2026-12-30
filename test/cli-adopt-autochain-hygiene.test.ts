@@ -159,6 +159,47 @@ describe('CLI Adopt --auto-chain Integration (Issue #73, INV-46)', () => {
     );
   });
 
+  // #703 — Docsify navigation files (_navbar.md, _sidebar.md) are repo
+  // scaffolding; both batch modes must skip them as meta, while the
+  // unnumbered for-teachers.md sibling stays an eligible leaf.
+  test('Docsify navigation files are excluded from both batch adoption modes (#703)', () => {
+    const { vaultDir, configDir } = freshVault({
+      '01-foundations/01-setup.md': '# Setup\n\nStudy how the runtime works.\n',
+      '01-foundations/for-teachers.md': '# For Teachers\n\nInstructor-only classroom notes.\n',
+      '_navbar.md': '* [Home](/)\n',
+      '_sidebar.md': '* [Setup](01-foundations/01-setup.md)\n',
+      'CONTRIBUTING.md': '# Contributing\n\nHow to submit changes.\n',
+    });
+
+    const plain = runCLI(['adopt', '--all', '--dry-run', '--verbose'], configDir);
+    assert.strictEqual(plain.status, 0, plain.stdout + plain.stderr);
+    assert.match(plain.stdout, /Ready to Adopt:\s+2 notes/);
+    assert.match(plain.stdout, /Skipped \(meta\): 3 notes/);
+    for (const nav of ['_navbar.md', '_sidebar.md']) {
+      assert.match(plain.stdout, new RegExp(`! ${nav}`), `${nav} must be reported under repo-meta`);
+      assert.ok(!plain.stdout.includes(`+ ${nav}`), `${nav} must not be staged`);
+    }
+
+    const chained = runCLI(['adopt', '--all', '--dry-run', '--verbose', '--auto-chain'], configDir);
+    assert.strictEqual(chained.status, 0, chained.stdout + chained.stderr);
+    assert.match(chained.stdout, /Ready to Adopt:\s+2 notes/);
+    assert.match(chained.stdout, /Skipped \(meta\): 3 notes/);
+    assert.match(chained.stdout, /Backbone:\s+1 notes/);
+    assert.match(chained.stdout, /Leaves:\s+1 notes/, 'for-teachers.md stays a leaf');
+    for (const nav of ['_navbar.md', '_sidebar.md']) {
+      assert.match(chained.stdout, new RegExp(`! ${nav}`), `${nav} must be reported under repo-meta`);
+      assert.ok(!chained.stdout.includes(`+ ${nav}`), `${nav} must not be staged`);
+    }
+
+    const applied = runCLI(['adopt', '--all', '-y'], configDir);
+    assert.strictEqual(applied.status, 0, applied.stdout + applied.stderr);
+    assert.deepStrictEqual(
+      [...idToPath(vaultDir).values()].sort(),
+      ['01-foundations/01-setup.md', '01-foundations/for-teachers.md'],
+      'only the lesson and its unnumbered sibling are adopted'
+    );
+  });
+
   test('a plain batch skips README while --auto-chain keeps it as backbone', () => {
     const { configDir } = freshVault({
       'README.md': '# Course\n',

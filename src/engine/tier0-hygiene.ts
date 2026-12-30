@@ -72,6 +72,9 @@ export const REPO_META_STEMS: readonly string[] = [
   'sponsor',
   'translations',
   '_404',
+  // #703 — Docsify's per-directory navigation docs: repo scaffolding, never topics.
+  '_navbar',
+  '_sidebar',
   'agents',
   'cname',
   'index',
