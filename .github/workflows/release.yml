@@ -237,15 +237,22 @@ jobs:
           echo "Waiting for npm registry to propagate @kuldeep2822k/palee@$VERSION..."
           # v2.0.0 metadata was visible before its tarball. Retry the actual install.
           deadline=$((SECONDS + 900))
-          until timeout 60s npm install -g --prefer-online "@kuldeep2822k/palee@$VERSION"; do
-            remaining=$((deadline - SECONDS))
-            if (( remaining <= 0 )); then
-              echo "Failed to install @kuldeep2822k/palee@$VERSION within the retry window."
+          while true; do
+            started=$SECONDS
+            if timeout 60s npm install -g --prefer-online "@kuldeep2822k/palee@$VERSION"; then
+              break
+            fi
+            # A request started before the deadline may have missed a newly available tarball.
+            if (( started >= deadline )); then
+              echo "Failed to install @kuldeep2822k/palee@$VERSION after the final attempt."
               exit 1
             fi
-            delay=$((remaining < 15 ? remaining : 15))
-            echo "Install failed. Retrying in $delay seconds..."
-            sleep "$delay"
+            remaining=$((deadline - SECONDS))
+            if (( remaining > 0 )); then
+              delay=$((remaining < 15 ? remaining : 15))
+              echo "Install failed. Retrying in $delay seconds..."
+              sleep "$delay"
+            fi
           done
           echo "Successfully installed @kuldeep2822k/palee@$VERSION!"
 

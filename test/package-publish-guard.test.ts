@@ -102,23 +102,29 @@ describe('npm publish build guard (#336)', () => {
     const run = install.run ?? '';
     const windowSeconds = Number(run.match(/^deadline=\$\(\(SECONDS \+ (\d+)\)\)$/m)?.[1]);
     const installSeconds = Number(
-      run.match(/until timeout (\d+)s npm install -g --prefer-online "@kuldeep2822k\/palee@\$VERSION"; do/)?.[1],
+      run.match(/if timeout (\d+)s npm install -g --prefer-online "@kuldeep2822k\/palee@\$VERSION"; then/)?.[1],
     );
     assert.ok(windowSeconds >= 15 * 60, 'allow 15 minutes for the tarball to become available');
     assert.ok(installSeconds > 0 && installSeconds <= 60, 'bound each attempt');
     const jobSeconds = (smoke?.['timeout-minutes'] ?? 0) * 60;
-    assert.ok(jobSeconds - windowSeconds - installSeconds >= 180, 'leave time for setup and smoke checks');
+    // An attempt can straddle the deadline, followed by one final bounded install.
+    assert.ok(jobSeconds - windowSeconds - 2 * installSeconds >= 180, 'leave time for setup and smoke checks');
   });
 
   test('the retry deadline counts install time as well as sleeps', () => {
     const install = releaseJobs['smoke-test']?.steps?.find((step) => step.run?.includes('npm install -g'));
     assert.ok(install?.run);
     // Windows also ships a WSL launcher named bash.exe. Use the Bash bundled with Git.
-    const bash = process.platform === 'win32'
-      ? path.resolve(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../../bin/bash.exe')
-      : 'bash';
-    // Run the workflow step with a simulated clock. Each failed install consumes
-    // five seconds, so the last attempt starts at 900s after 45 waits of 15s.
+    let bash = 'bash';
+    if (process.platform === 'win32') {
+      const gitPath = execFileSync('git', ['--exec-path'], {
+        encoding: 'utf8',
+        timeout: CLI_SPAWN_TIMEOUT_MS,
+      });
+      bash = path.resolve(gitPath.trim(), '../../../bin/bash.exe');
+    }
+    // Five-second installs land on the deadline. With 25-second installs, the
+    // attempt starting at 880s finishes at 905s and must retry immediately.
     const fixture = [
       'unset SECONDS', // Reassigning after unset makes it an ordinary variable.
       'SECONDS=0',
@@ -126,19 +132,31 @@ describe('npm publish build guard (#336)', () => {
       'timeout() {',
       '  [[ "$*" == "60s npm install -g --prefer-online @kuldeep2822k/palee@2.0.0" ]] || exit 2',
       '  start=$SECONDS',
-      '  SECONDS=$((SECONDS + 5))',
+      '  SECONDS=$((SECONDS + INSTALL_SECONDS))',
       '  (( start >= READY_AT ))',
       '}',
       'sleep() { SECONDS=$((SECONDS + $1)); }',
       'trap \'echo "elapsed=$SECONDS"\' EXIT',
     ].join('\n');
     const command = fixture + '\n' + install.run;
-    for (const [readyAt, status, elapsed] of [[0, 0, 5], [900, 0, 905], [901, 1, 905]]) {
+    const cases = [
+      { installSeconds: 5, readyAt: 0, status: 0, elapsed: 5 },
+      { installSeconds: 5, readyAt: 900, status: 0, elapsed: 905 },
+      { installSeconds: 5, readyAt: 901, status: 1, elapsed: 905 },
+      { installSeconds: 25, readyAt: 900, status: 0, elapsed: 930 },
+      { installSeconds: 25, readyAt: 906, status: 1, elapsed: 930 },
+    ];
+    for (const { installSeconds, readyAt, status, elapsed } of cases) {
       const result = spawnSync(
         bash,
         ['--noprofile', '--norc', '-eo', 'pipefail', '-c', command],
         {
-          env: { ...process.env, VERSION: '2.0.0', READY_AT: String(readyAt) },
+          env: {
+            ...process.env,
+            VERSION: '2.0.0',
+            READY_AT: String(readyAt),
+            INSTALL_SECONDS: String(installSeconds),
+          },
           encoding: 'utf8',
           timeout: CLI_SPAWN_TIMEOUT_MS,
         },
