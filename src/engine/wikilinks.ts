@@ -86,6 +86,18 @@ function isEscapedAt(text: string, index: number): boolean {
   return backslashes % 2 === 1;
 }
 
+/** Index of the last occurrence of `token` that is not backslash-escaped. */
+function lastUnescapedIndex(text: string, token: string): number {
+  let found = -1;
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf(token, from);
+    if (at < 0) return found;
+    if (!isEscapedAt(text, at)) found = at;
+    from = at + 1;
+  }
+}
+
 /**
  * Extracts every well-formed wikilink from a line or block of text, in order.
  *
@@ -101,9 +113,11 @@ export function extractWikilinks(text: string): ParsedWikilink[] {
     while ((match = WIKILINK_GLOBAL.exec(text)) !== null) {
       // The global scan resumes inside `[[a[[b]]` and reports `[[b]]`, so a
       // well-formed tail of an unterminated link would still slip through.
-      // A match whose prefix still has an open `[[` is nested, not a link.
+      // A match whose prefix still has an open `[[` is nested, not a link —
+      // counting only unescaped delimiters, because `\[[` is literal text and
+      // used to hide the real link after it (#655).
       const prefix = text.slice(0, match.index);
-      if (prefix.lastIndexOf('[[') > prefix.lastIndexOf(']]')) {
+      if (lastUnescapedIndex(prefix, '[[') > lastUnescapedIndex(prefix, ']]')) {
         continue;
       }
       // `\[[Alpha]]` is an escaped bracket, not a link: it renders as literal

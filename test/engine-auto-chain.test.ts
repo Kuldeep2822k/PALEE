@@ -565,5 +565,18 @@ describe('Auto-Chain Engine (Issue #73, INV-46)', () => {
         'both forms in one line, each judged on its own parity'
       );
     });
+
+    // #655 — an escaped opener is literal text, not an open link: counting it as
+    // nesting discarded the live link that follows it.
+    it('ignores an escaped opener when checking for nesting (#655)', () => {
+      assert.deepStrictEqual(
+        extractWikilinks('\\[[ is a literal opener; see [[Alpha]]').map((l) => l.target),
+        ['Alpha']
+      );
+      assert.deepStrictEqual(
+        extractWikilinks('\\[[ [[Alpha]]').map((l) => l.target),
+        ['Alpha']
+      );
+    });
   });
 });
