@@ -15,7 +15,7 @@ description: "This page provides a technical guide for installing and configurin
 
 :::
 
-This page provides a technical guide for installing and configuring PALEE (Personal Active Learning & Evaluation Engine). It covers the global installation process, vault connection, and the configuration of AI providers.
+This page provides a technical guide for installing and configuring PALEE (Personal Active Learning & Evaluation Engine). It covers the global installation process, vault connection, and the configuration of AI providers. For the purpose behind those steps and how the layers fit together, see the [Overview](./01-0-overview.md).
 
 ## Installation
 

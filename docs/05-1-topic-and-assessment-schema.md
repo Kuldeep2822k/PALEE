@@ -18,7 +18,7 @@ description: "The PALEE system utilizes a structured data model to track learnin
 
 :::
 
-The PALEE system utilizes a structured data model to track learning progress, mastery levels, and spaced-repetition schedules for individual topics within a Markdown-based vault. This data is primarily stored as YAML frontmatter within each topic's Markdown file.
+The PALEE system utilizes a structured data model to track learning progress, mastery levels, and spaced-repetition schedules for individual topics within a Markdown-based vault. This data is primarily stored as YAML frontmatter within each topic's Markdown file. The shared TypeScript interfaces behind these fields are catalogued in [Data Model and Types](./05-0-data-model-and-types.md).
 
 ## 1. The Topic Interface
 

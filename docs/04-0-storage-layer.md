@@ -18,7 +18,7 @@ description: "The Storage Layer treats the Obsidian vault as the canonical sourc
 
 :::
 
-The Storage Layer is responsible for managing the Obsidian vault as the canonical source of truth [planning/storage_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/storage_design.md?plain=1) It ensures that all modifications to Markdown notes are safe, non-destructive, and conflict-aware. By treating the vault as a filesystem-based database, PALEE allows users to use their own editors (like Obsidian) while providing a robust interface for the engine core.
+The Storage Layer is responsible for managing the Obsidian vault as the canonical source of truth [planning/storage_design.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/storage_design.md?plain=1) It ensures that all modifications to Markdown notes are safe, non-destructive, and conflict-aware. By treating the vault as a filesystem-based database, PALEE allows users to use their own editors (like Obsidian) while providing a robust interface for the engine core. The frontmatter fields and session records it reads and writes are defined in [Data Model and Types](./05-0-data-model-and-types.md).
 
 ## The File-Safety Contract & Storage Isolation Layer
 

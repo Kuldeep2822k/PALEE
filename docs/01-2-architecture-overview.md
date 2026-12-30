@@ -132,9 +132,11 @@ sequenceDiagram
 
 ## Related documentation
 
-This page is the current-state overview. The two companion sets have different jobs:
+This page is the current-state overview. The related pages below have different jobs:
 
 - **[Application Layer](./02-5-application-layer.md)** and **[Curriculum Chaining](./02-6-curriculum-chaining.md)** — the use-case and batch-adoption boundaries this overview only names.
 - **[Validation Architecture](./04-5-validation-architecture.md)** and **[Safety Model](./04-6-safety-model.md)** — the collector/runner pipeline and the containment/OCC/lock limits.
+- **[Overview](./01-0-overview.md)** — the product-level introduction: what PALEE is for and how the layers map to code.
+- **[Data Model and Types](./05-0-data-model-and-types.md)** — the `src/types.ts` interfaces and union types every layer exchanges.
 - **[Deep architecture site](https://kuldeep2822k.github.io/palee-architecture/)** — the long-form, diagram-heavy treatment. It is explanatory, not the current-state reference.
 
