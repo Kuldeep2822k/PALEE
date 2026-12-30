@@ -28,6 +28,7 @@ const root = path.resolve(__dirname, '..');
  */
 describe('npm publish build guard (#336)', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as {
+    repository: { url: string };
     scripts: Record<string, string>;
   };
   const releasePath = path.join(root, '.github/workflows/release.yml');
@@ -35,10 +36,11 @@ describe('npm publish build guard (#336)', () => {
   const release = fs.readFileSync(releasePath, 'utf8');
   const packer = fs.readFileSync(path.join(root, 'scripts/pack-package.js'), 'utf8');
 
-  type Step = { run?: string; env?: Record<string, string>; shell?: string };
-  type Jobs = Record<string, { steps?: Step[] }>;
+  type Step = { run?: string; env?: Record<string, string>; shell?: string; if?: string };
+  type Jobs = Record<string, { steps?: Step[]; 'timeout-minutes'?: number }>;
 
-  const releaseJobs = (parseDocument(release).toJSON() as { jobs: Jobs }).jobs;
+  const workflow = parseDocument(release).toJSON() as { jobs: Jobs; env: Record<string, string> };
+  const releaseJobs = workflow.jobs;
   const ciJobs = (parseDocument(fs.readFileSync(ciPath, 'utf8')).toJSON() as { jobs: Jobs }).jobs;
 
   test('publishing rebuilds from source, then packs and verifies the tarball (#336, #565 P3-15)', () => {
@@ -82,6 +84,29 @@ describe('npm publish build guard (#336)', () => {
     assert.ok(packAt > -1, 'verify-and-pack invokes the pack helper');
     assert.ok(buildAt > -1, 'verify-and-pack builds from source');
     assert.ok(buildAt < packAt, 'and builds before packing it');
+  });
+
+  test('a repository rename stops the release until the npm publisher is updated', () => {
+    const repository = pkg.repository.url.replace(/^git\+https:\/\/github\.com\//, '').replace(/\.git$/, '');
+    assert.strictEqual(workflow.env.NPM_TRUSTED_REPOSITORY, repository);
+    const preflight = releaseJobs['verify-and-pack']?.steps?.[0];
+    assert.strictEqual(preflight?.if, 'github.repository != env.NPM_TRUSTED_REPOSITORY');
+    assert.match(preflight.run ?? '', /npm trusted publisher/);
+    assert.match(preflight.run ?? '', /^exit 1$/m);
+  });
+
+  test('Windows retries the actual install past the v2.0.0 tarball delay', () => {
+    const smoke = releaseJobs['smoke-test'];
+    const install = smoke?.steps?.find((step) => step.run?.includes('npm install -g'));
+    assert.strictEqual(install?.shell, 'bash');
+    const run = install.run ?? '';
+    assert.match(run, /if npm install -g --prefer-online "@kuldeep2822k\/palee@\$VERSION"; then/);
+    assert.match(run, /attempt <= max_attempts/);
+    const attempts = Number(run.match(/^max_attempts=(\d+)$/m)?.[1]);
+    const delay = Number(run.match(/^\s*sleep (\d+)$/m)?.[1]);
+    const waitSeconds = (attempts - 1) * delay;
+    assert.ok(waitSeconds >= 15 * 60, 'allow 15 minutes for the tarball to become available');
+    assert.ok(waitSeconds < (smoke?.['timeout-minutes'] ?? 0) * 60, 'leave time for the smoke checks');
   });
 
   test('the release job publishes the verified artifact, not the working tree', () => {

@@ -12,6 +12,10 @@ concurrency:
 
 permissions: {}
 
+env:
+  # Keep this independent of github.repository. A rename also needs a change in npm.
+  NPM_TRUSTED_REPOSITORY: Kuldeep2822k/PALEE
+
 jobs:
   verify-and-pack:
     name: Verify, Build & Pack Artifact
@@ -21,6 +25,12 @@ jobs:
       package-filename: ${{ steps.pack.outputs.filename }}
       version: ${{ steps.pack.outputs.version }}
     steps:
+      - name: Check npm trusted publisher repository
+        if: github.repository != env.NPM_TRUSTED_REPOSITORY
+        run: |
+          echo "::error::Repository changed. Update the npm trusted publisher for $GITHUB_REPOSITORY (release.yml, npm-release) and NPM_TRUSTED_REPOSITORY before releasing."
+          exit 1
+
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -159,12 +169,19 @@ jobs:
           fi
 
       - name: Publish to NPM Registry (OIDC)
+        id: publish
         if: steps.check-published.outputs.already_published != 'true'
         # #565 P1-06: declare the POSIX shell this line's `$PACKAGE_FILENAME` needs.
         shell: bash
         run: npm publish "$PACKAGE_FILENAME" --access public --provenance
         env:
           PACKAGE_FILENAME: ${{ needs.verify-and-pack.outputs.package-filename }}
+
+      - name: Explain npm authentication failures
+        if: failure() && steps.publish.outcome == 'failure'
+        run: |
+          echo "If npm reported ENEEDAUTH, check the trusted publisher for @kuldeep2822k/palee."
+          echo "Expected GitHub Actions repository $GITHUB_REPOSITORY, workflow release.yml, environment npm-release, with npm publish allowed."
 
   github-release:
     name: Create GitHub Release
@@ -196,7 +213,7 @@ jobs:
     name: Post-Release Smoke Test on Windows
     needs: [verify-and-pack, publish-npm]
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       # `npm install -g` delivers the published package, not the repository —
       # `scripts/smoke-installed.js` only exists here, so the job has to check
@@ -218,15 +235,20 @@ jobs:
           VERSION: ${{ needs.verify-and-pack.outputs.version }}
         run: |
           echo "Waiting for npm registry to propagate @kuldeep2822k/palee@$VERSION..."
-          for i in {1..30}; do
-            if npm install -g "@kuldeep2822k/palee@$VERSION"; then
+          # v2.0.0 metadata was visible before its tarball. Retry the actual install.
+          max_attempts=61
+          for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+            if npm install -g --prefer-online "@kuldeep2822k/palee@$VERSION"; then
               echo "Successfully installed @kuldeep2822k/palee@$VERSION!"
               exit 0
             fi
-            echo "NPM registry lag (attempt $i/30). Retrying in 10 seconds..."
-            sleep 10
+            if (( attempt == max_attempts )); then
+              break
+            fi
+            echo "Install attempt $attempt/$max_attempts failed. Retrying in 15 seconds..."
+            sleep 15
           done
-          echo "Failed to install @kuldeep2822k/palee@$VERSION after 5 minutes."
+          echo "Failed to install @kuldeep2822k/palee@$VERSION after $max_attempts attempts."
           exit 1
 
       - name: Verify Exact Version Match
