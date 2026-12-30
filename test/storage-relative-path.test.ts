@@ -39,16 +39,15 @@ function withVaultFixture(run: (vault: string, root: string) => void): void {
 }
 
 describe('relativeVaultPath: symlinked vault root (macOS temp-dir shape)', () => {
-  test('cleans up the first directory when later fixture setup fails', (t) => {
-    let fixtureRoot: string | undefined;
-    assert.throws(() => withVaultFixture((vault, root) => {
-      fixtureRoot = root;
-      // The regression guard itself must not leave a fixture behind if it fails.
-      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-      fs.mkdirSync(vault);
-    }), { code: 'EEXIST' });
-    assert.ok(fixtureRoot);
-    assert.strictEqual(fs.existsSync(fixtureRoot), false);
+  test('cleans up the temporary root if the vault directory cannot be created', (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-setup-collision-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    // Returning an owned, pre-seeded root makes the second allocation fail on disk.
+    fs.mkdirSync(path.join(root, 'vault'));
+    t.mock.method(fs, 'mkdtempSync', () => root, { times: 1 });
+
+    assert.throws(() => withVaultFixture(() => assert.fail('fixture setup should fail')), { code: 'EEXIST' });
+    assert.strictEqual(fs.existsSync(root), false);
   });
 
   test('symlinked root yields the same clean relative path as the direct root', () => {
