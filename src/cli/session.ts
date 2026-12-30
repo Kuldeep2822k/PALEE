@@ -16,6 +16,7 @@ import { ExitCode, exitCodeFor } from './exit-codes';
  * Manages learning sessions and session memory
  */
 
+import { MAX_NOTE_SOURCE_BYTES } from '../storage/source-cap';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -737,21 +738,42 @@ function findPendingCompletion(
  * nothing deleted on a guess. Interactive starts do not call this gate: their
  * menu must still offer Save/Discard/Resume for a session-end checkpoint.
  */
+function readDraftSnapshotForGate(vaultPath: string, draftPath: string): string | null {
+  try {
+    assertContainedInVault(vaultPath, draftPath);
+    // No-follow descriptor + fstat: a link, FIFO, device or oversized entry
+    // swapped in after the scan must not be followed, hung on or read whole.
+    const fd = fs.openSync(draftPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.size > MAX_NOTE_SOURCE_BYTES) return null;
+      const buffer = Buffer.allocUnsafe(MAX_NOTE_SOURCE_BYTES + 1);
+      let total = 0;
+      while (total < buffer.length) {
+        const read = fs.readSync(fd, buffer, total, buffer.length - total, null);
+        if (read === 0) break;
+        total += read;
+      }
+      if (total > MAX_NOTE_SOURCE_BYTES) return null;
+      return buffer.toString('utf8', 0, total);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (err: unknown) {
+    if (isContainmentError(err)) throw err;
+    return null;
+  }
+}
+
 function retireConsumedDraftLeftovers(vaultPath: string, draftPaths: string[]): string[] {
   if (draftPaths.length === 0) return draftPaths;
   const records: Array<{ path: string; fingerprint: string }> = [];
   for (const draftPath of draftPaths) {
-    try {
-      // Containment before the read: a checkpoint path can be swapped for a
-      // link after `getDrafts`, and this gate must not read through it.
-      assertContainedInVault(vaultPath, draftPath);
-      const content = fs.readFileSync(draftPath, 'utf8');
-      records.push({ path: draftPath, fingerprint: computeFingerprint(content) });
-    } catch (err: unknown) {
-      if (isContainmentError(err)) throw err;
-      // An unreadable draft has no provable revision; it stays unresolved so
-      // the existing refusal or menu path names it.
-    }
+    // An unreadable, linked, special or oversized draft has no provable
+    // revision; it stays unresolved so the refusal below names it.
+    const content = readDraftSnapshotForGate(vaultPath, draftPath);
+    if (content === null) continue;
+    records.push({ path: draftPath, fingerprint: computeFingerprint(content) });
   }
   if (records.length === 0) return draftPaths;
   const consumed = getConsumedDraftPaths(vaultPath, records, { strictRevision: true });

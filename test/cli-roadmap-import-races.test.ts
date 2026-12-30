@@ -169,4 +169,60 @@ describe('roadmap import isolates inspection races and never lands a cycle (#655
     assert.deepStrictEqual(alphaFm?.depends_on, ['T-b'], 'the failed note keeps its stored edge');
     assert.match(transcript, /T-b/, `the skipped dependent must be named:\n${transcript}`);
   });
+
+  test('a pure removal goes first and an unrelated topic still imports after it fails', async () => {
+    const dir = path.join(tempDir, 'occ-two-removals');
+    const vault = path.join(dir, 'vault');
+    fs.mkdirSync(path.join(vault, 'n'), { recursive: true });
+    saveConfig({ vaultPath: vault });
+
+    // T-a drops its dangling edge to T-x but adds T-b; T-b's pending write is
+    // the pure removal of T-b -> T-a. Writing T-a first and then failing T-b
+    // leaves T-a <-> T-b on disk.
+    const alphaPath = path.join(vault, 'n', 'alpha.md');
+    const bravoPath = path.join(vault, 'n', 'bravo.md');
+    fs.writeFileSync(alphaPath, note('T-a', 'Alpha', ['T-x']), 'utf8');
+    fs.writeFileSync(bravoPath, note('T-b', 'Bravo', ['T-a']), 'utf8');
+    const yaml = path.join(dir, 'roadmap.yaml');
+    fs.writeFileSync(
+      yaml,
+      [
+        'topics:',
+        '  - id: T-a',
+        '    title: Alpha Updated',
+        '    path: n/alpha.md',
+        '    depends_on: [T-b]',
+        '  - id: T-b',
+        '    title: Bravo Updated',
+        '    path: n/bravo.md',
+        '    depends_on: []',
+        '  - id: T-c',
+        '    title: Charlie',
+        '    path: n/charlie.md',
+        '    depends_on: []',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const lock = new Lock(vault, bravoPath);
+    await lock.acquire();
+    let transcript: string;
+    try {
+      transcript = await capture(async () => {
+        await roadmapCommand({ from: yaml, yes: true });
+      });
+    } finally {
+      lock.release();
+    }
+
+    assert.strictEqual(Number(process.exitCode), 4, `the conflict still sets the conflict exit code:\n${transcript}`);
+    const alphaFm = parseFrontmatter(fs.readFileSync(alphaPath, 'utf8')).frontmatter;
+    const bravoFm = parseFrontmatter(fs.readFileSync(bravoPath, 'utf8')).frontmatter;
+    assert.deepStrictEqual(alphaFm?.depends_on, ['T-x'], 'the edge-adding update must not land on a failed removal');
+    assert.deepStrictEqual(bravoFm?.depends_on, ['T-a'], 'the locked removal keeps its stored edge');
+    const charliePath = path.join(vault, 'n', 'charlie.md');
+    assert.strictEqual(fs.existsSync(charliePath), true, 'the unrelated topic still imports (partial import)');
+    assert.strictEqual(parseFrontmatter(fs.readFileSync(charliePath, 'utf8')).frontmatter?.palee_id, 'T-c');
+  });
 });

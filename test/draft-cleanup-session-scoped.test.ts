@@ -1549,4 +1549,43 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     );
     assert.strictEqual(fs.existsSync(draft), true, 'the locked draft is still kept');
   });
+
+  test('interactive start keeps the menu for a consumed leftover and Ignore keeps the draft (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-gate0006', 'T-scoped', minutesAgo(20));
+    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
+    writeCompletedNote(
+      'S-gate0006.md',
+      'S-gate0006',
+      `Draft checkpoint: DRAFT-S-gate0006.md [fingerprint: ${fingerprint}]`,
+      minutesAgo(10)
+    );
+
+    const realCreateInterface = readline.createInterface;
+    const inputStream = new PassThrough();
+    inputStream.write('i\n');
+    readline.createInterface = (() => realCreateInterface({ input: inputStream, output: new PassThrough() })) as typeof readline.createInterface;
+    try {
+      await sessionCommand('start', { interactive: true, topic: 'T-scoped' });
+    } finally {
+      readline.createInterface = realCreateInterface;
+      inputStream.end();
+    }
+
+    assert.strictEqual(process.exitCode, undefined, 'the interactive menu resolves the leftover');
+    assert.strictEqual(fs.existsSync(draft), true, 'the interactive gate must not delete the consumed draft');
+  });
+
+  test('non-interactive start refuses a draft refreshed after its marker and leaves it (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-gate0007', 'T-scoped', minutesAgo(20));
+    writeCompletedNote(
+      'S-gate0007.md',
+      'S-gate0007',
+      `Draft checkpoint: DRAFT-S-gate0007.md [fingerprint: ${'a'.repeat(64)}]`,
+      minutesAgo(10)
+    );
+
+    await sessionCommand('start', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, 2, 'a fingerprint mismatch is not proof the current revision was consumed');
+    assert.strictEqual(fs.existsSync(draft), true, 'the refreshed draft survives');
+  });
 });

@@ -348,12 +348,14 @@ function destinationCannotClose(balance: BracketBalance, text: string, start: nu
  * at or after it, and the next `)` at or after that.
  *
  * @remarks
- * The `<angle bracket>` branch of {@link readDestination} answers nothing from
- * paren depth — it ends at the first unescaped `>` and then wants a plain `)`
- * after it — which is why #263's balance table deliberately skipped it and left
+ * The `<angle bracket>` branch of {@link readDestination} ends at the first
+ * unescaped `>` and then validates the suffix (optional whitespace/title and the
+ * closing `)`) — #655 made a malformed suffix harmless and allowed whitespace
+ * before `)` — which is why #263's balance table deliberately skipped it and left
  * it on the walk (issue #287). Two suffix tables answer the same question in one
  * read per start, so a document of stray angle brackets costs one build instead of
- * one walk per `[`.
+ * one walk per `[`. They are a sound over-approximation: a missing `>` or a
+ * missing `)` after it still proves the angle branch cannot close.
  */
 interface AngleClosers {
   /** Index of the next candidate `>` at or after each position, `-1` when none */
@@ -391,9 +393,11 @@ function buildAngleClosers(text: string, counter: TocScanStats): AngleClosers {
     i++;
   }
 
-  // The `)` is *not* escape-filtered, because the branch looks for it with a plain
-  // `indexOf(')', close + 1)` after the `>`. Mirroring that exactly is the point:
-  // a tidier rule here would refuse to walk documents the walk closes successfully.
+  // The `)` is *not* escape-filtered: the tables act as a sound over-approximation
+  // of the suffix validator (some `)` exists after a `>`), so a bailout can happen
+  // only when no closing `)` can possibly satisfy the branch. Keeping the tie to
+  // the validator loose in this direction never changes a parsed link; tightening
+  // it would need the same suffix rules, not a simpler table.
   let nextGt = -1;
   let nextRp = -1;
   counter.steps += length; // backward pass: every character examined once

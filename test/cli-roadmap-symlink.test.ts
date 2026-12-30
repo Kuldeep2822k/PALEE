@@ -191,4 +191,20 @@ describe('the bound read refuses a path that changed after validation', () => {
       (fs as any).fstatSync = originalFstat;
     }
   });
+
+  test('the exact note cap stays valid and one byte more is refused (#655)', () => {
+    const exact = path.join(tempDir, 'exact.md');
+    const capped = path.join(tempDir, 'capped.md');
+    const cap = 512 * 1024;
+    fs.writeFileSync(exact, Buffer.alloc(cap, 'a'));
+    fs.writeFileSync(capped, Buffer.alloc(cap + 1, 'a'));
+
+    const exactContent = readBoundNote(exact, fs.lstatSync(exact));
+    assert.strictEqual(exactContent.length, cap, 'a note of exactly the cap is accepted');
+    assert.throws(
+      () => readBoundNote(capped, fs.lstatSync(capped)),
+      /Oversized source|read cap/,
+      'one byte past the cap is refused'
+    );
+  });
 });

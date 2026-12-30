@@ -21,3 +21,4 @@ An earlier attempt to gate this in the #611 round was reverted. It decided from 
 - Legacy vaults whose only consumption record is path-only still refuse at exit 2 and leave the draft; nothing is deleted on legacy evidence.
 - A draft refreshed after the consuming session wrote its marker no longer matches the exact fingerprint, so it survives and still blocks.
 - `getConsumedDraftPaths` gains an optional `strictRevision` mode; the default used by `session end`'s Tier-1 scan keeps its existing legacy fallback.
+- For machine consumers, a skipped Save reports the session it resolved to: `recoverDraft`'s `onSkip` callback carries the session id, and the interactive `--json` error envelope adds `draft_outcomes` naming each retained draft's reason and that session.

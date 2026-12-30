@@ -340,8 +340,13 @@ export async function importRoadmapTopics(
   const writeRank = (topic: RoadmapTopic): number => {
     const stored = existingTopicsById.get(topic.id)?.depends_on ?? [];
     const declared = declaredDepsOf(topic);
-    if (stored.some((dep) => !declared.includes(dep))) return 0;
-    return existingTopicsById.has(topic.id) ? 1 : 2;
+    const removes = stored.some((dep) => !declared.includes(dep));
+    const adds = declared.some((dep) => !stored.includes(dep));
+    // Pure removals first, then removals that also add: a write that drops an
+    // edge must run before any write that could complete a loop through it.
+    if (removes && !adds) return 0;
+    if (removes) return 1;
+    return existingTopicsById.has(topic.id) ? 2 : 3;
   };
   const orderedTopics = [...topics].sort((a, b) => writeRank(a) - writeRank(b));
 
@@ -394,7 +399,9 @@ export async function importRoadmapTopics(
       }
     }
     effective.set(candidateId, { palee_id: candidateId, depends_on: candidateDeps, topic_mastery: 0 });
-    return detectCyclesBounded(effective).cycles.length > 0;
+    // Only a cycle this write would join blocks it: an independent topic must
+    // still import when an unrelated pair is already stuck on a failed write.
+    return detectCyclesBounded(effective).cycles.some((cycle) => cycle.includes(candidateId));
   };
 
   for (const topic of orderedTopics) {
