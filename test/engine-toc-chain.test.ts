@@ -274,7 +274,9 @@ describe('TOC tier engine (PAL-205-C3)', () => {
           // The escaped `>` is data, so this destination never closes at all.
           ['[a](<b\\>)', []],
           ['[a](<<b.md>)', [{ raw: '<b.md', dest: '<b.md', skip: null }]],
-          ['[a](<b>.md)', [{ raw: 'b', dest: 'b', skip: null }]],
+          // #655: `.md` is neither whitespace, a title nor `)`, so this is not a
+          // link. The old walk advanced past the next `)` it could find anywhere.
+          ['[a](<b>.md)', []],
           // Spaces the author wrote inside the brackets are data; the trim that
           // removes them is `normalizeTocLink`'s, not the walk's.
           ['[a](<  spaced.md  >)', [{ raw: '  spaced.md  ', dest: 'spaced.md', skip: null }]],
@@ -335,7 +337,9 @@ describe('TOC tier engine (PAL-205-C3)', () => {
       assert.deepStrictEqual(destinations('[a](b(c) [d](e(f) [g](h.md)'), ['h.md']);
       assert.deepStrictEqual(destinations('[a](<b(c) [d](e.md)'), ['e.md']);
       assert.deepStrictEqual(destinations('[a](<b) [d](e.md)'), ['e.md']);
-      assert.deepStrictEqual(destinations('[a](<x> [b](c)'), ['x']);
+      // #655: `<x>` is followed by a space and another link, not a title or `)`;
+      // the malformed angle link no longer swallows `[b](c)`.
+      assert.deepStrictEqual(destinations('[a](<x> [b](c)'), ['c']);
       assert.deepStrictEqual(destinations('[a](f.md "t(1) x") [b](g.md)'), ['f.md', 'g.md']);
       assert.deepStrictEqual(destinations('[a](f.md "t(1) [b](g.md)'), ['g.md']);
       assert.deepStrictEqual(destinations(`${'[a](b(c) '.repeat(50)}[z](last.md)`), ['last.md']);
@@ -698,6 +702,34 @@ describe('TOC tier engine (PAL-205-C3)', () => {
       const [tocLink35] = extractTocLinks('[a](path.md "A Title")');
       assert.ok(tocLink35 !== undefined);
       assert.strictEqual(tocLink35.raw, 'path.md');
+    });
+
+    // #655 — an angle destination closes on `>` followed by `)` or a title, not
+    // on the next `)` anywhere in the document.
+    it('validates the suffix after an angle destination closes (#655)', () => {
+      const destinations = (text: string): (string | null)[] =>
+        extractTocLinks(text).map((l) => l.destination);
+      assert.deepStrictEqual(
+        destinations('[Bad](<bad.md>\n[Good](good.md)'),
+        ['good.md'],
+        'the malformed angle link must not swallow the next line\'s link'
+      );
+      assert.deepStrictEqual(destinations('[Bad](<bad.md> junk) [Good](good.md)'), ['good.md']);
+      assert.deepStrictEqual(destinations('[a](<b> "t") [c](d.md)'), ['b', 'd.md']);
+      assert.deepStrictEqual(destinations("[a](<b> 't')"), ['b']);
+      assert.deepStrictEqual(destinations('[a](<b> (t))'), ['b']);
+      assert.deepStrictEqual(destinations('[a](<b> )'), ['b']);
+    });
+
+    // #655 — whitespace-only text before `)` is an empty suffix, not a raw
+    // space in the destination; a real space in the destination stays refused.
+    it('accepts a whitespace-only suffix after a bare destination (#655)', () => {
+      assert.deepStrictEqual(extractTocLinks('[Good](good.md )').map((l) => l.destination), ['good.md']);
+      assert.deepStrictEqual(extractTocLinks('[Good](good.md\t)').map((l) => l.destination), ['good.md']);
+      const [bad] = extractTocLinks('[Bad](my note.md)');
+      assert.ok(bad !== undefined);
+      assert.strictEqual(bad.destination, null);
+      assert.strictEqual(bad.skip, 'unescaped-space');
     });
   });
 

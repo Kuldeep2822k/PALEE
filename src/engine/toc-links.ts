@@ -419,6 +419,60 @@ function angleCannotClose(closers: AngleClosers, start: number): boolean {
   return rp < 0;
 }
 
+/**
+ * Reads what must follow an angle destination's closing `>`: optional
+ * whitespace, an optional `"…"`, `'…'` or `(…)` title, optional whitespace, and
+ * the link's closing `)`.
+ *
+ * @param text - The document being scanned
+ * @param gt - Index of the closing `>`
+ * @param counter - Scan step accumulator
+ * @returns Index just after the closing `)`, or `null` when the suffix is not a
+ * valid link ending
+ *
+ * @remarks
+ * #655 — the branch this replaces advanced to the *next* `)` anywhere in the
+ * document, so `[Bad](<bad.md>` followed by another link consumed that link's
+ * `)` and swallowed it. CommonMark allows nothing between `>` and `)` but
+ * whitespace and at most one title, so anything else makes this destination
+ * malformed and lets the scanner continue to the next link.
+ */
+function readAngleSuffix(text: string, gt: number, counter: TocScanStats): number | null {
+  let j = gt + 1;
+  const skipWhitespace = (): void => {
+    while (j < text.length) {
+      const ch = text[j];
+      if (ch === undefined || !/\s/.test(ch)) break;
+      counter.steps++;
+      j++;
+    }
+  };
+  skipWhitespace();
+  if (text[j] === ')') {
+    counter.steps++;
+    return j + 1;
+  }
+  const open = text[j];
+  if (open !== '"' && open !== "'" && open !== '(') return null;
+  const close = open === '(' ? ')' : open;
+  j++;
+  for (; j < text.length; j++) {
+    counter.steps++;
+    const ch = text[j];
+    if (ch === '\\') {
+      j++;
+      continue;
+    }
+    if (ch === close) break;
+    if (open === '(' && ch === '(') return null;
+  }
+  if (j >= text.length) return null;
+  j++;
+  skipWhitespace();
+  if (text[j] !== ')') return null;
+  return j + 1;
+}
+
 interface RawDestination {
   /** Destination text without its delimiters */
   raw: string;
@@ -556,10 +610,9 @@ function readDestination(text: string, start: number, counter: TocScanStats): Ra
         continue;
       }
       if (ch === '>') {
-        const close = text.indexOf(')', i + 1);
-        counter.steps += probeSteps(text, close, i + 1);
-        if (close < 0) return null;
-        return { raw: out, next: close + 1 };
+        const after = readAngleSuffix(text, i, counter);
+        if (after === null) return null;
+        return { raw: out, next: after };
       }
       out += ch;
     }
@@ -610,7 +663,7 @@ function readDestination(text: string, start: number, counter: TocScanStats): Ra
         emit(ch);
         continue;
       }
-      if (sawSpace && !looksLikeTitle(afterSpace)) {
+      if (sawSpace && afterSpace.trim().length > 0 && !looksLikeTitle(afterSpace)) {
         // A bare destination may not contain a space: `[a](notes/my note.md)` is
         // not a link, and reading it as `notes/my` silently linked a different,
         // real note. Obsidian accepts the spelling, so it must be declined, not
