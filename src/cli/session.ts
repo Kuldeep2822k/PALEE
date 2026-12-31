@@ -17,6 +17,7 @@ import { ExitCode, exitCodeFor } from './exit-codes';
  */
 
 import { MAX_NOTE_SOURCE_BYTES } from '../storage/source-cap';
+import { readNoteSnapshot, RECOVERY_ENVELOPE_SLACK_BYTES } from '../storage/note-snapshot';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -743,59 +744,26 @@ function findPendingCompletion(
  * nothing deleted on a guess. Interactive starts do not call this gate: their
  * menu must still offer Save/Discard/Resume for a session-end checkpoint.
  */
-function readDraftSnapshotForGate(vaultPath: string, draftPath: string): string | null {
-  try {
-    assertContainedInVault(vaultPath, draftPath);
-    // lstat before open plus O_NOFOLLOW|O_NONBLOCK plus identity check: a FIFO,
-    // link or device swapped in after the scan must neither block open() nor be
-    // followed, and O_NONBLOCK is the only thing that keeps a FIFO open from
-    // hanging until a writer connects (O_NOFOLLOW is 0 on win32).
-    const before = fs.lstatSync(draftPath);
-    if (!before.isFile() || before.isSymbolicLink()) return null;
-    const openFlags =
-      fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
-    const fd = fs.openSync(draftPath, openFlags);
-    try {
-      const stat = fs.fstatSync(fd);
-      if (
-        !stat.isFile() ||
-        stat.size > MAX_NOTE_SOURCE_BYTES ||
-        stat.dev !== before.dev ||
-        stat.ino !== before.ino
-      ) {
-        return null;
-      }
-      const buffer = Buffer.allocUnsafe(MAX_NOTE_SOURCE_BYTES + 1);
-      let total = 0;
-      while (total < buffer.length) {
-        const read = fs.readSync(fd, buffer, total, buffer.length - total, null);
-        if (read === 0) break;
-        total += read;
-      }
-      if (total > MAX_NOTE_SOURCE_BYTES) return null;
-      return buffer.toString('utf8', 0, total);
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    // Includes a containment refusal (a link resolving outside the vault): the
-    // gate reads nothing and leaves the draft unresolved for the refusal below.
-    return null;
-  }
-}
-
 async function retireConsumedDraftLeftovers(vaultPath: string, draftPaths: string[]): Promise<string[]> {
   if (draftPaths.length === 0) return draftPaths;
   const records: Array<{ path: string; fingerprint: string }> = [];
+  let maxDraftBytes = 0;
   for (const draftPath of draftPaths) {
     // An unreadable, linked, special or oversized draft has no provable
     // revision; it stays unresolved so the refusal below names it.
-    const content = readDraftSnapshotForGate(vaultPath, draftPath);
-    if (content === null) continue;
-    records.push({ path: draftPath, fingerprint: computeFingerprint(content) });
+    const snapshot = readNoteSnapshot(vaultPath, draftPath);
+    if (snapshot === null) continue;
+    maxDraftBytes = Math.max(maxDraftBytes, snapshot.size);
+    records.push({ path: draftPath, fingerprint: computeFingerprint(snapshot.content) });
   }
   if (records.length === 0) return draftPaths;
-  const consumed = getConsumedDraftPaths(vaultPath, records, { strictRevision: true });
+  const consumed = getConsumedDraftPaths(vaultPath, records, {
+    strictRevision: true,
+    maxCandidateBytes: Math.max(
+      MAX_NOTE_SOURCE_BYTES,
+      maxDraftBytes + RECOVERY_ENVELOPE_SLACK_BYTES
+    ),
+  });
   if (consumed.size === 0) return draftPaths;
   const remaining = new Set(draftPaths);
   for (const record of records) {

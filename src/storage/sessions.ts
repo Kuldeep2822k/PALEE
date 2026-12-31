@@ -33,6 +33,7 @@ import { Lock } from './lock';
 import { relativeVaultPath } from './vault-walker';
 import { assertWithinDirectory, assertContainedInVault, containmentError } from './containment';
 import { getSessionsDir } from './palee-dirs';
+import { readNoteSnapshotResult } from './note-snapshot';
 import { isConfirmedSession, readHotMemory } from './hot-index';
 import { CompletedSessionRecord, FrontmatterResult } from '../types';
 
@@ -179,9 +180,23 @@ function loadSessions(
     let content: string;
     try {
       // The loader also reads drafts; a linked entry must surface as a read
-      // error, not be opened outside the vault.
-      assertContainedInVault(vaultPath, filePath);
-      content = fs.readFileSync(filePath, 'utf8');
+      // error, not be opened outside the vault. The shared snapshot reader
+      // applies the same contained, non-following regular-file and source-cap
+      // classification that draft recovery uses, so validation's read-failure
+      // rule reports candidates recovery would refuse.
+      const snapshotResult = readNoteSnapshotResult(vaultPath, filePath);
+      if (!snapshotResult.ok) {
+        sessions.push({
+          sessionId,
+          isDraft,
+          path: relPath,
+          filePath,
+          frontmatter: null,
+          readError: snapshotResult.reason,
+        });
+        continue;
+      }
+      content = snapshotResult.snapshot.content;
     } catch (err: unknown) {
       // Unreadable (locked mid-scan, deleted concurrently): the note
       // STAYS in the list with readError set — the collector threads
@@ -200,7 +215,7 @@ function loadSessions(
       continue;
     }
 
-    const { frontmatter, error } = parseFrontmatter(content);
+    const { frontmatter, error } = parseSessionNote(content);
     const loaded: LoadedSession = {
       sessionId,
       isDraft,

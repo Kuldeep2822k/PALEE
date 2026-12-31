@@ -17,6 +17,7 @@ An earlier attempt to gate this in the #611 round was reverted. It decided from 
 ## Consequences
 
 - A lock-skipped `session end` no longer wedges the next non-interactive `session start`: the consumed checkpoint's notes are saved first (reusing a marked session only when it contains them, otherwise as a new accepted duplicate) and the checkpoint is retired under its lock before the start proceeds.
+- Saving through `recoverDraft` preserves a markerless legacy active topic from `hot.md` (when no active-session marker exists) across its rebuild, so an automatic Save during an unqualified `session start` does not clear the active-topic state start still needs; the explicit Save path also reads legacy oversized drafts under a larger bounded recovery ceiling and recognizes the over-cap completion notes it writes on retry.
 - Interactive starts still show the recovery menu for a lock-retained session-end checkpoint, so the explicit Save path that stores the draft's notes (ADR-0038) remains available.
 - Legacy vaults whose only consumption record is path-only still refuse at exit 2 and leave the draft; nothing is deleted on legacy evidence.
 - A draft refreshed after the consuming session wrote its marker no longer matches the exact fingerprint, so it survives and still blocks.

@@ -1107,6 +1107,31 @@ describe('read-failure rule over the memory subsystem', () => {
     assert.match(draftIssue.message, /frontmatter parse error: mapping values are not allowed/);
   });
 
+  test('reports one recovery finding per draft when many candidates are unreadable (#655 review)', () => {
+    const drafts = Array.from({ length: 3 }, (_, index) => {
+      const id = `DRAFT-S-many000${index}`;
+      return makeSession({
+        sessionId: id,
+        isDraft: true,
+        frontmatter: draftFrontmatter(id, 'T-topic'),
+      });
+    });
+    const candidates = Array.from({ length: 5 }, (_, index) =>
+      makeSession({
+        sessionId: `S-2026010${index}T000000-0000000${index}`,
+        frontmatter: null,
+        parseError: `broken candidate ${index}`,
+      })
+    );
+    const issues = readFailureRule.run(makeContext({ sessions: [...drafts, ...candidates] }));
+    const draftIssues = issues.filter((issue) => issue.message.includes('Draft checkpoint'));
+    assert.strictEqual(draftIssues.length, 3, 'one warning per draft, never a draft×candidate cross product');
+    for (const issue of draftIssues) {
+      assert.match(issue.message, /5 candidate session notes could not be read/);
+      assert.match(issue.message, /and 2 more/);
+    }
+  });
+
   test('a draft with no unreadable candidate session gets no recovery finding (#655)', () => {
     const draftId = 'DRAFT-S-20260912T100000-abcd';
     const draft = makeSession({

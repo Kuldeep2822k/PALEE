@@ -70,6 +70,14 @@ by a grace window rather than an unsafe immediate reclaim. See
   resolves a topic by id can answer "No topic found" instead of naming the cap.
   `palee migrate --fix` re-reads a schema-less note to rewrite it, so a file that
   grew past the cap after the scan is still migrated.
+- Note/session snapshot reads used by draft recovery, the session-start gate and
+  `loadSessions` go through a contained, non-following descriptor reader
+  (`lstat` regular non-symlink, `O_NOFOLLOW|O_NONBLOCK`, `dev`/`ino` identity
+  check, descriptor-sized bounded buffer). Automatic recovery and validation use
+  the 512 KiB `MAX_NOTE_SOURCE_BYTES`; an explicit Save may read legacy draft
+  checkpoints up to `MAX_RECOVERY_SOURCE_BYTES` (8 MiB) and candidate evidence up
+  to the draft's byte size plus 8 KiB envelope slack, so a near-cap draft's
+  over-cap completion note is still recognized on retry.
 - `hot.md` is bounded to **250 words** (`MAX_HOT_WORDS`); it is a derived view,
   rebuilt from canonical sessions, never a second source of truth.
 - `index.md` is derived and rebuildable; deleting it is a legal state.

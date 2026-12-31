@@ -74,32 +74,55 @@ export const readFailureRule: ValidationRule = {
     }));
     // #655 — draft recovery scans completed session notes to decide whether a
     // checkpoint was already consumed. A candidate that cannot be read (or
-    // parsed) makes that decision unprovable, so surface the draft explicitly
-    // instead of leaving it silently unmatched.
+    // parsed) makes that decision unprovable, but the finding is per affected
+    // draft, not per (draft, candidate) pair: a hostile vault can plant D
+    // drafts and M broken candidates by filename alone, and a cross product
+    // would allocate D×M warning objects before printing.
     const unreadableCandidates = context.sessions.filter(
       (session) =>
         !session.isDraft && (session.readError !== undefined || session.parseError !== undefined)
     );
-    const draftRecoveryFailures =
-      unreadableCandidates.length === 0
-        ? []
-        : context.sessions
-            .filter((session) => session.isDraft)
-            .flatMap((draft) =>
-              unreadableCandidates.map((candidate) => {
-                const reason =
-                  candidate.readError !== undefined
-                    ? candidate.readError
-                    : `frontmatter parse error: ${String(candidate.parseError)}`;
-                return {
-                  ruleId: 'read-failure' as const,
-                  severity: 'warning' as const,
-                  message: `Draft checkpoint ${draft.path}: candidate session ${candidate.path} could not be read (${reason}); recovery cannot prove whether this draft was already consumed`,
-                  file: draft.path,
-                  details: { draft: draft.path, candidate: candidate.path, reason },
-                };
-              })
-            );
+    const draftRecoveryFailures: Array<{
+      ruleId: 'read-failure';
+      severity: 'warning';
+      message: string;
+      file: string;
+      details: Record<string, unknown>;
+    }> = [];
+    const firstUnreadable = unreadableCandidates[0];
+    if (firstUnreadable !== undefined) {
+      const reasonOf = (candidate: typeof firstUnreadable): string =>
+        candidate.readError !== undefined
+          ? candidate.readError
+          : `frontmatter parse error: ${String(candidate.parseError)}`;
+      const candidateSummary =
+        unreadableCandidates.length === 1
+          ? `candidate session ${firstUnreadable.path} could not be read (${reasonOf(firstUnreadable)})`
+          : `${unreadableCandidates.length} candidate session notes could not be read (` +
+            unreadableCandidates
+              .slice(0, 3)
+              .map((candidate) => `${candidate.path}: ${reasonOf(candidate)}`)
+              .join('; ') +
+            (unreadableCandidates.length > 3
+              ? `; and ${unreadableCandidates.length - 3} more`
+              : '') +
+            ')';
+      for (const draft of context.sessions) {
+        if (!draft.isDraft) continue;
+        draftRecoveryFailures.push({
+          ruleId: 'read-failure',
+          severity: 'warning',
+          message: `Draft checkpoint ${draft.path}: ${candidateSummary}; recovery cannot prove whether this draft was already consumed`,
+          file: draft.path,
+          details: {
+            draft: draft.path,
+            candidate_count: unreadableCandidates.length,
+            first_candidate: firstUnreadable.path,
+            first_reason: reasonOf(firstUnreadable),
+          },
+        });
+      }
+    }
     return [...noteFailures, ...sessionFailures, ...componentFailures, ...draftRecoveryFailures].sort((a, b) =>
       compareCodeUnits(a.file ?? '', b.file ?? '')
     );

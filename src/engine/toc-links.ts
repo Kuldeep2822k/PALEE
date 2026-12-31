@@ -470,45 +470,51 @@ function readAngleSuffix(
   counter: TocScanStats,
   original: string
 ): number | null {
-  let j = gt + 1;
-  const skipWhitespace = (): boolean => {
+  const skipWhitespace = (from: number): number => {
+    let j = from;
     while (j < text.length) {
       const ch = text[j];
       if (ch === undefined || !/\s/.test(ch)) break;
       // A space inserted by stripUnfollowableMarkup is a masked code span or
-      // HTML comment, not whitespace the author wrote — that is an invalid
-      // suffix, not an empty one (#655 review).
-      if (original[j] !== ch) return false;
+      // HTML comment, not whitespace the author wrote — invalid outside a title.
+      if (original[j] !== ch) return -1;
       counter.steps++;
       j++;
     }
-    return true;
+    return j;
   };
-  if (!skipWhitespace()) return null;
+  let j = gt + 1;
+  j = skipWhitespace(j);
+  if (j < 0) return null;
   if (text[j] === ')') {
     counter.steps++;
     return j + 1;
   }
-  const open = text[j];
+  // The opening title delimiter itself cannot be masked markup.
+  if (original[j] !== text[j]) return null;
+  const open = original[j];
   if (open !== '"' && open !== "'" && open !== '(') return null;
   const close = open === '(' ? ')' : open;
-  j++;
-  for (; j < text.length; j++) {
+  // Parse the delimited title from the original text: backticks and
+  // comment-like text inside a valid quoted title are literal title data, not
+  // masked markup to reject.
+  let k = j + 1;
+  for (; k < original.length; k++) {
     counter.steps++;
-    const ch = text[j];
-    if (original[j] !== ch) return null;
+    const ch = original[k];
     if (ch === '\\') {
-      j++;
+      k++;
       continue;
     }
     if (ch === close) break;
     if (open === '(' && ch === '(') return null;
   }
-  if (j >= text.length) return null;
-  j++;
-  if (!skipWhitespace()) return null;
-  if (text[j] !== ')') return null;
-  return j + 1;
+  if (k >= original.length) return null;
+  k++;
+  k = skipWhitespace(k);
+  if (k < 0) return null;
+  if (text[k] !== ')') return null;
+  return k + 1;
 }
 
 interface RawDestination {
@@ -581,9 +587,10 @@ function keepsEscapeMark(next: string): boolean {
  * that prefix as a title accepted `[a](notes/my "one" "two")` and wrote an ordering
  * edge onto `notes/my` — the same class #262 refuses, one step later. The closing
  * delimiter must therefore be the last character with no unescaped copy of either
- * delimiter before it. A title whose own quote was escaped is indistinguishable
- * here, because the scanner resolves those first: such a destination is declined as
- * `unescaped-space`, never truncated.
+ * delimiter before it. Callers pass the **original** suffix text (not the masked
+ * scan), so backslash-escaped delimiters stay visible here rather than having been
+ * resolved first; a masked span expanding into an unescaped delimiter is still not a
+ * title and is declined as `unescaped-space`, never truncated.
  */
 function looksLikeTitle(rest: string): boolean {
   const t = rest.trim();
@@ -672,6 +679,8 @@ function readDestination(
   let sawSpace = false;
   /** True when the suffix contains characters inserted by stripUnfollowableMarkup. */
   let maskedSuffix = false;
+  /** Index where the suffix after the bare destination starts (first whitespace). */
+  let suffixStart = -1;
   const emit = (ch: string): void => {
     if (sawSpace) afterSpace += ch;
     else out += ch;
@@ -715,14 +724,17 @@ function readDestination(
       }
       if (
         sawSpace &&
-        (maskedSuffix || (afterSpace.trim().length > 0 && !looksLikeTitle(afterSpace)))
+        !looksLikeTitle(original.slice(suffixStart, i)) &&
+        (maskedSuffix || afterSpace.trim().length > 0)
       ) {
         // A bare destination may not contain a space: `[a](notes/my note.md)` is
         // not a link, and reading it as `notes/my` silently linked a different,
         // real note. Obsidian accepts the spelling, so it must be declined, not
         // truncated — `<angle brackets>` and `%20` are the ways to mean a space.
         // A suffix of genuine spaces/tabs is empty; masked code spans or HTML
-        // comments becoming spaces are not (#655 review).
+        // comments becoming spaces are not. A valid delimited title is parsed
+        // from the original text, so literal backticks/comment-like text inside
+        // its quotes are not rejected as masked markup.
         // `raw` is the whole text as written (`text.slice`), never `out`: a skip
         // is reported to the author, and `notes/my` is a path they did not type.
         return { raw: text.slice(start, i), next: i + 1, skip: 'unescaped-space' };
@@ -733,6 +745,7 @@ function readDestination(
       // Optional `"title"` follows whitespace; keep scanning for the paren that
       // actually closes the link, since a title may carry balanced parens.
       sawSpace = true;
+      suffixStart = i;
       if (original[i] !== ch) maskedSuffix = true;
       continue;
     }

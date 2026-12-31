@@ -761,14 +761,23 @@ describe('TOC tier engine (PAL-205-C3)', () => {
         extractTocLinks('[Bad](<bad.md> <!-- not a title -->) [Good](good.md)').map((l) => l.destination),
         ['good.md']
       );
-      // Masked markup inside an angle title is invalid too, not just in bare whitespace.
+      // Literal backticks/comment-like text inside a valid quoted title are title
+      // data, not masked markup; both forms keep the link (CodeRabbit review).
+      assert.deepStrictEqual(
+        extractTocLinks('[Intro](intro.md "Use `git`") [Good](good.md)').map((l) => l.destination),
+        ['intro.md', 'good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks('[Intro](intro.md "Use <!--x-->") [Good](good.md)').map((l) => l.destination),
+        ['intro.md', 'good.md']
+      );
       assert.deepStrictEqual(
         extractTocLinks('[Bad](<bad.md> "ti`x`tle") [Good](good.md)').map((l) => l.destination),
-        ['good.md']
+        ['bad.md', 'good.md']
       );
       assert.deepStrictEqual(
         extractTocLinks('[Bad](<bad.md> "ti<!--x-->tle") [Good](good.md)').map((l) => l.destination),
-        ['good.md']
+        ['bad.md', 'good.md']
       );
       // Masked markup directly after a bare destination (no genuine space) and a
       // multiline HTML-comment suffix are both refused, not read as empty space.
@@ -780,6 +789,38 @@ describe('TOC tier engine (PAL-205-C3)', () => {
         extractTocLinks(['[Bad](bad.md <!-- x', 'y -->) [Good](good.md)'].join(String.fromCharCode(10)))
           .map((l) => l.destination ?? l.skip),
         ['unescaped-space', 'good.md']
+      );
+      // Masked markup before/after a title, or masking a closing quote inside a
+      // title, must be rejected: proves the checks read the original suffix/scan
+      // the original title rather than the already-blanked text.
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](bad.md `x` "title") [Good](good.md)').map((l) => l.destination ?? l.skip),
+        ['unescaped-space', 'good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](bad.md "title" `x`) [Good](good.md)').map((l) => l.destination ?? l.skip),
+        ['unescaped-space', 'good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](bad.md "x `"` y") [Good](good.md)').map((l) => l.destination ?? l.skip),
+        ['unescaped-space', 'good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](<b> "x <!-- " --> y") [Good](good.md)').map((l) => l.destination),
+        ['good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](<b> "x `"` y") [Good](good.md)').map((l) => l.destination),
+        ['good.md']
+      );
+      // Single-quote and parenthesised titles with literal masked text stay valid.
+      assert.deepStrictEqual(
+        extractTocLinks("[a](b.md 'Use `git`') [c](d.md)").map((l) => l.destination),
+        ['b.md', 'd.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks("[a](<b.md> 'Use `git`') [c](<d.md> (Use `git`))").map((l) => l.destination),
+        ['b.md', 'd.md']
       );
       // Genuine trailing spaces and tabs stay valid.
       assert.deepStrictEqual(extractTocLinks('[a](<b.md>   ) [c](d.md )').map((l) => l.destination), ['b.md', 'd.md']);
