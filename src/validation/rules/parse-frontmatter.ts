@@ -72,7 +72,35 @@ export const readFailureRule: ValidationRule = {
       file: error.path,
       details: { readError: error.readError },
     }));
-    return [...noteFailures, ...sessionFailures, ...componentFailures].sort((a, b) =>
+    // #655 — draft recovery scans completed session notes to decide whether a
+    // checkpoint was already consumed. A candidate that cannot be read (or
+    // parsed) makes that decision unprovable, so surface the draft explicitly
+    // instead of leaving it silently unmatched.
+    const unreadableCandidates = context.sessions.filter(
+      (session) =>
+        !session.isDraft && (session.readError !== undefined || session.parseError !== undefined)
+    );
+    const draftRecoveryFailures =
+      unreadableCandidates.length === 0
+        ? []
+        : context.sessions
+            .filter((session) => session.isDraft)
+            .flatMap((draft) =>
+              unreadableCandidates.map((candidate) => {
+                const reason =
+                  candidate.readError !== undefined
+                    ? candidate.readError
+                    : `frontmatter parse error: ${String(candidate.parseError)}`;
+                return {
+                  ruleId: 'read-failure' as const,
+                  severity: 'warning' as const,
+                  message: `Draft checkpoint ${draft.path}: candidate session ${candidate.path} could not be read (${reason}); recovery cannot prove whether this draft was already consumed`,
+                  file: draft.path,
+                  details: { draft: draft.path, candidate: candidate.path, reason },
+                };
+              })
+            );
+    return [...noteFailures, ...sessionFailures, ...componentFailures, ...draftRecoveryFailures].sort((a, b) =>
       compareCodeUnits(a.file ?? '', b.file ?? '')
     );
   },

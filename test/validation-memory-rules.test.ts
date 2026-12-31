@@ -1071,4 +1071,50 @@ describe('read-failure rule over the memory subsystem', () => {
       'z.md',
     ]);
   });
+
+  // #655 — an unreadable/unparseable candidate completed session leaves draft
+  // recovery unable to prove consumption; validate names the draft affected.
+  test('reports a draft whose candidate completed session cannot be read (#655)', () => {
+    const draftId = 'DRAFT-S-20260912T100000-abcd';
+    const draft = makeSession({
+      sessionId: draftId,
+      isDraft: true,
+      frontmatter: draftFrontmatter(draftId, 'T-topic'),
+    });
+    const unreadable = makeSession({ frontmatter: null, readError: 'EBUSY: locked' });
+    const issues = readFailureRule.run(makeContext({ sessions: [draft, unreadable] }));
+    const draftIssue = issues.find(
+      (issue) => issue.file === draft.path && issue.message.includes('Draft checkpoint')
+    );
+    assert.ok(draftIssue !== undefined, 'the draft must get a recovery finding');
+    assert.strictEqual(draftIssue.ruleId, 'read-failure');
+    assert.strictEqual(draftIssue.severity, 'warning');
+    assert.match(draftIssue.message, /could not be read \(EBUSY: locked\)/);
+    assert.match(draftIssue.message, /DRAFT-S-20260912T100000-abcd\.md/);
+  });
+
+  test('reports a draft whose candidate completed session has a parse error (#655)', () => {
+    const draftId = 'DRAFT-S-20260912T100000-abcd';
+    const draft = makeSession({
+      sessionId: draftId,
+      isDraft: true,
+      frontmatter: draftFrontmatter(draftId, 'T-topic'),
+    });
+    const malformed = makeSession({ frontmatter: null, parseError: 'mapping values are not allowed' });
+    const issues = readFailureRule.run(makeContext({ sessions: [draft, malformed] }));
+    const draftIssue = issues.find((issue) => issue.message.includes('Draft checkpoint'));
+    assert.ok(draftIssue !== undefined, 'a malformed candidate also makes consumption unprovable');
+    assert.match(draftIssue.message, /frontmatter parse error: mapping values are not allowed/);
+  });
+
+  test('a draft with no unreadable candidate session gets no recovery finding (#655)', () => {
+    const draftId = 'DRAFT-S-20260912T100000-abcd';
+    const draft = makeSession({
+      sessionId: draftId,
+      isDraft: true,
+      frontmatter: draftFrontmatter(draftId, 'T-topic'),
+    });
+    const issues = readFailureRule.run(makeContext({ sessions: [draft, makeSession()] }));
+    assert.strictEqual(issues.length, 0);
+  });
 });

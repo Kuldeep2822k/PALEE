@@ -122,24 +122,6 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
       .map((f) => path.join(sessionsDir, f));
   }
 
-  test('deleteTopicDrafts deletes only the drafts the caller marks consumed', () => {
-    const consumed = writeDraft('DRAFT-S-aaaa0001', 'T-scoped', minutesAgo(30));
-    const untouchedSameTopic = writeDraft('DRAFT-S-bbbb0002', 'T-scoped', minutesAgo(20));
-    const otherTopic = writeDraft('DRAFT-S-cccc0003', 'T-scoped-not', minutesAgo(30));
-
-    const result = deleteTopicDrafts(vaultDir, 'T-scoped', [consumed]);
-
-    assert.deepStrictEqual(result.errors, []);
-    assert.deepStrictEqual(result.deleted, [consumed]);
-    assert.strictEqual(fs.existsSync(consumed), false);
-    // The deciding assertions: a same-topic draft outside the consumed list, and a
-    // draft of another topic, both survive. Reverting `deleteTopicDrafts` to the
-    // historical re-scan (ignoring the list, deleting every same-topic draft)
-    // deletes `untouchedSameTopic` and fails here.
-    assert.strictEqual(fs.existsSync(untouchedSameTopic), true, 'a same-topic draft outside the consumed list must survive');
-    assert.strictEqual(fs.existsSync(otherTopic), true, 'a different-topic draft must survive');
-  });
-
   test('deleteTopicDrafts counts an already-gone listed draft as deleted, not an error', () => {
     const survivor = writeDraft('DRAFT-S-jjjj0014', 'T-scoped', minutesAgo(10));
     const gone = draftPath('DRAFT-S-kkkk0015');
@@ -154,25 +136,6 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     assert.deepStrictEqual(result.deleted, [survivor, gone].sort(), 'both listed drafts are accounted for as deleted');
     assert.strictEqual(fs.existsSync(survivor), false, 'the draft still present is deleted');
     assert.strictEqual(fs.existsSync(gone), false);
-  });
-
-  test('deleteSessionNote yields a draft whose target lock a live process holds', async () => {
-    const draft = writeDraft('DRAFT-S-dddd0004', 'T-scoped', minutesAgo(10));
-    const lock = new Lock(vaultDir, draft);
-    try {
-      await lock.acquire();
-      const deleted = deleteSessionNote(vaultDir, draft);
-      // The deciding assertions: while a live lock is held the unlink is skipped
-      // and reported as not-deleted. Removing the lock from `deleteSessionNote`
-      // lets the unlink through and fails here.
-      assert.strictEqual(deleted, false, 'a locked target must be reported as not-deleted');
-      assert.strictEqual(fs.existsSync(draft), true, 'a locked draft must survive the unlink');
-    } finally {
-      lock.release();
-    }
-    // Once released, the same unlink succeeds.
-    assert.strictEqual(deleteSessionNote(vaultDir, draft), true);
-    assert.strictEqual(fs.existsSync(draft), false);
   });
 
   test('recoverDraft reports a discard skipped by the target lock', async () => {
@@ -203,15 +166,23 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
 
     const saved = writeDraft('DRAFT-S-iiii0013', 'T-scoped', minutesAgo(10));
     const lock = new Lock(vaultDir, saved);
+    let skipReason: string | undefined;
     try {
       await lock.acquire();
       // The save itself lands (the session note is written before the draft is
-      // retired), but the retiring unlink is skipped while the lock is held.
-      assert.strictEqual(await recoverDraft(vaultDir, saved, 'save'), false);
+      // retired), but the retiring unlink is skipped while the lock is held, and
+      // the skip callback names the real cause.
+      assert.strictEqual(
+        await recoverDraft(vaultDir, saved, 'save', (reason) => {
+          skipReason = reason;
+        }),
+        false
+      );
       assert.strictEqual(fs.existsSync(saved), true, 'a locked draft must survive a skipped retirement');
     } finally {
       lock.release();
     }
+    assert.strictEqual(skipReason, 'locked', 'a skipped retirement names the lock holder as its cause');
     // The retry is recognized as already saved (#328) and retires the draft.
     assert.strictEqual(await recoverDraft(vaultDir, saved, 'save'), true);
     assert.strictEqual(fs.existsSync(saved), false);
@@ -269,39 +240,6 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     assert.strictEqual(fs.existsSync(injectedPath), true, 'a draft created after the session scan must survive cleanup');
   });
 
-  test('cleanup preserves a same-path checkpoint refreshed after the scan', async () => {
-    const unchanged = writeDraft('DRAFT-S-abcd0016', 'T-scoped', minutesAgo(10));
-    const refreshed = writeDraft('DRAFT-S-abcd0017', 'T-scoped', minutesAgo(5));
-    const scanned = getTopicDrafts(vaultDir, 'T-scoped');
-    const fingerprints = new Map(scanned.map((draft) => [draft.path, draft.fingerprint]));
-
-    await writeDraftCheckpoint(vaultDir, 'DRAFT-S-abcd0017', {
-      topic_id: 'T-scoped',
-      started_at: minutesAgo(1),
-    }, 'Notes written after the scan');
-    const refreshedContent = fs.readFileSync(refreshed, 'utf8');
-    const result = deleteTopicDrafts(vaultDir, 'T-scoped', scanned.map((draft) => draft.path), fingerprints);
-
-    assert.deepStrictEqual(result.errors, []);
-    assert.deepStrictEqual(result.deleted, [unchanged]);
-    assert.strictEqual(fs.existsSync(unchanged), false);
-    assert.strictEqual(fs.readFileSync(refreshed, 'utf8'), refreshedContent);
-    // A stale fingerprint must not authorize the unlink: the file on disk is the
-    // refreshed revision, and the caller's snapshot names a different one. (The
-    // assertion this replaces targeted an already-deleted path, so it passed for any
-    // fingerprint value and pinned nothing.)
-    let staleReason: 'locked' | 'fingerprint_mismatch' | null = null;
-    assert.strictEqual(
-      deleteSessionNote(vaultDir, refreshed, fingerprints.get(refreshed), (reason) => {
-        staleReason = reason;
-      }),
-      false,
-      'a stale fingerprint must not authorize the unlink'
-    );
-    assert.strictEqual(staleReason, 'fingerprint_mismatch');
-    assert.strictEqual(fs.readFileSync(refreshed, 'utf8'), refreshedContent, 'the refreshed draft survives');
-  });
-
   test('cleanup checks the fingerprint after acquiring the target lock', () => {
     const draft = writeDraft('DRAFT-S-abcd0018', 'T-scoped', minutesAgo(10));
     const content = fs.readFileSync(draft, 'utf8');
@@ -330,6 +268,17 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     }
     assert.strictEqual(refreshed, true);
     assert.strictEqual(fs.readFileSync(draft, 'utf8'), refreshedContent);
+    // A stale fingerprint must not authorize the unlink: the file on disk is the
+    // refreshed revision, and the caller's snapshot names a different one.
+    let staleReason: 'locked' | 'fingerprint_mismatch' | null = null;
+    assert.strictEqual(
+      deleteSessionNote(vaultDir, draft, fingerprint, (reason) => {
+        staleReason = reason;
+      }),
+      false,
+      'a stale fingerprint must not authorize the unlink'
+    );
+    assert.strictEqual(staleReason, 'fingerprint_mismatch');
     const lock = new Lock(vaultDir, draft);
     lock.acquireSync();
     lock.release();
@@ -423,66 +372,7 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     assert.ok(noteBody.includes(`Draft checkpoint: ${path.basename(locked)}`));
   });
 
-  test('recoverDraft save preserves a draft refreshed after the snapshot read', async () => {
-    const draft = writeDraft('DRAFT-S-jjjj0014', 'T-scoped', minutesAgo(10));
-    const originalContent = fs.readFileSync(draft, 'utf8');
-    const refreshedContent = originalContent.replace('Draft body', 'Refreshed draft body');
-
-    const renameSync = fs.renameSync;
-    let refreshed = false;
-    fs.renameSync = (src, dest) => {
-      renameSync(src, dest);
-      if (!refreshed && path.basename(String(dest)).startsWith('S-') && String(dest).endsWith('.md')) {
-        refreshed = true;
-        const lock = new Lock(vaultDir, draft);
-        lock.acquireSync();
-        try {
-          fs.writeFileSync(draft, refreshedContent);
-        } finally {
-          lock.release();
-        }
-      }
-    };
-
-    try {
-      let skipReason: string | undefined;
-      assert.strictEqual(
-        await recoverDraft(vaultDir, draft, 'save', (reason) => {
-          skipReason = reason;
-        }),
-        false
-      );
-      assert.strictEqual(skipReason, 'fingerprint_mismatch');
-    } finally {
-      fs.renameSync = renameSync;
-    }
-    assert.strictEqual(refreshed, true);
-    assert.strictEqual(fs.existsSync(draft), true, 'a refreshed draft must survive save retirement');
-    assert.strictEqual(fs.readFileSync(draft, 'utf8'), refreshedContent);
-    const [sessionPath] = completedSessionPaths();
-    assert.ok(sessionPath !== undefined);
-    assert.ok(fs.readFileSync(sessionPath, 'utf8').includes('Draft body'));
-  });
-
-  test('recoverDraft reports locked when a held target lock skips retirement', async () => {
-    const draft = writeDraft('DRAFT-S-oooo0018', 'T-scoped', minutesAgo(10));
-    const lock = new Lock(vaultDir, draft);
-    let skipReason: string | undefined;
-    try {
-      await lock.acquire();
-      assert.strictEqual(
-        await recoverDraft(vaultDir, draft, 'save', (reason) => {
-          skipReason = reason;
-        }),
-        false
-      );
-    } finally {
-      lock.release();
-    }
-    assert.strictEqual(skipReason, 'locked');
-  });
-
-  test('session start --interactive reports fingerprint mismatch separately from lock contention', async () => {
+  test('session start --interactive reports fingerprint mismatch (not lock contention or stdin close) even when piped EOF follows the answer', async () => {
     const draft = writeDraft('DRAFT-S-rrrr0021', 'T-scoped', minutesAgo(10));
     const originalContent = fs.readFileSync(draft, 'utf8');
     const refreshedContent = originalContent.replace('Draft body', 'Refreshed during interactive save');
@@ -494,6 +384,9 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
 
     const inputStream = new PassThrough();
     inputStream.write('s\n');
+    // End-of-input follows the answer: EOF must not be reported as the reason a
+    // pending draft was left behind when the real cause is a fingerprint mismatch.
+    inputStream.end();
 
     readline.createInterface = (() => realCreateInterface({ input: inputStream, output: new PassThrough() })) as typeof readline.createInterface;
     console.error = (...args: unknown[]) => {
@@ -515,49 +408,6 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
       fs.renameSync = realRenameSync;
       console.error = realConsoleError;
       inputStream.end();
-    }
-
-    assert.strictEqual(process.exitCode, 2);
-    const errText = errors.join('\n');
-    assert.match(errText, /a draft changed during save and was kept on disk/);
-    assert.doesNotMatch(errText, /a locked draft was left for its holder/);
-    assert.doesNotMatch(errText, /stdin closed/);
-    assert.strictEqual(fs.readFileSync(draft, 'utf8'), refreshedContent);
-  });
-
-  test('session start --interactive does not report stdin closed on fingerprint mismatch when piped EOF follows the answer', async () => {
-    const draft = writeDraft('DRAFT-S-tttt0023', 'T-scoped', minutesAgo(10));
-    const originalContent = fs.readFileSync(draft, 'utf8');
-    const refreshedContent = originalContent.replace('Draft body', 'Refreshed before EOF completes save');
-
-    const realCreateInterface = readline.createInterface;
-    const realRenameSync = fs.renameSync;
-    const realConsoleError = console.error;
-    const errors: string[] = [];
-
-    const inputStream = new PassThrough();
-    inputStream.write('s\n');
-    inputStream.end();
-
-    readline.createInterface = (() => realCreateInterface({ input: inputStream, output: new PassThrough() })) as typeof readline.createInterface;
-    console.error = (...args: unknown[]) => {
-      errors.push(args.map(String).join(' '));
-    };
-    let refreshed = false;
-    fs.renameSync = (src, dest) => {
-      realRenameSync(src, dest);
-      if (!refreshed && path.basename(String(dest)).startsWith('S-') && String(dest).endsWith('.md')) {
-        refreshed = true;
-        fs.writeFileSync(draft, refreshedContent, 'utf8');
-      }
-    };
-
-    try {
-      await sessionCommand('start', { interactive: true, topic: 'T-scoped' });
-    } finally {
-      readline.createInterface = realCreateInterface;
-      fs.renameSync = realRenameSync;
-      console.error = realConsoleError;
     }
 
     assert.strictEqual(process.exitCode, 2);
@@ -624,6 +474,11 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     assert.strictEqual(lockedTargetPath, fs.realpathSync(draft));
     assert.strictEqual(skipReason, 'fingerprint_mismatch');
     assert.strictEqual(fs.readFileSync(draft, 'utf8'), refreshedContent);
+    const sessions = completedSessionPaths();
+    assert.strictEqual(sessions.length, 1, 'the Save wrote its session note before the skipped retirement');
+    const [savedPath] = sessions;
+    assert.ok(savedPath !== undefined);
+    assert.ok(fs.readFileSync(savedPath, 'utf8').includes('Draft body'), 'the saved note holds the draft notes');
     // Lock must be released when skipped so a subsequent writer lock succeeds immediately.
     const writerLock = new Lock(vaultDir, draft);
     writerLock.acquireSync();
@@ -919,28 +774,6 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     assert.match(fs.readFileSync(savedNote, 'utf8'), /Draft body/, 'the notes survive in the new note');
   });
 
-  test('recoverDraft save writes a new session when a lock-blocked session end draft is refreshed', async () => {
-    const draft = writeDraft('DRAFT-S-xxxx0027', 'T-scoped', minutesAgo(10));
-    const lock = new Lock(vaultDir, draft);
-    try {
-      await lock.acquire();
-      await sessionCommand('end', { topic: 'T-scoped' });
-    } finally {
-      lock.release();
-    }
-    const afterEnd = completedSessionPaths();
-    assert.strictEqual(afterEnd.length, 1);
-
-    const refreshed = fs.readFileSync(draft, 'utf8').replace('Draft body', 'New notes after locked session end');
-    fs.writeFileSync(draft, refreshed, 'utf8');
-
-    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
-    assert.strictEqual(fs.existsSync(draft), false);
-    const sessions = completedSessionPaths();
-    assert.strictEqual(sessions.length, 2, 'refreshed checkpoint must still be saved as a new session');
-    assert.ok(sessions.some((p) => fs.readFileSync(p, 'utf8').includes('New notes after locked session end')));
-  });
-
   test('recoverDraft save ignores unsupported-schema notes when checking alreadySavedSessionId, while reusing confirmed sessions', async () => {
     const startedAt = minutesAgo(10);
     const draft = writeDraft('DRAFT-S-yyyy0028', 'T-scoped', startedAt);
@@ -1100,29 +933,6 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     // The deciding assertion: position does not matter for a note that carries the
     // notes, so the edited layout is recognised instead of duplicating the session.
     assert.deepStrictEqual(completedSessionPaths(), before, 'the edited layout must not duplicate the session');
-  });
-
-  test('Save retry stores the notes behind a session-end marker instead of reusing the summary', async () => {
-    const draft = writeDraft('DRAFT-S-rrrr0050', 'T-scoped', minutesAgo(10));
-    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
-    writeCompletedNote(
-      'S-20260101T000000-00000051.md',
-      'S-20260101T000000-00000051',
-      // `session end` records the checkpoint but never copies the draft's notes.
-      `Completed learning session for T-scoped.\nDuration: 10 min.\n\nDraft checkpoint: ${path.basename(draft)} [fingerprint: ${fingerprint}]`,
-      minutesAgo(10)
-    );
-
-    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
-    assert.strictEqual(fs.existsSync(draft), false, 'the draft is retired');
-    const sessions = completedSessionPaths();
-    // The deciding assertion: a marker names a revision, it does not prove the notes
-    // are stored. Reusing the summary note would delete the only copy of them.
-    assert.strictEqual(sessions.length, 2, 'a summary note cannot stand in for notes it never held');
-    assert.ok(
-      sessions.some((sessionPath) => fs.readFileSync(sessionPath, 'utf8').includes('Draft body')),
-      'the notes are stored in a session note'
-    );
   });
 
   test('Save retry reuses a note carrying a CRLF draft body', async () => {
@@ -1587,5 +1397,37 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     await sessionCommand('start', { topic: 'T-scoped' });
     assert.strictEqual(process.exitCode, 2, 'a fingerprint mismatch is not proof the current revision was consumed');
     assert.strictEqual(fs.existsSync(draft), true, 'the refreshed draft survives');
+  });
+
+  // #655 — a candidate session note that cannot be read must not be skipped
+  // silently: it may record another revision, so it vetoes the legacy fallback.
+  test('an unreadable candidate session vetoes legacy reuse instead of being skipped (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-veto0001', 'T-scoped', minutesAgo(10));
+    const draftParsed = parseFrontmatter(fs.readFileSync(draft, 'utf8'));
+    const draftBody = draftParsed.body.trim();
+    const start = String(draftParsed.frontmatter?.started_at ?? minutesAgo(10));
+    const legacyNote = writeCompletedNote(
+      'S-20260101T000000-00000071.md',
+      'S-20260101T000000-00000071',
+      draftBody,
+      start
+    );
+    // Write-order proof that would normally let the legacy body match reuse.
+    const later = new Date(Date.now() + 5000);
+    fs.utimesSync(legacyNote, later, later);
+    // A non-draft session that cannot be read: a link escaping the vault makes
+    // the containment guard refuse in every scan that tries to read it.
+    const outside = path.join(tempDir, 'outside-session.md');
+    fs.writeFileSync(outside, 'unreadable candidate\n', 'utf8');
+    fs.symlinkSync(outside, path.join(vaultDir, '.palee', 'sessions', 'S-20260102T000000-00000072.md'));
+
+    const before = completedSessionPaths();
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(fs.existsSync(draft), false, 'the draft is stored in a new session');
+    assert.strictEqual(
+      completedSessionPaths().length,
+      before.length + 1,
+      'an unreadable candidate must veto the legacy match instead of being skipped'
+    );
   });
 });

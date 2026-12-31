@@ -8,6 +8,8 @@ Amended by ADR-0042: require a matching live marker before retiring unsaved draf
 
 Amended by ADR-0045: `session start` retires consumed draft leftovers before refusing, on strict versioned evidence only; a legacy path-only marker never authorizes deletion.
 
+Amended by ADR-0046: an unreadable or unparseable candidate session note vetoes legacy reuse instead of being skipped, and `palee validate` reports the affected draft checkpoints.
+
 ## Context
 
 Two defects met in the same code path: the cleanup that retires a draft checkpoint after `session end`, and the retry that decides whether the recovery prompt's "Save as session" answer already saved one.

@@ -313,6 +313,12 @@ async function applyRecovery(
           assertContainedInVault(vaultPath, otherPath);
           const other = parseFrontmatter(fs.readFileSync(otherPath, 'utf8'));
           const otherFm = other.frontmatter;
+          if (other.error !== undefined) {
+            // #655 — a malformed candidate cannot veto a specific revision, but
+            // it also cannot prove the legacy body match is the saved revision.
+            legacyReuseVetoed = true;
+            break;
+          }
           if (!isConfirmedSession(otherFm) || otherFm.status !== 'completed') continue;
           if (String(otherFm.topic_id ?? 'unknown') !== topicId) continue;
           const recordsOtherRevision = other.body
@@ -324,7 +330,13 @@ async function applyRecovery(
             break;
           }
         } catch {
-          // An unreadable note cannot veto a match.
+          // #655 — an unreadable note may record another revision of this draft,
+          // or name a topic that cannot even be checked. Treating it as "cannot
+          // veto" let a legacy body match retire the draft against an incomplete
+          // session set; veto the legacy fallback instead. Exact versioned
+          // evidence is unaffected.
+          legacyReuseVetoed = true;
+          break;
         }
       }
     }

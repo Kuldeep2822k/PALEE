@@ -71,3 +71,4 @@ Page titles and content headings use Title Case. ADR titles follow the same conv
 | [ADR-0043: Keep the YAML Document Private to Frontmatter Parsing](./0043-frontmatter-result-boundary.md) | Keep the YAML Document Private to Frontmatter Parsing | Proposed |
 | [ADR-0044: Legacy Tie Eligibility Uses the Pre-#703 Repo-Meta Blocklist](./0044-legacy-tie-hygiene-eligibility.md) | Legacy Tie Eligibility Uses the Pre-#703 Repo-Meta Blocklist | Proposed |
 | [ADR-0045: Retiring Consumed Draft Leftovers Before Session Start](./0045-session-start-draft-leftover-gate.md) | Retiring Consumed Draft Leftovers Before Session Start | Proposed |
+| [ADR-0046: Unreadable Session Notes Veto Legacy Draft Reuse and Surface in Validation](./0046-unreadable-candidate-vetoes-legacy-reuse.md) | Unreadable Session Notes Veto Legacy Draft Reuse and Surface in Validation | Proposed |
