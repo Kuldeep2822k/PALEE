@@ -33,7 +33,7 @@ import { Lock } from './lock';
 import { relativeVaultPath } from './vault-walker';
 import { assertWithinDirectory, assertContainedInVault, containmentError } from './containment';
 import { getSessionsDir } from './palee-dirs';
-import { readNoteSnapshotResult, MAX_SESSION_NOTE_BYTES } from './note-snapshot';
+import { readNoteSnapshotResult, MAX_SESSION_NOTE_BYTES, MAX_SESSION_FRONTMATTER_BYTES, sessionFrontmatterExceedsCap } from './note-snapshot';
 import { isConfirmedSession, readHotMemory } from './hot-index';
 import { CompletedSessionRecord, FrontmatterResult } from '../types';
 
@@ -83,6 +83,8 @@ export interface LoadedSession {
   parseError?: string;
   /** Read failure message; undefined when the file read succeeded */
   readError?: string;
+  /** On-disk byte size from the verified read descriptor (when readable) */
+  sourceBytes?: number;
 }
 
 /**
@@ -178,6 +180,7 @@ function loadSessions(
     const relPath = relativeVaultPath(vaultPath, filePath);
 
     let content: string;
+    let sourceBytes: number | undefined;
     try {
       // The loader also reads drafts; a linked entry must surface as a read
       // error, not be opened outside the vault. The shared snapshot reader
@@ -197,6 +200,7 @@ function loadSessions(
         continue;
       }
       content = snapshotResult.snapshot.content;
+      sourceBytes = snapshotResult.snapshot.size;
     } catch (err: unknown) {
       // Unreadable (locked mid-scan, deleted concurrently): the note
       // STAYS in the list with readError set — the collector threads
@@ -215,6 +219,19 @@ function loadSessions(
       continue;
     }
 
+    if (sessionFrontmatterExceedsCap(content)) {
+      sessions.push({
+        sessionId,
+        isDraft,
+        path: relPath,
+        filePath,
+        frontmatter: null,
+        readError: `Frontmatter exceeds the ${MAX_SESSION_FRONTMATTER_BYTES} byte session frontmatter cap; the note was not parsed`,
+        ...(sourceBytes !== undefined ? { sourceBytes } : {}),
+      });
+      continue;
+    }
+
     const { frontmatter, error } = parseSessionNote(content);
     const loaded: LoadedSession = {
       sessionId,
@@ -222,6 +239,7 @@ function loadSessions(
       path: relPath,
       filePath,
       frontmatter: (frontmatter as Record<string, unknown> | null) ?? null,
+      ...(sourceBytes !== undefined ? { sourceBytes } : {}),
       ...(error !== undefined ? { parseError: error } : {}),
     };
     sessions.push(loaded);

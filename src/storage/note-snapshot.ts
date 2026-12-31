@@ -56,6 +56,52 @@ export const MAX_SESSION_NOTE_BYTES =
   MAX_RECOVERY_SOURCE_BYTES + RECOVERY_ENVELOPE_SLACK_BYTES;
 
 /**
+ * Small cap for the YAML frontmatter fence of session notes. Large Save output
+ * only enlarges the body; bounding the fence separately keeps the 8 MiB loader
+ * ceiling from letting a hostile note retain a multi-megabyte parsed mapping.
+ */
+export const MAX_SESSION_FRONTMATTER_BYTES = 16 * 1024;
+
+/**
+ * Recovery's candidate-read ceiling for a draft of the given on-disk byte size:
+ * the normal note cap, or the draft plus room for the frontmatter/envelope/
+ * marker a Save adds, whichever is larger. Shared by the recovery scans, the
+ * session-start gate and validation's per-draft recovery warning.
+ */
+export function recoveryCandidateReadLimit(draftBytes: number): number {
+  return Math.max(MAX_NOTE_SOURCE_BYTES, draftBytes + RECOVERY_ENVELOPE_SLACK_BYTES);
+}
+
+/**
+ * Returns true when a note's opening `---` frontmatter fence either closes after
+ * `maxBytes` bytes or does not close within them. Checks only the prefix up to
+ * the cap so an oversized fence is refused before YAML parsing.
+ */
+export function sessionFrontmatterExceedsCap(
+  content: string,
+  maxBytes: number = MAX_SESSION_FRONTMATTER_BYTES
+): boolean {
+  const opener = /^---\r?\n/.exec(content);
+  if (!opener) return false;
+  let bytes = Buffer.byteLength(opener[0], 'utf8');
+  let pos = opener[0].length;
+  while (pos <= content.length) {
+    const newline = content.indexOf('\n', pos);
+    const end = newline === -1 ? content.length : newline;
+    let line = content.slice(pos, end);
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    bytes += Buffer.byteLength(line, 'utf8') + (newline === -1 ? 0 : 1);
+    if (bytes > maxBytes) return true;
+    if (line === '---') return false;
+    if (newline === -1) break;
+    pos = newline + 1;
+  }
+  // An unterminated fence under the byte cap is left for parseSessionNote to
+  // classify as malformed frontmatter; only the cap refusal happens here.
+  return false;
+}
+
+/**
  * Reads one note through a contained, non-following regular-file descriptor.
  *
  * @param vaultPath - Vault root path

@@ -24,8 +24,10 @@ import { getSessionsDir } from './palee-dirs';
 import { MAX_NOTE_SOURCE_BYTES } from './source-cap';
 import {
   MAX_RECOVERY_SOURCE_BYTES,
-  RECOVERY_ENVELOPE_SLACK_BYTES,
+  MAX_SESSION_FRONTMATTER_BYTES,
   readNoteSnapshot,
+  recoveryCandidateReadLimit,
+  sessionFrontmatterExceedsCap,
 } from './note-snapshot';
 import { generateSessionId, isValidSessionId, parseSessionNote, writeSessionNote, deleteSessionNote } from './sessions';
 import {
@@ -241,6 +243,11 @@ async function applyRecovery(
     }
     const content = draftSnapshot.content;
     const draftBytes = Buffer.byteLength(content, 'utf8');
+    if (sessionFrontmatterExceedsCap(content)) {
+      throw new Error(
+        `Draft checkpoint ${path.basename(draftPath)} frontmatter exceeds the ${MAX_SESSION_FRONTMATTER_BYTES} byte session frontmatter cap`
+      );
+    }
     // A legacy vault stores its active session only in `hot.md` (no
     // active-session marker). The rebuild below derives active state from the
     // marker, so capture the markerless owner under this lock and hand it to
@@ -265,31 +272,41 @@ async function applyRecovery(
     // Completed notes this Save writes add frontmatter, envelope and marker on
     // top of the draft body, so a near-cap draft can cross the normal read cap;
     // recognise the evidence this Save produced instead of writing a duplicate.
-    const candidateReadLimit = Math.max(
-      MAX_NOTE_SOURCE_BYTES,
-      draftBytes + RECOVERY_ENVELOPE_SLACK_BYTES
-    );
+    const candidateReadLimit = recoveryCandidateReadLimit(draftBytes);
     const { frontmatter, body } = parseFrontmatter(content);
     const newSessionId = generateSessionId();
 
-    const topicId = frontmatter ? (frontmatter.topic_id as string) || 'unknown' : 'unknown';
+    const rawTopicId = frontmatter?.topic_id;
+    const topicId =
+      typeof rawTopicId === 'string' && rawTopicId.length > 0 ? rawTopicId : 'unknown';
     const rawStarted = frontmatter && typeof frontmatter.started_at === 'string' ? frontmatter.started_at.trim() : '';
     // Preserve a markerless active topic for automatic cleanup (the start gate
     // needs it to resolve an unqualified start) or for an interactive Save of a
     // checkpoint that belongs to a *different* active session. When an
     // interactive Save completes the very session hot.md still names (same
-    // topic and start), let the rebuild clear that legacy projection so a new
-    // start on the topic begins at the current time instead of re-counting the
-    // already-saved interval.
+    // topic and start instant), let the rebuild clear that legacy projection so
+    // a new start on the topic begins at the current time instead of re-counting
+    // the already-saved interval.
+    const sameStartInstant = (left: string, right: string | null): boolean => {
+      if (right === null || left.trim().length === 0 || right.trim().length === 0) return false;
+      const leftMs = Date.parse(left);
+      const rightMs = Date.parse(right);
+      if (Number.isFinite(leftMs) && Number.isFinite(rightMs)) return leftMs === rightMs;
+      return left.trim() === right.trim();
+    };
     const belongsToLegacyActive =
       legacyActiveTopic !== null &&
-      legacyActiveStartedAt !== null &&
-      topicId.trim() === legacyActiveTopic &&
-      rawStarted === legacyActiveStartedAt;
+      sameStartInstant(rawStarted, legacyActiveStartedAt) &&
+      topicId.trim() === legacyActiveTopic;
     const preservedLegacyTopic =
       legacyActiveTopic !== null && (options?.automaticCleanup === true || !belongsToLegacyActive)
         ? legacyActiveTopic
         : null;
+    // Automatic cleanup saves a leftover the consuming session already ended,
+    // so its recovery copy must record no new study time. Interactive Save keeps
+    // the real elapsed duration.
+    const resetPreservedActiveStart =
+      options?.automaticCleanup === true && belongsToLegacyActive;
     const nowIso = new Date().toISOString();
     const nowTime = new Date(nowIso).getTime();
     const draftStart = rawStarted && !Number.isNaN(new Date(rawStarted).getTime()) ? new Date(rawStarted).getTime() : nowTime;
@@ -311,7 +328,7 @@ async function applyRecovery(
     const startDerivedFromNow =
       parsedStart !== draftStart || !rawStarted || Number.isNaN(new Date(rawStarted).getTime());
     const startedAt = new Date(parsedStart).toISOString();
-    const endedAt = nowIso;
+    const endedAt = options?.automaticCleanup === true ? startedAt : nowIso;
     const durationMs = Math.max(0, new Date(endedAt).getTime() - parsedStart);
     const durationMinutes = Number.isFinite(durationMs) ? Math.round(durationMs / 60000) : 0;
 
@@ -384,7 +401,7 @@ async function applyRecovery(
           // evidence, not a candidate that can veto or prove consumption.
           const otherPath = path.join(sessionsDir, file);
           const otherSnapshot = readNoteSnapshot(vaultPath, otherPath, candidateReadLimit);
-          if (otherSnapshot === null) {
+          if (otherSnapshot === null || sessionFrontmatterExceedsCap(otherSnapshot.content)) {
             legacyReuseVetoed = true;
             break;
           }
@@ -434,6 +451,10 @@ async function applyRecovery(
           }
           const candidateContent = candidateSnapshot.content;
           if (candidateContent.length === 0) continue;
+          if (sessionFrontmatterExceedsCap(candidateContent)) {
+            legacyReuseVetoed = true;
+            continue;
+          }
           const candidateMtimeMs = candidateSnapshot.mtimeMs;
           const candidate = parseSessionNote(candidateContent);
           const fm = candidate.frontmatter;
@@ -582,7 +603,12 @@ async function applyRecovery(
     await rebuildUnderSessionLock(
       vaultPath,
       lock,
-      preservedLegacyTopic !== null ? { preserveActiveTopicId: preservedLegacyTopic } : undefined
+      preservedLegacyTopic !== null
+        ? {
+            preserveActiveTopicId: preservedLegacyTopic,
+            ...(resetPreservedActiveStart ? { resetPreservedActiveStart: true } : {}),
+          }
+        : undefined
     );
     // #655 — a Save that wrote or reused a session but whose unlink was skipped
     // still knows which session the draft resolved to. Hand it to the caller's
@@ -763,22 +789,35 @@ export function isVersionedCheckpointMarker(line: string, draftFileName: string)
  * exact versioned match counts, applied by the session-start leftover gate so a
  * path-only marker never authorizes deleting a draft (#655).
  */
-export function getConsumedDraftPaths(vaultPath: string, draftPaths: readonly string[], options?: { strictRevision?: boolean; maxCandidateBytes?: number }): Set<string>;
-export function getConsumedDraftPaths(vaultPath: string, drafts: readonly { path: string; fingerprint: string }[], options?: { strictRevision?: boolean; maxCandidateBytes?: number }): Set<string>;
-export function getConsumedDraftPaths(
+/** Consumption outcome for draft checkpoints: confirmed vs. legacy-evidence-uncertain. */
+export interface DraftConsumptionState {
+  /** Drafts whose consumption is proven by a versioned marker (or fully-checked legacy match) */
+  consumed: Set<string>;
+  /**
+   * Fingerprinted drafts with only a readable legacy path-only marker while
+   * some candidate note could not be checked. They must not be treated as fresh
+   * checkpoints (start time/retirement) nor as confirmed consumed.
+   */
+  uncertain: Set<string>;
+}
+
+export function getConsumedDraftPathsState(vaultPath: string, draftPaths: readonly string[], options?: { strictRevision?: boolean; maxCandidateBytes?: number }): DraftConsumptionState;
+export function getConsumedDraftPathsState(vaultPath: string, drafts: readonly { path: string; fingerprint: string }[], options?: { strictRevision?: boolean; maxCandidateBytes?: number }): DraftConsumptionState;
+export function getConsumedDraftPathsState(
   vaultPath: string,
   drafts: readonly string[] | readonly { path: string; fingerprint: string }[],
   options?: { strictRevision?: boolean; maxCandidateBytes?: number }
-): Set<string> {
+): DraftConsumptionState {
   const records = (drafts as readonly (string | { path: string; fingerprint: string })[]).map(
     (draft): { path: string; fingerprint: string | null } =>
       typeof draft === 'string' ? { path: draft, fingerprint: null } : draft
   );
   const draftMarkers = new Map(records.map((draft) => [path.basename(draft.path), draft]));
   const consumed = new Set<string>();
-  if (draftMarkers.size === 0) return consumed;
+  const uncertain = new Set<string>();
+  if (draftMarkers.size === 0) return { consumed, uncertain };
   const sessionsDir = getSessionsDir(vaultPath);
-  if (!fs.existsSync(sessionsDir)) return consumed;
+  if (!fs.existsSync(sessionsDir)) return { consumed, uncertain };
   // Versioned evidence is weighed across every confirmed note before a legacy
   // path-only marker is trusted. An older note may carry the path-only line while a
   // newer one records a different revision of the same file; deciding note-by-note
@@ -796,7 +835,7 @@ export function getConsumedDraftPaths(
         path.join(sessionsDir, file),
         options?.maxCandidateBytes ?? MAX_NOTE_SOURCE_BYTES
       );
-      if (snapshot === null) {
+      if (snapshot === null || sessionFrontmatterExceedsCap(snapshot.content)) {
         incompleteCandidateEvidence = true;
         continue;
       }
@@ -839,17 +878,39 @@ export function getConsumedDraftPaths(
   for (const draft of records) {
     if (draft.fingerprint === null) {
       if (!strictRevision && pathOnlySeen.has(draft.path)) consumed.add(draft.path);
-    } else if (
-      exactRevision.has(draft.path) ||
-      (!strictRevision &&
-        !incompleteCandidateEvidence &&
-        legacyMarkerSeen.has(draft.path) &&
-        !anyVersioned.has(draft.path))
-    ) {
+      continue;
+    }
+    if (exactRevision.has(draft.path)) {
       consumed.add(draft.path);
+      continue;
+    }
+    if (
+      !strictRevision &&
+      legacyMarkerSeen.has(draft.path) &&
+      !anyVersioned.has(draft.path)
+    ) {
+      if (incompleteCandidateEvidence) {
+        // Legacy marker seen, but a skipped candidate could have recorded another
+        // revision. Keep it out of `consumed`, but surface it as uncertain so
+        // session end neither uses its old start nor retires it as new.
+        uncertain.add(draft.path);
+      } else {
+        consumed.add(draft.path);
+      }
     }
   }
-  return consumed;
+  return { consumed, uncertain };
+}
+
+/** Convenience wrapper returning only the confirmed-consumed set. */
+export function getConsumedDraftPaths(vaultPath: string, draftPaths: readonly string[], options?: { strictRevision?: boolean; maxCandidateBytes?: number }): Set<string>;
+export function getConsumedDraftPaths(vaultPath: string, drafts: readonly { path: string; fingerprint: string }[], options?: { strictRevision?: boolean; maxCandidateBytes?: number }): Set<string>;
+export function getConsumedDraftPaths(
+  vaultPath: string,
+  drafts: readonly string[] | readonly { path: string; fingerprint: string }[],
+  options?: { strictRevision?: boolean; maxCandidateBytes?: number }
+): Set<string> {
+  return getConsumedDraftPathsState(vaultPath, drafts as readonly string[], options).consumed;
 }
 
 /**

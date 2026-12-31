@@ -16,8 +16,8 @@ import { ExitCode, exitCodeFor } from './exit-codes';
  * Manages learning sessions and session memory
  */
 
-import { MAX_NOTE_SOURCE_BYTES } from '../storage/source-cap';
-import { readNoteSnapshot, RECOVERY_ENVELOPE_SLACK_BYTES } from '../storage/note-snapshot';
+import { readNoteSnapshot, recoveryCandidateReadLimit } from '../storage/note-snapshot';
+import { getConsumedDraftPathsState } from '../storage/drafts';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -759,10 +759,7 @@ async function retireConsumedDraftLeftovers(vaultPath: string, draftPaths: strin
   if (records.length === 0) return draftPaths;
   const consumed = getConsumedDraftPaths(vaultPath, records, {
     strictRevision: true,
-    maxCandidateBytes: Math.max(
-      MAX_NOTE_SOURCE_BYTES,
-      maxDraftBytes + RECOVERY_ENVELOPE_SLACK_BYTES
-    ),
+    maxCandidateBytes: recoveryCandidateReadLimit(maxDraftBytes),
   });
   if (consumed.size === 0) return draftPaths;
   const remaining = new Set(draftPaths);
@@ -868,6 +865,11 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         // leftover the gate cannot retire — locked, changed, legacy-only
         // evidence — still refuses non-interactively.
         drafts = await retireConsumedDraftLeftovers(vaultPath, drafts);
+        // A concurrent `session draft` does not take the session-state lock, so
+        // it can create a checkpoint while Save/unlink is retiring an earlier
+        // one. Re-scan before the pending-draft refusal so that window cannot
+        // publish a session with an unresolved draft still on disk.
+        drafts = getDrafts(vaultPath);
       }
 
       if (drafts.length > 0) {
@@ -1593,9 +1595,12 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // 3-tier timestamp recovery algorithm
       // Tier 1: Check draft checkpoints for earliest started_at
       const topicDrafts = getTopicDrafts(vaultPath, topicId);
-      const consumedDrafts = getConsumedDraftPaths(vaultPath, topicDrafts);
+      const { consumed: consumedDrafts, uncertain: uncertainDrafts } = getConsumedDraftPathsState(
+        vaultPath,
+        topicDrafts
+      );
       const matchingDrafts = topicDrafts.filter((d) => {
-        if (consumedDrafts.has(d.path) || !d.started_at) return false;
+        if (consumedDrafts.has(d.path) || uncertainDrafts.has(d.path) || !d.started_at) return false;
         const t = new Date(d.started_at).getTime();
         return !Number.isNaN(t) && t <= nowTime + 60000;
       });
@@ -1606,7 +1611,9 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // resolved interactively into a genuinely new session; while the
       // active-session marker names this topic, that new session is real and
       // must be allowed to end — consuming the draft into its own note.
-      const unconsumedDrafts = topicDrafts.filter((draft) => !consumedDrafts.has(draft.path));
+      const unconsumedDrafts = topicDrafts.filter(
+        (draft) => !consumedDrafts.has(draft.path) && !uncertainDrafts.has(draft.path)
+      );
 
       // A retry resolved from recorded history must not turn an unsaved newer
       // checkpoint into a draft-only end: that would record the marker and
@@ -1731,7 +1738,12 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         ? activeSession.session_id
         : generateSessionId();
 
-      const consumedDraftMarkers = topicDrafts
+      // Session end records/retires checkpoints it can attribute to this session.
+      // Uncertain legacy-marker drafts (candidate evidence incomplete) are not
+      // proven fresh and must survive untouched: they cannot supply a start time
+      // or be retired as part of this new session (Greptile P1).
+      const retirableDrafts = topicDrafts.filter((draft) => !uncertainDrafts.has(draft.path));
+      const consumedDraftMarkers = retirableDrafts
         .map((draft) => formatCheckpointMarker(path.basename(draft.path), draft.fingerprint))
         .join('\n');
       let sessionPath: string;
@@ -1771,8 +1783,8 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       const cleanupResult = deleteTopicDrafts(
         vaultPath,
         topicId,
-        topicDrafts.map((draft) => draft.path),
-        new Map(topicDrafts.map((draft) => [draft.path, draft.fingerprint]))
+        retirableDrafts.map((draft) => draft.path),
+        new Map(retirableDrafts.map((draft) => [draft.path, draft.fingerprint]))
       );
 
       // #442 (bug 3): deleting draft checkpoints silently looked like data loss. Report

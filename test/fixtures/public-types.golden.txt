@@ -260,6 +260,7 @@ export interface LoadedSession {
     frontmatter: Record<string, unknown> | null;
     parseError?: string;
     readError?: string;
+    sourceBytes?: number;
 }
 
 // LoadedTopic
@@ -381,6 +382,7 @@ export interface RebuildHotAndIndexOptions {
     endingSessionId?: string;
     lastSessionId?: string;
     preserveActiveTopicId?: string;
+    resetPreservedActiveStart?: boolean;
 }
 
 // ResolvedTopicUpdates

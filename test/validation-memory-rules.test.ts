@@ -1132,6 +1132,34 @@ describe('read-failure rule over the memory subsystem', () => {
     }
   });
 
+  test('warns when a readable candidate exceeds the draft-specific recovery limit (#655 review)', () => {
+    const draftFront = draftFrontmatter('DRAFT-S-limit01', 'T-topic');
+    const candidateFront = confirmedFrontmatter('S-20260101T000000-00000097', 'T-topic');
+    const smallDraft = makeSession({
+      sessionId: 'DRAFT-S-limit01',
+      isDraft: true,
+      frontmatter: draftFront,
+      sourceBytes: 1000,
+    });
+    const largeDraft = makeSession({
+      sessionId: 'DRAFT-S-limit02',
+      isDraft: true,
+      frontmatter: draftFrontmatter('DRAFT-S-limit02', 'T-topic'),
+      sourceBytes: 600 * 1024,
+    });
+    const candidate = makeSession({
+      sessionId: 'S-20260101T000000-00000097',
+      frontmatter: candidateFront,
+      sourceBytes: 600 * 1024,
+    });
+    const smallIssues = readFailureRule.run(makeContext({ sessions: [smallDraft, candidate] }));
+    assert.strictEqual(smallIssues.length, 1);
+    assert.strictEqual(smallIssues[0]?.file, smallDraft.path);
+    assert.match(smallIssues[0]?.message ?? '', /recovery candidate read limit/);
+    const largeIssues = readFailureRule.run(makeContext({ sessions: [largeDraft, candidate] }));
+    assert.strictEqual(largeIssues.length, 0, 'a draft large enough to cover the candidate gets no warning');
+  });
+
   test('a draft with no unreadable candidate session gets no recovery finding (#655)', () => {
     const draftId = 'DRAFT-S-20260912T100000-abcd';
     const draft = makeSession({

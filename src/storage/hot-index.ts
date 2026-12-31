@@ -906,6 +906,14 @@ export interface RebuildHotAndIndexOptions {
    * between, the rebuild conflicts instead of resurrecting the captured one.
    */
   preserveActiveTopicId?: string;
+  /**
+   * When restoring a preserved markerless active topic, keep the topic for
+   * unqualified resolution but reset `started_at` to null. Used by automatic
+   * draft cleanup after the legacy session itself was saved: the next session
+   * on that topic must begin at the current time rather than re-counting the
+   * already-saved interval.
+   */
+  resetPreservedActiveStart?: boolean;
 }
 
 /**
@@ -1104,7 +1112,7 @@ export async function rebuildUnderSessionLock(
     // fingerprint, so an end that removed this legacy topic meanwhile conflicts
     // instead of being undone by the restoration.
     derived.activeTopicId = preserveActiveTopicId;
-    derived.startedAt = preserveStartedAt;
+    derived.startedAt = options.resetPreservedActiveStart === true ? null : preserveStartedAt;
   }
 
   await updateHotMemory(

@@ -82,7 +82,12 @@ by a grace window rather than an unsafe immediate reclaim. See
   recognized on retry. `loadSessions`/validation accepts session notes up to
   `MAX_SESSION_NOTE_BYTES = MAX_RECOVERY_SOURCE_BYTES +
   RECOVERY_ENVELOPE_SLACK_BYTES` (8 MiB + 8 KiB), covering the largest note an
-  explicit Save can write, and refuses linked, special or larger entries.
+  explicit Save can write, and refuses linked, special or larger entries. The
+  YAML frontmatter fence is separately capped at 16 KiB (`MAX_SESSION_FRONTMATTER_BYTES`)
+  before parsing, so a large Save body cannot carry a multi-megabyte parsed
+  frontmatter mapping into validation; `loadSessions` records a read error for
+  frontmatter past that fence cap, and recovery treats such candidates as
+  uncheckable evidence.
 - `hot.md` is bounded to **250 words** (`MAX_HOT_WORDS`) and an 8 KiB UTF-8 byte
   ceiling (`MAX_HOT_BYTES`) for its body; it is a derived view,
   rebuilt from canonical sessions, never a second source of truth.
