@@ -225,4 +225,65 @@ describe('roadmap import isolates inspection races and never lands a cycle (#655
     assert.strictEqual(fs.existsSync(charliePath), true, 'the unrelated topic still imports (partial import)');
     assert.strictEqual(parseFrontmatter(fs.readFileSync(charliePath, 'utf8')).frontmatter?.palee_id, 'T-c');
   });
+
+  test('two removal-with-addition updates order the reverse-edge remover first', async () => {
+    const dir = path.join(tempDir, 'occ-rank1-pair');
+    const vault = path.join(dir, 'vault');
+    fs.mkdirSync(path.join(vault, 'n'), { recursive: true });
+    saveConfig({ vaultPath: vault });
+
+    // T-a drops T-x but adds T-b; T-b drops T-a but adds T-y. Both rank as
+    // removal-with-addition, so rank alone leaves YAML order (T-a first) — and
+    // when T-b's locked write then fails, T-a's added edge survives against
+    // T-b's stored edge as a cycle.
+    const alphaPath = path.join(vault, 'n', 'alpha.md');
+    const bravoPath = path.join(vault, 'n', 'bravo.md');
+    fs.writeFileSync(alphaPath, note('T-a', 'Alpha', ['T-x']), 'utf8');
+    fs.writeFileSync(bravoPath, note('T-b', 'Bravo', ['T-a']), 'utf8');
+    const yaml = path.join(dir, 'roadmap.yaml');
+    fs.writeFileSync(
+      yaml,
+      [
+        'topics:',
+        '  - id: T-a',
+        '    title: Alpha Updated',
+        '    path: n/alpha.md',
+        '    depends_on: [T-b]',
+        '  - id: T-b',
+        '    title: Bravo Updated',
+        '    path: n/bravo.md',
+        '    depends_on: [T-y]',
+        '  - id: T-y',
+        '    title: Yankee',
+        '    path: n/yankee.md',
+        '    depends_on: []',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const lock = new Lock(vault, bravoPath);
+    await lock.acquire();
+    let transcript: string;
+    try {
+      transcript = await capture(async () => {
+        await roadmapCommand({ from: yaml, yes: true });
+      });
+    } finally {
+      lock.release();
+    }
+
+    assert.strictEqual(Number(process.exitCode), 4, `the conflict still sets the conflict exit code:\n${transcript}`);
+    assert.deepStrictEqual(
+      parseFrontmatter(fs.readFileSync(alphaPath, 'utf8')).frontmatter?.depends_on,
+      ['T-x'],
+      'the addition must wait for the removal it would reverse'
+    );
+    assert.deepStrictEqual(
+      parseFrontmatter(fs.readFileSync(bravoPath, 'utf8')).frontmatter?.depends_on,
+      ['T-a'],
+      'the locked removal keeps its stored edge'
+    );
+    assert.strictEqual(fs.existsSync(path.join(vault, 'n', 'yankee.md')), true, 'the independent creation still lands');
+  });
 });

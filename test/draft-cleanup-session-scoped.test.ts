@@ -1,5 +1,7 @@
 import { test, describe, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert';
+import { execFileSync } from 'node:child_process';
+import { CLI_SPAWN_TIMEOUT_MS } from './cli-spawn-env';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1429,5 +1431,91 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
       before.length + 1,
       'an unreadable candidate must veto the legacy match instead of being skipped'
     );
+  });
+
+  test('a malformed candidate session vetoes legacy reuse instead of being skipped (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-veto0002', 'T-scoped', minutesAgo(10));
+    const draftParsed = parseFrontmatter(fs.readFileSync(draft, 'utf8'));
+    const legacyNote = writeCompletedNote(
+      'S-20260101T000000-00000073.md',
+      'S-20260101T000000-00000073',
+      draftParsed.body.trim(),
+      String(draftParsed.frontmatter?.started_at ?? minutesAgo(10))
+    );
+    const later = new Date(Date.now() + 5000);
+    fs.utimesSync(legacyNote, later, later);
+    fs.writeFileSync(
+      path.join(vaultDir, '.palee', 'sessions', 'S-20260102T000000-00000074.md'),
+      '---\ntitle: [unclosed\n---\n# Session\n',
+      'utf8'
+    );
+
+    const before = completedSessionPaths();
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(
+      completedSessionPaths().length,
+      before.length + 1,
+      'a malformed candidate must veto the legacy match instead of being skipped'
+    );
+  });
+
+  test('non-interactive start does not follow a symlinked draft checkpoint (#655)', async () => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const outside = path.join(tempDir, 'outside-draft.md');
+    const outsideContent =
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-link0001\ntopic_id: T-scoped\nstarted_at: "2026-01-01T00:00:00.000Z"\nended_at: null\nstatus: draft\n---\n# Draft\n\nOutside notes\n';
+    fs.writeFileSync(outside, outsideContent, 'utf8');
+    const fingerprint = computeFingerprint(outsideContent);
+    writeCompletedNote(
+      'S-20260101T000000-00000075.md',
+      'S-20260101T000000-00000075',
+      `Draft checkpoint: DRAFT-S-link0001.md [fingerprint: ${fingerprint}]`,
+      minutesAgo(10)
+    );
+    const linkPath = path.join(sessionsDir, 'DRAFT-S-link0001.md');
+    fs.symlinkSync(outside, linkPath);
+
+    await sessionCommand('start', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, 2, 'the symlinked draft must stay unresolved');
+    assert.strictEqual(fs.lstatSync(linkPath).isSymbolicLink(), true);
+    assert.strictEqual(fs.existsSync(outside), true);
+  });
+
+  test('non-interactive start refuses a FIFO draft checkpoint without blocking (#655)', async (t) => {
+    if (process.platform === 'win32') {
+      t.skip('mkfifo is POSIX-only');
+      return;
+    }
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const fifoPath = path.join(sessionsDir, 'DRAFT-S-fifo0001.md');
+    try {
+      execFileSync('mkfifo', [fifoPath], { timeout: CLI_SPAWN_TIMEOUT_MS });
+    } catch {
+      t.skip('mkfifo unavailable');
+      return;
+    }
+
+    await sessionCommand('start', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, 2, 'a FIFO draft must be refused rather than hanging start');
+    assert.strictEqual(fs.lstatSync(fifoPath).isFIFO(), true);
+  });
+
+  test('non-interactive start refuses an oversized consumed draft at the cap (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-big00001', 'T-scoped', minutesAgo(10));
+    const oversized = fs.readFileSync(draft, 'utf8') + 'x'.repeat(512 * 1024);
+    fs.writeFileSync(draft, oversized, 'utf8');
+    const fingerprint = computeFingerprint(oversized);
+    writeCompletedNote(
+      'S-20260101T000000-00000076.md',
+      'S-20260101T000000-00000076',
+      `Draft checkpoint: DRAFT-S-big00001.md [fingerprint: ${fingerprint}]`,
+      minutesAgo(5)
+    );
+
+    await sessionCommand('start', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, 2, 'an oversized draft is not read or retired');
+    assert.strictEqual(fs.readFileSync(draft, 'utf8'), oversized);
   });
 });

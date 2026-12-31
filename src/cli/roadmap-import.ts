@@ -348,7 +348,63 @@ export async function importRoadmapTopics(
     if (removes) return 1;
     return existingTopicsById.has(topic.id) ? 2 : 3;
   };
-  const orderedTopics = [...topics].sort((a, b) => writeRank(a) - writeRank(b));
+
+  /**
+   * #655 — order writes so no topic adds an edge another batch write is about
+   * to remove: if X declares a dependency on Y while Y's stored note depends on
+   * X and Y's declared list drops that edge, Y must write first. Pure rank
+   * order alone cannot order two removal-with-addition updates (reproduced pair
+   * `X: [T-x] -> [Y]`, `Y: [X] -> [T-y]`); with this constraint the removal
+   * side of every reversal is attempted — and, when it fails, known — before
+   * the addition side, and the post-failure cycle guard then skips the write
+   * that would close the loop. Ties break by writeRank, then YAML order. A
+   * constraint cycle (only possible with an already-cyclic stored vault) falls
+   * back to the deterministic rank/YAML pass.
+   */
+  const topicById = new Map(topics.map((topic) => [topic.id, topic]));
+  const indexById = new Map(topics.map((topic, index) => [topic.id, index]));
+  const constraints = new Map<string, Set<string>>();
+  const indegree = new Map<string, number>();
+  for (const topic of topics) {
+    constraints.set(topic.id, new Set());
+    indegree.set(topic.id, 0);
+  }
+  for (const topic of topics) {
+    for (const dep of declaredDepsOf(topic)) {
+      const depTopic = topicById.get(dep);
+      if (depTopic === undefined || dep === topic.id) continue;
+      const depStored = existingTopicsById.get(dep)?.depends_on ?? [];
+      if (!depStored.includes(topic.id) || declaredDepsOf(depTopic).includes(topic.id)) continue;
+      const dependents = constraints.get(dep);
+      if (dependents !== undefined && !dependents.has(topic.id)) {
+        dependents.add(topic.id);
+        indegree.set(topic.id, (indegree.get(topic.id) ?? 0) + 1);
+      }
+    }
+  }
+  const orderedTopics: RoadmapTopic[] = [];
+  const ready = topics.filter((topic) => (indegree.get(topic.id) ?? 0) === 0);
+  while (ready.length > 0) {
+    ready.sort(
+      (a, b) =>
+        writeRank(a) - writeRank(b) || (indexById.get(a.id) ?? 0) - (indexById.get(b.id) ?? 0)
+    );
+    const next = ready.shift();
+    if (next === undefined) break;
+    orderedTopics.push(next);
+    for (const dependent of constraints.get(next.id) ?? []) {
+      const remaining = (indegree.get(dependent) ?? 0) - 1;
+      indegree.set(dependent, remaining);
+      if (remaining === 0) {
+        const dependentTopic = topicById.get(dependent);
+        if (dependentTopic !== undefined) ready.push(dependentTopic);
+      }
+    }
+  }
+  if (orderedTopics.length !== topics.length) {
+    orderedTopics.length = 0;
+    orderedTopics.push(...[...topics].sort((a, b) => writeRank(a) - writeRank(b)));
+  }
 
   // #267: a note this command cannot read keeps the edges it already carries, so
   // the declared graph has to still be acyclic with those edges in it before any
@@ -399,9 +455,25 @@ export async function importRoadmapTopics(
       }
     }
     effective.set(candidateId, { palee_id: candidateId, depends_on: candidateDeps, topic_mastery: 0 });
-    // Only a cycle this write would join blocks it: an independent topic must
-    // still import when an unrelated pair is already stuck on a failed write.
-    return detectCyclesBounded(effective).cycles.some((cycle) => cycle.includes(candidateId));
+    // #655 — exact membership test rather than a capped cycle sample: walk out
+    // from the candidate along effective dependencies and ask whether any path
+    // returns to it. A capped enumeration can omit this candidate's cycle and
+    // fail open; this walk cannot. Only a cycle this write would join blocks
+    // it — an independent topic must still import when an unrelated pair is
+    // already stuck on a failed write.
+    const seen = new Set<string>();
+    const stack = [...candidateDeps];
+    while (stack.length > 0) {
+      const id = stack.pop();
+      if (id === undefined) continue;
+      if (id === candidateId) return true;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const node = effective.get(id);
+      if (node === undefined) continue;
+      for (const dep of node.depends_on ?? []) stack.push(dep);
+    }
+    return false;
   };
 
   for (const topic of orderedTopics) {

@@ -354,6 +354,13 @@ async function applyRecovery(
           if (candidateStat.size === 0) continue;
           const candidate = parseFrontmatter(fs.readFileSync(candidatePath, 'utf8'));
           const fm = candidate.frontmatter;
+          if (candidate.error !== undefined) {
+            // #655 / ADR-0046 — a malformed candidate cannot be checked for a
+            // saved revision, so it vetoes the legacy fallback like an
+            // unreadable one; exact versioned evidence is unaffected.
+            legacyReuseVetoed = true;
+            continue;
+          }
           if (!isConfirmedSession(fm) || typeof fm.session_id !== 'string') continue;
           if (fm.status !== 'completed') continue;
           if (String(fm.topic_id ?? 'unknown') !== topicId) continue;
@@ -463,7 +470,10 @@ async function applyRecovery(
             break;
           }
         } catch {
-          // Unreadable candidate: never block recovery over a note we cannot read.
+          // #655 / ADR-0046 — a note that became unreadable between the veto
+          // pre-scan and this scan must veto legacy reuse, not be treated as
+          // absent (mirrors the pre-scan's unreadable-candidate handling).
+          legacyReuseVetoed = true;
         }
       }
     }

@@ -741,12 +741,25 @@ function findPendingCompletion(
 function readDraftSnapshotForGate(vaultPath: string, draftPath: string): string | null {
   try {
     assertContainedInVault(vaultPath, draftPath);
-    // No-follow descriptor + fstat: a link, FIFO, device or oversized entry
-    // swapped in after the scan must not be followed, hung on or read whole.
-    const fd = fs.openSync(draftPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    // lstat before open plus O_NOFOLLOW|O_NONBLOCK plus identity check: a FIFO,
+    // link or device swapped in after the scan must neither block open() nor be
+    // followed, and O_NONBLOCK is the only thing that keeps a FIFO open from
+    // hanging until a writer connects (O_NOFOLLOW is 0 on win32).
+    const before = fs.lstatSync(draftPath);
+    if (!before.isFile() || before.isSymbolicLink()) return null;
+    const openFlags =
+      fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+    const fd = fs.openSync(draftPath, openFlags);
     try {
       const stat = fs.fstatSync(fd);
-      if (!stat.isFile() || stat.size > MAX_NOTE_SOURCE_BYTES) return null;
+      if (
+        !stat.isFile() ||
+        stat.size > MAX_NOTE_SOURCE_BYTES ||
+        stat.dev !== before.dev ||
+        stat.ino !== before.ino
+      ) {
+        return null;
+      }
       const buffer = Buffer.allocUnsafe(MAX_NOTE_SOURCE_BYTES + 1);
       let total = 0;
       while (total < buffer.length) {
@@ -759,8 +772,9 @@ function readDraftSnapshotForGate(vaultPath: string, draftPath: string): string 
     } finally {
       fs.closeSync(fd);
     }
-  } catch (err: unknown) {
-    if (isContainmentError(err)) throw err;
+  } catch {
+    // Includes a containment refusal (a link resolving outside the vault): the
+    // gate reads nothing and leaves the draft unresolved for the refusal below.
     return null;
   }
 }
