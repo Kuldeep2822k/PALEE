@@ -1810,7 +1810,7 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     let injected = false;
     (fs as unknown as { unlinkSync: typeof fs.unlinkSync }).unlinkSync = ((target: fs.PathLike) => {
       const result = realUnlinkSync(target);
-      if (!injected && path.resolve(String(target)) === path.resolve(draft)) {
+      if (!injected && path.basename(String(target)) === path.basename(draft)) {
         injected = true;
         fs.writeFileSync(concurrentPath, concurrentContent, 'utf8');
       }
