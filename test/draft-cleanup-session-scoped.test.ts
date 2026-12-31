@@ -11,7 +11,7 @@ import { sessionCommand } from '../src/cli/session';
 import { saveConfig } from '../src/cli/config';
 import { deleteSessionNote, deleteTopicDrafts, getConsumedDraftPaths, getTopicDrafts, loadSessions, recoverDraft, updateHotMemory, writeDraftCheckpoint, Lock } from '../src/storage';
 import { parseFrontmatter, computeFingerprint } from '../src/storage/frontmatter';
-import { readNoteSnapshotResult } from '../src/storage/note-snapshot';
+import { readNoteSnapshotResult, MAX_SESSION_NOTE_BYTES } from '../src/storage/note-snapshot';
 
 /**
  * #565 (P3-02) — draft cleanup is session-scoped and lock-aware.
@@ -1509,6 +1509,66 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     if (!grown.ok) assert.match(grown.reason, /changed while being inspected/);
   });
 
+  test('getConsumedDraftPaths disables legacy fallback for fingerprinted drafts when candidate evidence is incomplete (#655 review)', async () => {
+    const legacyDraft = writeDraft('DRAFT-S-incomp001', 'T-scoped', minutesAgo(10));
+    const legacyFingerprint = computeFingerprint(fs.readFileSync(legacyDraft, 'utf8'));
+    const exactDraft = writeDraft('DRAFT-S-incomp002', 'T-scoped', minutesAgo(10));
+    const exactFingerprint = computeFingerprint(fs.readFileSync(exactDraft, 'utf8'));
+    writeCompletedNote(
+      'S-20260101T000000-00000090.md',
+      'S-20260101T000000-00000090',
+      'Draft checkpoint: DRAFT-S-incomp001.md',
+      minutesAgo(5)
+    );
+    writeCompletedNote(
+      'S-20260101T000000-00000091.md',
+      'S-20260101T000000-00000091',
+      `Draft checkpoint: DRAFT-S-incomp002.md [fingerprint: ${exactFingerprint}]`,
+      minutesAgo(5)
+    );
+    // An unreadable/oversized candidate could have held another marker revision;
+    // it must stop the legacy fallback for every fingerprinted draft, while an
+    // exact versioned match and the path-only caller contract stay intact.
+    const oversizedCandidate = path.join(
+      vaultDir,
+      '.palee',
+      'sessions',
+      'S-20260101T000000-00000092.md'
+    );
+    fs.writeFileSync(
+      oversizedCandidate,
+      '---\npalee_schema: 1\nsession_id: S-20260101T000000-00000092\ntopic_id: T-scoped\nstatus: completed\n---\n' +
+        'z'.repeat(600 * 1024),
+      'utf8'
+    );
+    const consumed = getConsumedDraftPaths(vaultDir, [
+      { path: legacyDraft, fingerprint: legacyFingerprint },
+      { path: exactDraft, fingerprint: exactFingerprint },
+    ]);
+    assert.strictEqual(consumed.has(legacyDraft), false, 'legacy marker is not authoritative with incomplete candidates');
+    assert.strictEqual(consumed.has(exactDraft), true, 'an exact versioned match still counts');
+    const pathOnlyConsumed = getConsumedDraftPaths(vaultDir, [legacyDraft]);
+    assert.strictEqual(pathOnlyConsumed.has(legacyDraft), true, 'path-only callers keep their existing contract');
+  });
+
+  test('recoverDraft save clears a markerless active topic belonging to the saved draft, preserves a different one (#655 review)', async () => {
+    const startedAt = minutesAgo(30);
+    const sameDraft = writeDraft('DRAFT-S-gate0014', 'T-scoped', startedAt);
+    await updateHotMemory(vaultDir, null, 'T-scoped', '', startedAt);
+    assert.strictEqual(await recoverDraft(vaultDir, sameDraft, 'save'), true);
+    const clearedHot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(clearedHot.frontmatter?.active_topic, null, 'the completed markerless session is not left active');
+    assert.strictEqual(clearedHot.frontmatter?.started_at, null);
+
+    const otherStart = minutesAgo(20);
+    const otherDraft = writeDraft('DRAFT-S-gate0015', 'T-other', otherStart);
+    await updateHotMemory(vaultDir, null, 'T-scoped', '', startedAt);
+    assert.strictEqual(await recoverDraft(vaultDir, otherDraft, 'save'), true);
+    const preservedHot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(preservedHot.frontmatter?.active_topic, 'T-scoped', 'a different active session is preserved');
+    assert.strictEqual(preservedHot.frontmatter?.started_at, startedAt);
+  });
+
   test('recoverDraft save vetoes legacy reuse for a truncated candidate session (#655 review)', async () => {
     const draft = writeDraft('DRAFT-S-veto0003', 'T-scoped', minutesAgo(10));
     const draftParsed = parseFrontmatter(fs.readFileSync(draft, 'utf8'));
@@ -1542,7 +1602,7 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     fs.writeFileSync(
       oversizedPath,
       '---\npalee_schema: 1\nsession_id: S-20260101T000000-00000080\ntopic_id: T-scoped\nstatus: completed\n---\n' +
-        'o'.repeat(512 * 1024),
+        'o'.repeat(MAX_SESSION_NOTE_BYTES),
       'utf8'
     );
     const truncatedPath = path.join(sessionsDir, 'S-20260101T000000-00000081.md');
@@ -1558,6 +1618,13 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
       'Valid content',
       minutesAgo(10)
     );
+    const recoveredPath = path.join(sessionsDir, 'S-20260101T000000-00000093.md');
+    fs.writeFileSync(
+      recoveredPath,
+      '---\npalee_schema: 1\nsession_id: S-20260101T000000-00000093\ntopic_id: T-scoped\nstarted_at: "2026-01-01T00:00:00.000Z"\nended_at: "2026-01-01T00:01:00.000Z"\nstatus: completed\n---\n' +
+        'r'.repeat(600 * 1024),
+      'utf8'
+    );
     const linkPath = path.join(sessionsDir, 'S-20260101T000000-00000083.md');
     try {
       fs.symlinkSync(realPath, linkPath);
@@ -1570,7 +1637,11 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     const oversized = loaded.find((s) => s.filePath === oversizedPath);
     const truncated = loaded.find((s) => s.filePath === truncatedPath);
     const linked = loaded.find((s) => s.filePath === linkPath);
-    assert.ok(oversized?.readError !== undefined, 'an oversized S note is a candidate read failure');
+    const recovered = loaded.find((s) => s.filePath === recoveredPath);
+    assert.ok(recovered !== undefined, 'a 600 KiB Save output is within the session loader ceiling');
+    assert.strictEqual(recovered?.readError, undefined);
+    assert.strictEqual(recovered?.frontmatter?.topic_id, 'T-scoped');
+    assert.ok(oversized?.readError !== undefined, 'a session note beyond the recovery ceiling is a read failure');
     assert.match(String(oversized?.readError), /Oversized source/);
     assert.ok(linked?.readError !== undefined, 'an in-vault symlink to session content is a read failure');
     assert.match(String(linked?.readError), /regular file/);

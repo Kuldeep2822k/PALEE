@@ -773,9 +773,15 @@ async function retireConsumedDraftLeftovers(vaultPath: string, draftPaths: strin
     // draft under its own lock and fingerprint. A failure leaves the draft in
     // place for the refusal below.
     try {
-      if (await recoverDraft(vaultPath, record.path, 'save', undefined, record.fingerprint)) {
-        remaining.delete(record.path);
-      }
+      const saved = await recoverDraft(
+        vaultPath,
+        record.path,
+        'save',
+        undefined,
+        record.fingerprint,
+        { automaticCleanup: true }
+      );
+      if (saved) remaining.delete(record.path);
     } catch {
       // The draft is still the only copy of its notes; keep it unresolved.
     }

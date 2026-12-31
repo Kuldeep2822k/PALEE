@@ -240,6 +240,15 @@ describe('Memory System', () => {
     assert.ok(truncated.endsWith('...'));
   });
 
+  test('truncateWords bounds a single giant token by bytes, not just words (#655 review)', () => {
+    const truncated = truncateWords('x'.repeat(20000), MAX_HOT_WORDS);
+    assert.ok(Buffer.byteLength(truncated, 'utf8') <= 8 * 1024, 'hot body stays within the byte ceiling');
+    assert.ok(truncated.endsWith('...'));
+    const emoji = truncateWords('😀'.repeat(5000), MAX_HOT_WORDS);
+    assert.ok(Buffer.byteLength(emoji, 'utf8') <= 8 * 1024);
+    assert.ok(emoji.endsWith('...'));
+  });
+
   test('formatDateOnly formats Date object as YYYY-MM-DD', () => {
     const date = new Date('2026-08-08T18:00:00+05:30');
     const formatted = formatDateOnly(date);

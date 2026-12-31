@@ -197,11 +197,12 @@ export async function recoverDraft(
   draftPath: string,
   action: DraftRecoveryAction,
   onSkip?: (reason: 'locked' | 'fingerprint_mismatch', sessionId?: string) => void,
-  expectedFingerprint?: string
+  expectedFingerprint?: string,
+  options?: { automaticCleanup?: boolean }
 ): Promise<boolean> {
   const lock = action === 'save' ? await acquireSessionState(vaultPath) : undefined;
   try {
-    return await applyRecovery(vaultPath, draftPath, action, lock, onSkip, expectedFingerprint);
+    return await applyRecovery(vaultPath, draftPath, action, lock, onSkip, expectedFingerprint, options);
   } finally {
     lock?.release();
   }
@@ -213,7 +214,8 @@ async function applyRecovery(
   action: DraftRecoveryAction,
   lock: Lock | undefined,
   onSkip?: (reason: 'locked' | 'fingerprint_mismatch', sessionId?: string) => void,
-  expectedFingerprint?: string
+  expectedFingerprint?: string,
+  options?: { automaticCleanup?: boolean }
 ): Promise<boolean> {
   if (!fs.existsSync(draftPath)) return true; // Already gone — the requested end state holds.
 
@@ -246,10 +248,16 @@ async function applyRecovery(
     // path; otherwise an automatic Save during `session start` would clear the
     // topic before start resolves it.
     let legacyActiveTopic: string | null = null;
+    let legacyActiveStartedAt: string | null = null;
     try {
       if (readActiveSession(vaultPath) === null) {
-        const active = resolveActiveTopic(readHotMemory(vaultPath));
-        if (active !== null && active.length > 0) legacyActiveTopic = active;
+        const hot = readHotMemory(vaultPath);
+        const active = resolveActiveTopic(hot);
+        if (active !== null && active.length > 0) {
+          legacyActiveTopic = active;
+          const rawHotStart = hot.frontmatter?.started_at;
+          legacyActiveStartedAt = typeof rawHotStart === 'string' ? rawHotStart.trim() : null;
+        }
       }
     } catch {
       // Nothing provable to preserve.
@@ -266,6 +274,22 @@ async function applyRecovery(
 
     const topicId = frontmatter ? (frontmatter.topic_id as string) || 'unknown' : 'unknown';
     const rawStarted = frontmatter && typeof frontmatter.started_at === 'string' ? frontmatter.started_at.trim() : '';
+    // Preserve a markerless active topic for automatic cleanup (the start gate
+    // needs it to resolve an unqualified start) or for an interactive Save of a
+    // checkpoint that belongs to a *different* active session. When an
+    // interactive Save completes the very session hot.md still names (same
+    // topic and start), let the rebuild clear that legacy projection so a new
+    // start on the topic begins at the current time instead of re-counting the
+    // already-saved interval.
+    const belongsToLegacyActive =
+      legacyActiveTopic !== null &&
+      legacyActiveStartedAt !== null &&
+      topicId.trim() === legacyActiveTopic &&
+      rawStarted === legacyActiveStartedAt;
+    const preservedLegacyTopic =
+      legacyActiveTopic !== null && (options?.automaticCleanup === true || !belongsToLegacyActive)
+        ? legacyActiveTopic
+        : null;
     const nowIso = new Date().toISOString();
     const nowTime = new Date(nowIso).getTime();
     const draftStart = rawStarted && !Number.isNaN(new Date(rawStarted).getTime()) ? new Date(rawStarted).getTime() : nowTime;
@@ -558,7 +582,7 @@ async function applyRecovery(
     await rebuildUnderSessionLock(
       vaultPath,
       lock,
-      legacyActiveTopic !== null ? { preserveActiveTopicId: legacyActiveTopic } : undefined
+      preservedLegacyTopic !== null ? { preserveActiveTopicId: preservedLegacyTopic } : undefined
     );
     // #655 — a Save that wrote or reused a session but whose unlink was skipped
     // still knows which session the draft resolved to. Hand it to the caller's
@@ -763,6 +787,7 @@ export function getConsumedDraftPaths(
   const anyVersioned = new Set<string>();
   const legacyMarkerSeen = new Set<string>();
   const pathOnlySeen = new Set<string>();
+  let incompleteCandidateEvidence = false;
   for (const file of fs.readdirSync(sessionsDir).sort()) {
     if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
     try {
@@ -771,8 +796,16 @@ export function getConsumedDraftPaths(
         path.join(sessionsDir, file),
         options?.maxCandidateBytes ?? MAX_NOTE_SOURCE_BYTES
       );
-      if (snapshot === null) continue;
-      const { frontmatter, body } = parseSessionNote(snapshot.content);
+      if (snapshot === null) {
+        incompleteCandidateEvidence = true;
+        continue;
+      }
+      const parsedCandidate = parseSessionNote(snapshot.content);
+      if (parsedCandidate.error !== undefined) {
+        incompleteCandidateEvidence = true;
+        continue;
+      }
+      const { frontmatter, body } = parsedCandidate;
       if (!isConfirmedSession(frontmatter) || frontmatter.status !== 'completed') continue;
       const bodyLines = body.split(/\r?\n/).map((line) => line.trim());
       for (const [name, draft] of draftMarkers) {
@@ -788,20 +821,30 @@ export function getConsumedDraftPaths(
         if (bodyLines.includes(marker)) legacyMarkerSeen.add(draft.path);
       }
     } catch {
-      // An unreadable completed note cannot prove that this draft was consumed.
+      // An unreadable completed note cannot prove that this draft was consumed,
+      // and it also cannot prove the legacy fallback is safe to use.
+      incompleteCandidateEvidence = true;
     }
   }
   // #655 — the strict revision mode exists for the session-start leftover
   // gate: only a versioned marker naming this draft's exact current fingerprint
   // proves consumption there. A legacy path-only marker cannot say which
   // revision was consumed, so it must never authorize deleting a draft.
+  // For fingerprinted drafts, an unreadable or unparseable candidate also
+  // disables the legacy fallback: one skipped note could have recorded another
+  // revision, and padding it past the read cap must not make an older legacy
+  // marker look authoritative again. Exact versioned matches and the separate
+  // path-only caller contract are unaffected.
   const strictRevision = options?.strictRevision === true;
   for (const draft of records) {
     if (draft.fingerprint === null) {
       if (!strictRevision && pathOnlySeen.has(draft.path)) consumed.add(draft.path);
     } else if (
       exactRevision.has(draft.path) ||
-      (!strictRevision && legacyMarkerSeen.has(draft.path) && !anyVersioned.has(draft.path))
+      (!strictRevision &&
+        !incompleteCandidateEvidence &&
+        legacyMarkerSeen.has(draft.path) &&
+        !anyVersioned.has(draft.path))
     ) {
       consumed.add(draft.path);
     }

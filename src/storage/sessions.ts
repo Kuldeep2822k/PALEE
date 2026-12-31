@@ -33,7 +33,7 @@ import { Lock } from './lock';
 import { relativeVaultPath } from './vault-walker';
 import { assertWithinDirectory, assertContainedInVault, containmentError } from './containment';
 import { getSessionsDir } from './palee-dirs';
-import { readNoteSnapshotResult } from './note-snapshot';
+import { readNoteSnapshotResult, MAX_SESSION_NOTE_BYTES } from './note-snapshot';
 import { isConfirmedSession, readHotMemory } from './hot-index';
 import { CompletedSessionRecord, FrontmatterResult } from '../types';
 
@@ -184,7 +184,7 @@ function loadSessions(
       // applies the same contained, non-following regular-file and source-cap
       // classification that draft recovery uses, so validation's read-failure
       // rule reports candidates recovery would refuse.
-      const snapshotResult = readNoteSnapshotResult(vaultPath, filePath);
+      const snapshotResult = readNoteSnapshotResult(vaultPath, filePath, MAX_SESSION_NOTE_BYTES);
       if (!snapshotResult.ok) {
         sessions.push({
           sessionId,

@@ -48,6 +48,14 @@ export const MAX_RECOVERY_SOURCE_BYTES = 8 * 1024 * 1024;
 export const RECOVERY_ENVELOPE_SLACK_BYTES = 8 * 1024;
 
 /**
+ * Bounded ceiling used by the session loader / validation for a session note:
+ * the largest completed note an explicit Save can write (an oversized draft at
+ * the recovery cap plus its envelope/marker slack).
+ */
+export const MAX_SESSION_NOTE_BYTES =
+  MAX_RECOVERY_SOURCE_BYTES + RECOVERY_ENVELOPE_SLACK_BYTES;
+
+/**
  * Reads one note through a contained, non-following regular-file descriptor.
  *
  * @param vaultPath - Vault root path

@@ -73,12 +73,18 @@ by a grace window rather than an unsafe immediate reclaim. See
 - Note/session snapshot reads used by draft recovery, the session-start gate and
   `loadSessions` go through a contained, non-following descriptor reader
   (`lstat` regular non-symlink, `O_NOFOLLOW|O_NONBLOCK`, `dev`/`ino` identity
-  check, descriptor-sized bounded buffer). Automatic recovery and validation use
-  the 512 KiB `MAX_NOTE_SOURCE_BYTES`; an explicit Save may read legacy draft
-  checkpoints up to `MAX_RECOVERY_SOURCE_BYTES` (8 MiB) and candidate evidence up
-  to the draft's byte size plus 8 KiB envelope slack, so a near-cap draft's
-  over-cap completion note is still recognized on retry.
-- `hot.md` is bounded to **250 words** (`MAX_HOT_WORDS`); it is a derived view,
+  check, descriptor-sized bounded buffer). The automatic gate reads draft
+  checkpoints up to 512 KiB (`MAX_NOTE_SOURCE_BYTES`); an explicit Save may read
+  legacy draft checkpoints up to `MAX_RECOVERY_SOURCE_BYTES` (8 MiB). Candidate
+  session evidence is read up to `max(MAX_NOTE_SOURCE_BYTES, draftBytes +
+  RECOVERY_ENVELOPE_SLACK_BYTES)` (the draft's byte length plus 8 KiB envelope
+  slack when that is larger) so a near-cap draft's over-cap completion note is
+  recognized on retry. `loadSessions`/validation accepts session notes up to
+  `MAX_SESSION_NOTE_BYTES = MAX_RECOVERY_SOURCE_BYTES +
+  RECOVERY_ENVELOPE_SLACK_BYTES` (8 MiB + 8 KiB), covering the largest note an
+  explicit Save can write, and refuses linked, special or larger entries.
+- `hot.md` is bounded to **250 words** (`MAX_HOT_WORDS`) and an 8 KiB UTF-8 byte
+  ceiling (`MAX_HOT_BYTES`) for its body; it is a derived view,
   rebuilt from canonical sessions, never a second source of truth.
 - `index.md` is derived and rebuildable; deleting it is a legal state.
 - The CLI does not put diagnostics or history under `.palee`; that directory is
