@@ -6,7 +6,7 @@ Accepted (2026-11-29)
 
 Amended by ADR-0042: require a matching live marker before retiring unsaved drafts on a topic with history.
 
-Amended by ADR-0045: `session start` retires consumed draft leftovers before refusing, on strict versioned evidence only; a legacy path-only marker never authorizes deletion.
+Amended by ADR-0045: `session start` saves consumed draft leftovers through the Save path before retiring them, on strict versioned evidence only; a legacy path-only marker never authorizes deletion.
 
 Amended by ADR-0046: an unreadable or unparseable candidate session note vetoes legacy reuse instead of being skipped, and `palee validate` reports the affected draft checkpoints.
 

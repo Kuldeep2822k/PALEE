@@ -1241,20 +1241,135 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
   // #655 — a completed `session end` can leave a checkpoint it already
   // recorded behind (held lock, refresh during the pass). A later
   // non-interactive start must retire that consumed leftover under strict
-  // versioned evidence instead of refusing on a decision already made.
-  test('session start retires a consumed draft leftover before refusing (#655)', async () => {
+  // versioned evidence instead of refusing on a decision already made — but a
+  // marker proves consumption, not that the notes were copied, so it saves the
+  // notes before unlinking.
+  test('session start saves the consumed draft notes before retiring the marker-only leftover (#655)', async () => {
     const draft = writeDraft('DRAFT-S-gate0001', 'T-scoped', minutesAgo(30));
-    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
-    writeCompletedNote(
+    const draftContent = fs.readFileSync(draft, 'utf8');
+    const draftBody = parseFrontmatter(draftContent).body.trim();
+    const fingerprint = computeFingerprint(draftContent);
+    const completionNote = writeCompletedNote(
       'S-gate0001.md',
       'S-gate0001',
       `Completed learning session for T-scoped.\nDuration: 1 min.\nDraft checkpoint: DRAFT-S-gate0001.md [fingerprint: ${fingerprint}]`,
       minutesAgo(30)
     );
+    const before = completedSessionPaths();
 
     await sessionCommand('start', { topic: 'T-scoped' });
     assert.strictEqual(process.exitCode, undefined, 'a consumed leftover must not hold the start at exit 2');
     assert.strictEqual(fs.existsSync(draft), false, 'the already-consumed checkpoint is retired');
+    assert.ok(
+      !fs.readFileSync(completionNote, 'utf8').includes(draftBody),
+      'the session-end completion note carries only the marker, not the notes'
+    );
+    const added = completedSessionPaths().filter((p) => !before.includes(p));
+    const savedNote = added[0];
+    assert.ok(savedNote !== undefined, 'a notes-bearing session is written before the draft is retired');
+    assert.strictEqual(added.length, 1);
+    const saved = fs.readFileSync(savedNote, 'utf8');
+    assert.ok(saved.includes(draftBody), 'the draft notes are durably stored before the only copy is unlinked');
+    assert.ok(saved.includes(`Draft checkpoint: DRAFT-S-gate0001.md [fingerprint: ${fingerprint}]`));
+  });
+
+  test('session start reuses a consumed note that already carries the draft notes (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-gate0008', 'T-scoped', minutesAgo(30));
+    const draftContent = fs.readFileSync(draft, 'utf8');
+    const draftBody = parseFrontmatter(draftContent).body.trim();
+    const fingerprint = computeFingerprint(draftContent);
+    writeCompletedNote(
+      'S-gate0008.md',
+      'S-gate0008',
+      `${draftBody}\n\nDraft checkpoint: DRAFT-S-gate0008.md [fingerprint: ${fingerprint}]`,
+      minutesAgo(30)
+    );
+    const before = completedSessionPaths();
+
+    await sessionCommand('start', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, undefined, 'the consumed leftover does not hold the start at exit 2');
+    assert.strictEqual(fs.existsSync(draft), false, 'the consumed checkpoint is retired');
+    assert.strictEqual(
+      completedSessionPaths().length,
+      before.length,
+      'a marked note that already carries the notes is reused instead of writing a duplicate'
+    );
+  });
+
+  test('a refused phantom-topic start leaves a consumed leftover untouched (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-gate0009', 'T-scoped', minutesAgo(30));
+    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
+    const completionNote = writeCompletedNote(
+      'S-gate0009.md',
+      'S-gate0009',
+      `Draft checkpoint: DRAFT-S-gate0009.md [fingerprint: ${fingerprint}]`,
+      minutesAgo(30)
+    );
+    const before = completedSessionPaths();
+    const completionBefore = fs.readFileSync(completionNote, 'utf8');
+    const hotBefore = fs.existsSync(path.join(vaultDir, '.palee', 'hot.md'));
+
+    await sessionCommand('start', { topic: 'T-does-not-exist-999' });
+    assert.strictEqual(process.exitCode, 2, 'the phantom topic refuses the start');
+    assert.strictEqual(fs.existsSync(draft), true, 'validation runs before any draft retirement');
+    assert.strictEqual(fs.readFileSync(completionNote, 'utf8'), completionBefore);
+    assert.strictEqual(completedSessionPaths().length, before.length, 'no session was saved');
+    assert.strictEqual(
+      fs.existsSync(path.join(vaultDir, '.palee', 'hot.md')),
+      hotBefore,
+      'no derived view was created'
+    );
+  });
+
+  test('a draft refreshed after the gate snapshot is not saved or retired on stale evidence (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-gate0010', 'T-scoped', minutesAgo(30));
+    const originalContent = fs.readFileSync(draft, 'utf8');
+    const fingerprint = computeFingerprint(originalContent);
+    writeCompletedNote(
+      'S-gate0010.md',
+      'S-gate0010',
+      `Draft checkpoint: DRAFT-S-gate0010.md [fingerprint: ${fingerprint}]`,
+      minutesAgo(30)
+    );
+    const refreshedContent = originalContent.replace('Draft body', 'Refreshed body');
+    const before = completedSessionPaths();
+    const realReadSync = fs.readSync;
+    let flipped = false;
+    (fs as any).readSync = (...args: unknown[]) => {
+      const result = (realReadSync as (...a: unknown[]) => number).apply(fs, args);
+      if (!flipped) {
+        flipped = true;
+        fs.writeFileSync(draft, refreshedContent, 'utf8');
+      }
+      return result;
+    };
+    try {
+      await sessionCommand('start', { topic: 'T-scoped' });
+    } finally {
+      (fs as any).readSync = realReadSync;
+    }
+
+    assert.strictEqual(process.exitCode, 2, 'the refreshed draft is not consumed by the old marker');
+    assert.strictEqual(fs.existsSync(draft), true, 'the refreshed checkpoint survives');
+    assert.strictEqual(fs.readFileSync(draft, 'utf8'), refreshedContent);
+    assert.strictEqual(completedSessionPaths().length, before.length, 'no session was written');
+  });
+
+  test('recoverDraft save refuses a draft whose snapshot fingerprint changed (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-gate0011', 'T-scoped', minutesAgo(10));
+    const before = completedSessionPaths();
+    const reasons: string[] = [];
+    const saved = await recoverDraft(
+      vaultDir,
+      draft,
+      'save',
+      (reason) => reasons.push(reason),
+      'a'.repeat(64)
+    );
+    assert.strictEqual(saved, false);
+    assert.deepStrictEqual(reasons, ['fingerprint_mismatch']);
+    assert.strictEqual(fs.existsSync(draft), true, 'the draft is kept');
+    assert.strictEqual(completedSessionPaths().length, before.length, 'no session is written');
   });
 
   test('session start keeps a draft whose only evidence is a legacy path-only marker (#655)', async () => {
@@ -1276,6 +1391,7 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
       minutesAgo(30)
     );
 
+    const before = completedSessionPaths();
     const lock = new Lock(vaultDir, draft);
     await lock.acquire();
     try {
@@ -1285,11 +1401,21 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     }
     assert.strictEqual(process.exitCode, 2, 'a consumed draft held by a live writer still refuses');
     assert.strictEqual(fs.existsSync(draft), true, 'the locked draft survives the gate');
+    assert.strictEqual(
+      completedSessionPaths().length,
+      before.length + 1,
+      'the blocked retirement still saved the notes into a session before the unlink was skipped'
+    );
 
     process.exitCode = undefined;
     await sessionCommand('start', { topic: 'T-scoped' });
     assert.strictEqual(process.exitCode, undefined, 'the retry retires it and starts');
     assert.strictEqual(fs.existsSync(draft), false);
+    assert.strictEqual(
+      completedSessionPaths().length,
+      before.length + 1,
+      'the retry reuses the saved session instead of writing another duplicate'
+    );
   });
 
   test('getConsumedDraftPaths strictRevision ignores legacy evidence and keeps exact matches (#655)', () => {
@@ -1403,7 +1529,7 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
 
   // #655 — a candidate session note that cannot be read must not be skipped
   // silently: it may record another revision, so it vetoes the legacy fallback.
-  test('an unreadable candidate session vetoes legacy reuse instead of being skipped (#655)', async () => {
+  test('an unreadable candidate session vetoes legacy reuse instead of being skipped (#655)', async (t) => {
     const draft = writeDraft('DRAFT-S-veto0001', 'T-scoped', minutesAgo(10));
     const draftParsed = parseFrontmatter(fs.readFileSync(draft, 'utf8'));
     const draftBody = draftParsed.body.trim();
@@ -1421,7 +1547,12 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     // the containment guard refuse in every scan that tries to read it.
     const outside = path.join(tempDir, 'outside-session.md');
     fs.writeFileSync(outside, 'unreadable candidate\n', 'utf8');
-    fs.symlinkSync(outside, path.join(vaultDir, '.palee', 'sessions', 'S-20260102T000000-00000072.md'));
+    try {
+      fs.symlinkSync(outside, path.join(vaultDir, '.palee', 'sessions', 'S-20260102T000000-00000072.md'));
+    } catch {
+      t.skip('file symlink creation is not permitted on this platform');
+      return;
+    }
 
     const before = completedSessionPaths();
     assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
@@ -1459,7 +1590,7 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     );
   });
 
-  test('non-interactive start does not follow a symlinked draft checkpoint (#655)', async () => {
+  test('non-interactive start does not follow a symlinked draft checkpoint (#655)', async (t) => {
     const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
     fs.mkdirSync(sessionsDir, { recursive: true });
     const outside = path.join(tempDir, 'outside-draft.md');
@@ -1474,7 +1605,12 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
       minutesAgo(10)
     );
     const linkPath = path.join(sessionsDir, 'DRAFT-S-link0001.md');
-    fs.symlinkSync(outside, linkPath);
+    try {
+      fs.symlinkSync(outside, linkPath);
+    } catch {
+      t.skip('file symlink creation is not permitted on this platform');
+      return;
+    }
 
     await sessionCommand('start', { topic: 'T-scoped' });
     assert.strictEqual(process.exitCode, 2, 'the symlinked draft must stay unresolved');
@@ -1500,6 +1636,28 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     await sessionCommand('start', { topic: 'T-scoped' });
     assert.strictEqual(process.exitCode, 2, 'a FIFO draft must be refused rather than hanging start');
     assert.strictEqual(fs.lstatSync(fifoPath).isFIFO(), true);
+  });
+
+  test('non-interactive start does not block on a FIFO candidate session note (#655)', async (t) => {
+    if (process.platform === 'win32') {
+      t.skip('mkfifo is POSIX-only');
+      return;
+    }
+    const draft = writeDraft('DRAFT-S-fifo0002', 'T-scoped', minutesAgo(10));
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const fifoNote = path.join(sessionsDir, 'S-20260102T000000-00000077.md');
+    try {
+      execFileSync('mkfifo', [fifoNote], { timeout: CLI_SPAWN_TIMEOUT_MS });
+    } catch {
+      t.skip('mkfifo unavailable');
+      return;
+    }
+
+    await sessionCommand('start', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, 2, 'the pending draft still refuses without reading the FIFO candidate');
+    assert.strictEqual(fs.existsSync(draft), true, 'the pending draft stays on disk');
+    assert.strictEqual(fs.lstatSync(fifoNote).isFIFO(), true);
   });
 
   test('non-interactive start refuses an oversized consumed draft at the cap (#655)', async () => {

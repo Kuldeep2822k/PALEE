@@ -21,6 +21,7 @@ import { atomicWrite, isConflictError } from './atomic-write';
 import type { Lock } from './lock';
 import { assertContainedInVault } from './containment';
 import { getSessionsDir } from './palee-dirs';
+import { MAX_NOTE_SOURCE_BYTES } from './source-cap';
 import { generateSessionId, isValidSessionId, parseSessionNote, writeSessionNote, deleteSessionNote } from './sessions';
 import { isConfirmedSession, acquireSessionState, rebuildUnderSessionLock } from './hot-index';
 import { DraftRecoveryAction } from '../types';
@@ -43,6 +44,66 @@ export function generateDraftId(): string {
 /** Maximum retry attempts when writeDraftCheckpoint encounters an OCC conflict (#358). */
 const MAX_CHECKPOINT_ATTEMPTS = 3;
 const CHECKPOINT_RETRY_BASE_MS = 50;
+
+interface NoteSnapshot {
+  content: string;
+  mtimeMs: number;
+}
+
+/**
+ * Reads a candidate session note as evidence, refusing anything that is not a
+ * contained, non-following regular file within the note source cap.
+ *
+ * @param vaultPath - Vault root path
+ * @param notePath - Absolute path to the candidate note
+ * @returns The note text and the `mtime` of the same opened descriptor, or
+ * `null` when the evidence is unusable
+ *
+ * @remarks
+ * `#655 review` — the consumption and recovery scans used to call
+ * `fs.readFileSync` on every `S-*.md` entry. A symlink resolving outside the
+ * vault, a FIFO (which blocks a plain `open` until a writer connects) or an
+ * oversized file could therefore hang or read past the vault boundary. Every
+ * unusable entry is reported as `null` so callers leave the draft unresolved
+ * (or veto legacy reuse) instead of blocking on it, while valid candidates keep
+ * their existing parsed bytes. `mtimeMs` comes from the verified descriptor
+ * rather than a later path-based `stat`, so write-order evidence cannot come
+ * from a swapped entry.
+ */
+function readNoteSnapshot(vaultPath: string, notePath: string): NoteSnapshot | null {
+  try {
+    assertContainedInVault(vaultPath, notePath);
+    const before = fs.lstatSync(notePath);
+    if (!before.isFile() || before.isSymbolicLink()) return null;
+    const openFlags =
+      fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+    const fd = fs.openSync(notePath, openFlags);
+    try {
+      const stat = fs.fstatSync(fd);
+      if (
+        !stat.isFile() ||
+        stat.size > MAX_NOTE_SOURCE_BYTES ||
+        stat.dev !== before.dev ||
+        stat.ino !== before.ino
+      ) {
+        return null;
+      }
+      const buffer = Buffer.allocUnsafe(MAX_NOTE_SOURCE_BYTES + 1);
+      let total = 0;
+      while (total < buffer.length) {
+        const read = fs.readSync(fd, buffer, total, buffer.length - total, null);
+        if (read === 0) break;
+        total += read;
+      }
+      if (total > MAX_NOTE_SOURCE_BYTES) return null;
+      return { content: buffer.toString('utf8', 0, total), mtimeMs: stat.mtimeMs };
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
 const CHECKPOINT_RETRY_JITTER = 0.25;
 const CHECKPOINT_RETRY_MAX_MS = 300;
 
@@ -183,11 +244,12 @@ export async function recoverDraft(
   vaultPath: string,
   draftPath: string,
   action: DraftRecoveryAction,
-  onSkip?: (reason: 'locked' | 'fingerprint_mismatch', sessionId?: string) => void
+  onSkip?: (reason: 'locked' | 'fingerprint_mismatch', sessionId?: string) => void,
+  expectedFingerprint?: string
 ): Promise<boolean> {
   const lock = action === 'save' ? await acquireSessionState(vaultPath) : undefined;
   try {
-    return await applyRecovery(vaultPath, draftPath, action, lock, onSkip);
+    return await applyRecovery(vaultPath, draftPath, action, lock, onSkip, expectedFingerprint);
   } finally {
     lock?.release();
   }
@@ -198,7 +260,8 @@ async function applyRecovery(
   draftPath: string,
   action: DraftRecoveryAction,
   lock: Lock | undefined,
-  onSkip?: (reason: 'locked' | 'fingerprint_mismatch', sessionId?: string) => void
+  onSkip?: (reason: 'locked' | 'fingerprint_mismatch', sessionId?: string) => void,
+  expectedFingerprint?: string
 ): Promise<boolean> {
   if (!fs.existsSync(draftPath)) return true; // Already gone — the requested end state holds.
 
@@ -214,7 +277,11 @@ async function applyRecovery(
 
   if (action === 'save') {
     if (!lock) throw new Error('Saving a draft requires the session-state lock');
-    const content = fs.readFileSync(draftPath, 'utf8');
+    const draftSnapshot = readNoteSnapshot(vaultPath, draftPath);
+    if (draftSnapshot === null) {
+      throw new Error(`Could not read draft checkpoint ${path.basename(draftPath)}`);
+    }
+    const content = draftSnapshot.content;
     const { frontmatter, body } = parseFrontmatter(content);
     const newSessionId = generateSessionId();
 
@@ -262,6 +329,14 @@ async function applyRecovery(
     // to matching the `# Draft Session: <id>` heading and exact body.
     const draftFileName = path.basename(draftPath);
     const draftFingerprint = computeFingerprint(content);
+    if (expectedFingerprint !== undefined && draftFingerprint !== expectedFingerprint) {
+      // #655 review — the caller proved consumption of a snapshot with this
+      // exact fingerprint; the draft changed before Save read it, so it must
+      // survive for a decision about the new revision instead of being saved and
+      // unlinked on stale evidence.
+      onSkip?.('fingerprint_mismatch');
+      return false;
+    }
     const draftHeading = `# Draft Session: ${path.basename(draftPath, '.md')}`;
     const draftBody = body.trim();
     const snapshotMarker = formatCheckpointMarker(draftFileName, draftFingerprint);
@@ -283,13 +358,7 @@ async function applyRecovery(
     // draft's own start, this pass's resolution, and the draft's last checkpoint,
     // because a stale or future-dated draft clamps to the *then*-current instant: any
     // earlier pass resolved somewhere inside that span, never outside it.
-    let draftMtimeMs = Number.NaN;
-    try {
-      draftMtimeMs = fs.statSync(draftPath).mtimeMs;
-    } catch {
-      // The draft vanished between the read and here; fall through to the write, which
-      // is today's behaviour and never loses the notes in front of us.
-    }
+    const draftMtimeMs = draftSnapshot.mtimeMs;
     const acceptedStartLow = Math.min(
       draftStart,
       parsedStart,
@@ -308,10 +377,15 @@ async function applyRecovery(
       for (const file of fs.readdirSync(sessionsDir).sort()) {
         if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
         try {
-          // Guard the read: a linked entry would be inspected outside the vault.
+          // Guard the read: a linked, special or oversized entry is unusable
+          // evidence, not a candidate that can veto or prove consumption.
           const otherPath = path.join(sessionsDir, file);
-          assertContainedInVault(vaultPath, otherPath);
-          const other = parseFrontmatter(fs.readFileSync(otherPath, 'utf8'));
+          const otherSnapshot = readNoteSnapshot(vaultPath, otherPath);
+          if (otherSnapshot === null) {
+            legacyReuseVetoed = true;
+            break;
+          }
+          const other = parseFrontmatter(otherSnapshot.content);
           const otherFm = other.frontmatter;
           if (other.error !== undefined) {
             // #655 — a malformed candidate cannot veto a specific revision, but
@@ -347,12 +421,18 @@ async function applyRecovery(
         if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
         const candidatePath = path.join(sessionsDir, file);
         try {
-          // A valid filename is not enough: the entry itself must still resolve
-          // inside the vault before its bytes are read as completion evidence.
-          assertContainedInVault(vaultPath, candidatePath);
-          const candidateStat = fs.statSync(candidatePath);
-          if (candidateStat.size === 0) continue;
-          const candidate = parseFrontmatter(fs.readFileSync(candidatePath, 'utf8'));
+          // A valid filename is not enough: the entry must be a contained,
+          // non-following regular file within the source cap before its bytes
+          // count as completion evidence.
+          const candidateSnapshot = readNoteSnapshot(vaultPath, candidatePath);
+          if (candidateSnapshot === null) {
+            legacyReuseVetoed = true;
+            continue;
+          }
+          const candidateContent = candidateSnapshot.content;
+          if (candidateContent.length === 0) continue;
+          const candidateMtimeMs = candidateSnapshot.mtimeMs;
+          const candidate = parseFrontmatter(candidateContent);
           const fm = candidate.frontmatter;
           if (candidate.error !== undefined) {
             // #655 / ADR-0046 — a malformed candidate cannot be checked for a
@@ -446,7 +526,7 @@ async function applyRecovery(
           // revision is unproven and the retry writes a new session instead of
           // retiring one. Coarse filesystems can therefore cost a duplicate here; a
           // retired draft cannot be recovered.
-          if (startDerivedFromNow && !(candidateStat.mtimeMs > draftMtimeMs)) continue;
+          if (startDerivedFromNow && !(candidateMtimeMs > draftMtimeMs)) continue;
           if (!legacyReuseVetoed && candidate.body.includes(draftHeading) && envelopeBody === draftBody) {
             alreadySavedSessionId = fm.session_id;
             break;
@@ -464,7 +544,7 @@ async function applyRecovery(
             draftBody !== '' &&
             !Number.isNaN(draftMtimeMs) &&
             envelopeBody === draftBody &&
-            candidateStat.mtimeMs >= draftMtimeMs
+            candidateMtimeMs >= draftMtimeMs
           ) {
             alreadySavedSessionId = fm.session_id;
             break;
@@ -703,8 +783,9 @@ export function getConsumedDraftPaths(
   for (const file of fs.readdirSync(sessionsDir).sort()) {
     if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
     try {
-      const content = fs.readFileSync(path.join(sessionsDir, file), 'utf8');
-      const { frontmatter, body } = parseFrontmatter(content);
+      const snapshot = readNoteSnapshot(vaultPath, path.join(sessionsDir, file));
+      if (snapshot === null) continue;
+      const { frontmatter, body } = parseFrontmatter(snapshot.content);
       if (!isConfirmedSession(frontmatter) || frontmatter.status !== 'completed') continue;
       const bodyLines = body.split(/\r?\n/).map((line) => line.trim());
       for (const [name, draft] of draftMarkers) {

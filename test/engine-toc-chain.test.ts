@@ -242,6 +242,16 @@ describe('TOC tier engine (PAL-205-C3)', () => {
           (n: number) => `[L](d/l.md)\n${'[a](<b'.repeat(n)}\n[ok](b.md)`,
           ['d/l.md', 'b.md'],
         ],
+        [
+          'a shared > whose suffix rejects every opener',
+          (n: number) => `${'[a](<b'.repeat(n)}>x)`,
+          [],
+        ],
+        [
+          'repeated openers whose own > suffix rejects',
+          (n: number) => `[a](<b>bad `.repeat(n) + ')',
+          [],
+        ],
       ] as const) {
         const smallSteps = scanCounted(build(1250)).steps;
         const largeText = build(5000);
@@ -730,6 +740,50 @@ describe('TOC tier engine (PAL-205-C3)', () => {
       assert.ok(bad !== undefined);
       assert.strictEqual(bad.destination, null);
       assert.strictEqual(bad.skip, 'unescaped-space');
+    });
+
+    it('rejects masked code spans and HTML comments as suffixes (#655 review)', () => {
+      const bareCode = extractTocLinks('[Bad](bad.md `not a title`) [Good](good.md)');
+      assert.deepStrictEqual(
+        bareCode.map((l) => l.destination ?? l.skip),
+        ['unescaped-space', 'good.md']
+      );
+      const bareComment = extractTocLinks('[Bad](bad.md <!-- not a title -->) [Good](good.md)');
+      assert.deepStrictEqual(
+        bareComment.map((l) => l.destination ?? l.skip),
+        ['unescaped-space', 'good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](<bad.md> `not a title`) [Good](good.md)').map((l) => l.destination),
+        ['good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](<bad.md> <!-- not a title -->) [Good](good.md)').map((l) => l.destination),
+        ['good.md']
+      );
+      // Masked markup inside an angle title is invalid too, not just in bare whitespace.
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](<bad.md> "ti`x`tle") [Good](good.md)').map((l) => l.destination),
+        ['good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](<bad.md> "ti<!--x-->tle") [Good](good.md)').map((l) => l.destination),
+        ['good.md']
+      );
+      // Masked markup directly after a bare destination (no genuine space) and a
+      // multiline HTML-comment suffix are both refused, not read as empty space.
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](bad.md`code`) [Good](good.md)').map((l) => l.destination ?? l.skip),
+        ['unescaped-space', 'good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks(['[Bad](bad.md <!-- x', 'y -->) [Good](good.md)'].join(String.fromCharCode(10)))
+          .map((l) => l.destination ?? l.skip),
+        ['unescaped-space', 'good.md']
+      );
+      // Genuine trailing spaces and tabs stay valid.
+      assert.deepStrictEqual(extractTocLinks('[a](<b.md>   ) [c](d.md )').map((l) => l.destination), ['b.md', 'd.md']);
+      assert.deepStrictEqual(extractTocLinks('[a](<b.md>\t)').map((l) => l.destination), ['b.md']);
     });
   });
 

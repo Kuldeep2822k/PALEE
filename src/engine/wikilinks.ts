@@ -86,16 +86,36 @@ function isEscapedAt(text: string, index: number): boolean {
   return backslashes % 2 === 1;
 }
 
-/** Index of the last occurrence of `token` that is not backslash-escaped. */
-function lastUnescapedIndex(text: string, token: string): number {
-  let found = -1;
-  let from = 0;
-  for (;;) {
-    const at = text.indexOf(token, from);
-    if (at < 0) return found;
-    if (!isEscapedAt(text, at)) found = at;
-    from = at + 1;
+/**
+ * Prefix delimiter state, built in one forward pass: for every prefix length
+ * `k`, the last unescaped `[[` opener starting before `k`, and the last `]]`
+ * closer starting before `k`.
+ *
+ * @remarks
+ * `#655` — prefix state must not rescan the whole line per link (quadratic on
+ * a line holding N links). The opener follows the escaped-opener rule
+ * (`\[[` is literal text), while the closer follows the regex and
+ * `parseWikilink` exactly: a backslash before `]]` belongs to the alias, so
+ * `[[A|C:\]] [[B]]` closes A before B starts.
+ */
+function buildPrefixDelimiterState(text: string): { open: Int32Array; close: Int32Array } {
+  const length = text.length;
+  const open = new Int32Array(length + 1);
+  const close = new Int32Array(length + 1);
+  let lastOpen = -1;
+  let lastClose = -1;
+  open[0] = -1;
+  close[0] = -1;
+  for (let k = 1; k <= length; k++) {
+    const at = k - 2;
+    if (at >= 0) {
+      if (text[at] === '[' && text[at + 1] === '[' && !isEscapedAt(text, at)) lastOpen = at;
+      if (text[at] === ']' && text[at + 1] === ']') lastClose = at;
+    }
+    open[k] = lastOpen;
+    close[k] = lastClose;
   }
+  return { open, close };
 }
 
 /**
@@ -107,6 +127,7 @@ function lastUnescapedIndex(text: string, token: string): number {
  */
 export function extractWikilinks(text: string): ParsedWikilink[] {
   const links: ParsedWikilink[] = [];
+  const delimiters = buildPrefixDelimiterState(text);
   WIKILINK_GLOBAL.lastIndex = 0;
   try {
     let match: RegExpExecArray | null;
@@ -114,10 +135,9 @@ export function extractWikilinks(text: string): ParsedWikilink[] {
       // The global scan resumes inside `[[a[[b]]` and reports `[[b]]`, so a
       // well-formed tail of an unterminated link would still slip through.
       // A match whose prefix still has an open `[[` is nested, not a link —
-      // counting only unescaped delimiters, because `\[[` is literal text and
+      // counting only unescaped openers, because `\[[` is literal text and
       // used to hide the real link after it (#655).
-      const prefix = text.slice(0, match.index);
-      if (lastUnescapedIndex(prefix, '[[') > lastUnescapedIndex(prefix, ']]')) {
+      if ((delimiters.open[match.index] ?? -1) > (delimiters.close[match.index] ?? -1)) {
         continue;
       }
       // `\[[Alpha]]` is an escaped bracket, not a link: it renders as literal

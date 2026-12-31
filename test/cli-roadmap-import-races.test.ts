@@ -286,4 +286,135 @@ describe('roadmap import isolates inspection races and never lands a cycle (#655
     );
     assert.strictEqual(fs.existsSync(path.join(vault, 'n', 'yankee.md')), true, 'the independent creation still lands');
   });
+
+  test('a cycle-closing update is deferred until a pending removal breaks the loop', async () => {
+    const dir = path.join(tempDir, 'occ-transitive-defer');
+    const vault = path.join(dir, 'vault');
+    fs.mkdirSync(path.join(vault, 'n'), { recursive: true });
+    saveConfig({ vaultPath: vault });
+
+    // Stored: T-b -> T-c -> T-a, with T-a -> T-x and a no-dep T-y. The
+    // roadmap moves T-a to T-b and T-c to T-y; T-a's write would close
+    // T-a -> T-b -> T-c -> T-a until T-c's removal lands. An unrelated locked
+    // update fails first and must not make the guard skip T-a permanently.
+    const alphaPath = path.join(vault, 'n', 'alpha.md');
+    const bravoPath = path.join(vault, 'n', 'bravo.md');
+    const charliePath = path.join(vault, 'n', 'charlie.md');
+    const yankeePath = path.join(vault, 'n', 'yankee.md');
+    const zuluPath = path.join(vault, 'n', 'zulu.md');
+    fs.writeFileSync(alphaPath, note('T-a', 'Alpha', ['T-x']), 'utf8');
+    fs.writeFileSync(bravoPath, note('T-b', 'Bravo', ['T-c']), 'utf8');
+    fs.writeFileSync(charliePath, note('T-c', 'Charlie', ['T-a']), 'utf8');
+    fs.writeFileSync(yankeePath, note('T-y', 'Yankee', []), 'utf8');
+    fs.writeFileSync(zuluPath, note('T-z', 'Zulu', ['T-q']), 'utf8');
+    const yaml = path.join(dir, 'roadmap.yaml');
+    fs.writeFileSync(
+      yaml,
+      [
+        'topics:',
+        '  - id: T-z',
+        '    title: Zulu Updated',
+        '    path: n/zulu.md',
+        '    depends_on: []',
+        '  - id: T-a',
+        '    title: Alpha Updated',
+        '    path: n/alpha.md',
+        '    depends_on: [T-b]',
+        '  - id: T-c',
+        '    title: Charlie Updated',
+        '    path: n/charlie.md',
+        '    depends_on: [T-y]',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const lock = new Lock(vault, zuluPath);
+    await lock.acquire();
+    let transcript: string;
+    try {
+      transcript = await capture(async () => {
+        await roadmapCommand({ from: yaml, yes: true });
+      });
+    } finally {
+      lock.release();
+    }
+
+    assert.strictEqual(Number(process.exitCode), 4, `the unrelated conflict still sets exit 4:\n${transcript}`);
+    assert.deepStrictEqual(
+      parseFrontmatter(fs.readFileSync(alphaPath, 'utf8')).frontmatter?.depends_on,
+      ['T-b'],
+      'the deferred update lands after the pending removal breaks the loop'
+    );
+    assert.deepStrictEqual(
+      parseFrontmatter(fs.readFileSync(charliePath, 'utf8')).frontmatter?.depends_on,
+      ['T-y'],
+      'the removal that breaks the loop lands'
+    );
+    assert.deepStrictEqual(
+      parseFrontmatter(fs.readFileSync(bravoPath, 'utf8')).frontmatter?.depends_on,
+      ['T-c'],
+      'untouched stored edges stay'
+    );
+  });
+
+  test('a cycle-closing update stays blocked when the pending removal fails', async () => {
+    const dir = path.join(tempDir, 'occ-transitive-fail');
+    const vault = path.join(dir, 'vault');
+    fs.mkdirSync(path.join(vault, 'n'), { recursive: true });
+    saveConfig({ vaultPath: vault });
+
+    const alphaPath = path.join(vault, 'n', 'alpha.md');
+    const bravoPath = path.join(vault, 'n', 'bravo.md');
+    const charliePath = path.join(vault, 'n', 'charlie.md');
+    fs.writeFileSync(alphaPath, note('T-a', 'Alpha', ['T-x']), 'utf8');
+    fs.writeFileSync(bravoPath, note('T-b', 'Bravo', ['T-c']), 'utf8');
+    fs.writeFileSync(charliePath, note('T-c', 'Charlie', ['T-a']), 'utf8');
+    fs.writeFileSync(path.join(vault, 'n', 'yankee.md'), note('T-y', 'Yankee', []), 'utf8');
+    const yaml = path.join(dir, 'roadmap.yaml');
+    fs.writeFileSync(
+      yaml,
+      [
+        'topics:',
+        '  - id: T-a',
+        '    title: Alpha Updated',
+        '    path: n/alpha.md',
+        '    depends_on: [T-b]',
+        '  - id: T-c',
+        '    title: Charlie Updated',
+        '    path: n/charlie.md',
+        '    depends_on: [T-y]',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const lock = new Lock(vault, charliePath);
+    await lock.acquire();
+    let transcript: string;
+    try {
+      transcript = await capture(async () => {
+        await roadmapCommand({ from: yaml, yes: true });
+      });
+    } finally {
+      lock.release();
+    }
+
+    assert.strictEqual(Number(process.exitCode), 4, `the conflict still sets exit 4:\n${transcript}`);
+    assert.deepStrictEqual(
+      parseFrontmatter(fs.readFileSync(alphaPath, 'utf8')).frontmatter?.depends_on,
+      ['T-x'],
+      'the cycle-closing write is refused instead of landing against the failed removal'
+    );
+    assert.deepStrictEqual(
+      parseFrontmatter(fs.readFileSync(charliePath, 'utf8')).frontmatter?.depends_on,
+      ['T-a'],
+      'the locked removal keeps its stored edge'
+    );
+    assert.deepStrictEqual(
+      parseFrontmatter(fs.readFileSync(bravoPath, 'utf8')).frontmatter?.depends_on,
+      ['T-c']
+    );
+    assert.match(transcript, /T-a/, `the refused topic must be named:\n${transcript}`);
+  });
 });

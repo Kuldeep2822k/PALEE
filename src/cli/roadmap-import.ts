@@ -434,11 +434,11 @@ export async function importRoadmapTopics(
   const writtenStateById = new Map<string, string[]>();
 
   /**
-   * #655 — once any write has failed, the stored graph can deviate from the
-   * declared acyclic one (a failed update keeps its old edges). Before writing
-   * the next topic, ask whether the effective state would close a cycle; if so
-   * skip it rather than land a graph `palee validate` must repair. Independent
-   * topics still import, preserving the partial-import promise.
+   * #655 — ask whether writing `candidateId` with `candidateDeps` would close a
+   * cycle against the effective graph: the pre-write on-disk snapshot for topics
+   * not yet written (including ones whose attempt failed or was deferred), with
+   * this run's landed dependency lists overlaid. Checked before every write,
+   * including the first, and again on retry after other topics run.
    */
   const closesCycleOnDisk = (candidateId: string, candidateDeps: string[]): boolean => {
     const effective = new Map<string, TopicNode>();
@@ -476,13 +476,20 @@ export async function importRoadmapTopics(
     return false;
   };
 
-  for (const topic of orderedTopics) {
+  /**
+   * Attempts one topic. A write that would close a cycle on disk is deferred,
+   * not failed: another pending write may still remove the edge that closes the
+   * loop, after which a retry succeeds. The outer pass loop retries deferred
+   * topics until a complete pass makes no progress, then reports the remaining
+   * ones as failures.
+   */
+  const attemptTopic = async (topic: RoadmapTopic): Promise<'done' | 'deferred'> => {
     const absolutePath = canonicalDeclaredPath(resolvedVault, topic.path);
 
     if (!isWithinVault(resolvedVault, absolutePath)) {
       console.error(`Roadmap path escapes vault: ${sanitizeForDisplay(topic.path)}`);
       failed++;
-      continue;
+      return 'done';
     }
 
     let resolvedTargetPath: string;
@@ -496,7 +503,7 @@ export async function importRoadmapTopics(
     } catch (e) {
       console.error(`Error creating directory for ${sanitizeForDisplay(topic.path)}: ${sanitizeForDisplay((e as Error).message)}`);
       failed++;
-      continue;
+      return 'done';
     }
 
     try {
@@ -513,7 +520,7 @@ export async function importRoadmapTopics(
       if (blocker !== null) {
         console.error(`Skipped ${sanitizeForDisplay(topic.id)}: ${sanitizeForDisplay(topic.path)} ${sanitizeForDisplay(String(blocker))}`);
         failed++;
-        continue;
+        return 'done';
       }
 
       if (targetStat !== null) {
@@ -525,7 +532,7 @@ export async function importRoadmapTopics(
           // expected outcome for such a topic: the skip costs this topic alone.
           console.error(`Skipped ${topic.id}: ${(e as Error).message}`);
           failed++;
-          continue;
+          return 'done';
         }
         fingerprint = computeFingerprint(content);
         const parsed = parseFrontmatter(content);
@@ -544,13 +551,8 @@ export async function importRoadmapTopics(
       const candidateDeps = Array.isArray(paleeData.depends_on)
         ? paleeData.depends_on.filter((dep): dep is string => typeof dep === 'string')
         : [];
-      if (failed > 0 && closesCycleOnDisk(topic.id, candidateDeps)) {
-        console.error(
-          `  - Failed ${sanitizeForDisplay(topic.id)} (${sanitizePathForDisplay(topic.path)}): ` +
-            'writing it would close a dependency cycle left by an earlier failed write'
-        );
-        failed++;
-        continue;
+      if (closesCycleOnDisk(topic.id, candidateDeps)) {
+        return 'deferred';
       }
       // #565 P1-10 review: validation bounded the note that was there, not the note
       // this write produces. The pre-write graph check predicts this verdict from
@@ -584,6 +586,7 @@ export async function importRoadmapTopics(
       for (const dep of writtenDeps) {
         writtenEdges.push({ from: topic.id, to: dep });
       }
+      return 'done';
     } catch (err: unknown) {
       const targetPath = topic.path;
       const isConflict = isConflictError(err);
@@ -594,8 +597,36 @@ export async function importRoadmapTopics(
         console.error(`  - Failed ${sanitizeForDisplay(topic.id)} (${sanitizePathForDisplay(targetPath)}): ${sanitizeForDisplay((err as Error).message)}`);
       }
       failed++;
-      continue;
+      return 'done';
     }
+  };
+
+  let pendingTopics = [...orderedTopics];
+  while (pendingTopics.length > 0) {
+    const deferred: RoadmapTopic[] = [];
+    let progressed = false;
+    for (const topic of pendingTopics) {
+      const outcome = await attemptTopic(topic);
+      if (outcome === 'deferred') {
+        deferred.push(topic);
+      } else {
+        progressed = true;
+      }
+    }
+    if (deferred.length === 0) break;
+    if (!progressed) {
+      // A complete pass with no write or permanent failure: no remaining write
+      // can make these safe, so report each once as a failed topic.
+      for (const topic of deferred) {
+        console.error(
+          `  - Failed ${sanitizeForDisplay(topic.id)} (${sanitizePathForDisplay(topic.path)}): ` +
+            'writing it would close a dependency cycle'
+        );
+        failed++;
+      }
+      break;
+    }
+    pendingTopics = deferred;
   }
 
   // A topic stops existing when this import writes a different id over the note

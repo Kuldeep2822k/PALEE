@@ -25,7 +25,6 @@ import {
   getDrafts,
   getTopicDrafts,
   deleteTopicDrafts,
-  deleteSessionNote,
   resetHotMemory,
   updateHotMemory,
   readHotMemory,
@@ -731,10 +730,16 @@ function findPendingCompletion(
  * no menu in reach. Evidence is **strict**: only a versioned marker naming the
  * draft's current fingerprint counts, never a legacy path-only marker, which
  * cannot say which revision it consumed
- * (`getConsumedDraftPaths(..., { strictRevision: true })`). Each retirement goes
- * through `deleteSessionNote` under the target's own lock and re-checks that
- * fingerprint there, so a draft held by a live writer or refreshed after the
- * scan survives and still blocks the start — the same refusal as before, with
+ * (`getConsumedDraftPaths(..., { strictRevision: true })`).
+ *
+ * #655 review — a marker proves the checkpoint was recorded, not that its notes
+ * were copied: `session end` writes only a summary plus markers, so unlinking
+ * here used to destroy the only copy of the notes. Retirement therefore goes
+ * through `recoverDraft(..., 'save')`, which reuses a marked session only when
+ * that note actually carries the draft notes and otherwise writes a new
+ * session carrying them, then removes the draft under the target's own lock and
+ * fingerprint. If the save or the unlink cannot complete, the draft stays
+ * unresolved and still blocks the start — the same refusal as before, with
  * nothing deleted on a guess. Interactive starts do not call this gate: their
  * menu must still offer Save/Discard/Resume for a session-end checkpoint.
  */
@@ -779,7 +784,7 @@ function readDraftSnapshotForGate(vaultPath: string, draftPath: string): string 
   }
 }
 
-function retireConsumedDraftLeftovers(vaultPath: string, draftPaths: string[]): string[] {
+async function retireConsumedDraftLeftovers(vaultPath: string, draftPaths: string[]): Promise<string[]> {
   if (draftPaths.length === 0) return draftPaths;
   const records: Array<{ path: string; fingerprint: string }> = [];
   for (const draftPath of draftPaths) {
@@ -795,8 +800,16 @@ function retireConsumedDraftLeftovers(vaultPath: string, draftPaths: string[]): 
   const remaining = new Set(draftPaths);
   for (const record of records) {
     if (!consumed.has(record.path)) continue;
-    if (deleteSessionNote(vaultPath, record.path, record.fingerprint)) {
-      remaining.delete(record.path);
+    // Save first: recoverDraft reuses a marked session only when it carries the
+    // draft notes, otherwise writes one that does, and only then unlinks the
+    // draft under its own lock and fingerprint. A failure leaves the draft in
+    // place for the refusal below.
+    try {
+      if (await recoverDraft(vaultPath, record.path, 'save', undefined, record.fingerprint)) {
+        remaining.delete(record.path);
+      }
+    } catch {
+      // The draft is still the only copy of its notes; keep it unresolved.
     }
   }
   return draftPaths.filter((p) => remaining.has(p));
@@ -855,6 +868,20 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
     }
 
     if (action === 'start') {
+      // #302: an explicit `--topic` is resolved against the vault before anything
+      // is written — including draft recovery, which may save a leftover or
+      // unlink it — so a refused start (phantom or ambiguous topic) mutates
+      // nothing. Without the flag there is nothing to validate yet: the
+      // hot-memory fallback stays below, so the `hot.md` read order that
+      // `test/session-hot-reads.test.ts` characterizes is untouched.
+      const explicitTopic = normalizeTopicOption(options.topic);
+      const explicitOutcome =
+        explicitTopic === undefined ? null : resolveSessionTopicResolution(vaultPath, explicitTopic);
+      if (explicitOutcome && isSessionTopicFailure(explicitOutcome)) {
+        reportUnresolvedSessionTopic(explicitOutcome, jsonMode);
+        return;
+      }
+
       let drafts = getDrafts(vaultPath);
       if (!options.interactive && drafts.length > 0) {
         // #655 — a completed `session end` can leave a checkpoint it already
@@ -866,7 +893,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         // (ADR-0038's Save path must still offer to store the notes), and any
         // leftover the gate cannot retire — locked, changed, legacy-only
         // evidence — still refuses non-interactively.
-        drafts = retireConsumedDraftLeftovers(vaultPath, drafts);
+        drafts = await retireConsumedDraftLeftovers(vaultPath, drafts);
       }
 
       if (drafts.length > 0) {
@@ -1043,19 +1070,6 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           process.exitCode = ExitCode.Usage;
           return;
         }
-      }
-
-      // #302: an explicit `--topic` is resolved against the vault before anything is
-      // written, so a phantom ID cannot even leave the derived views pointing at it.
-      // Without the flag there is nothing to validate yet: the hot-memory fallback
-      // stays where it is below, so the `hot.md` read order that
-      // `test/session-hot-reads.test.ts` characterizes is untouched.
-      const explicitTopic = normalizeTopicOption(options.topic);
-      const explicitOutcome =
-        explicitTopic === undefined ? null : resolveSessionTopicResolution(vaultPath, explicitTopic);
-      if (explicitOutcome && isSessionTopicFailure(explicitOutcome)) {
-        reportUnresolvedSessionTopic(explicitOutcome, jsonMode);
-        return;
       }
 
       stateLock = await acquireSessionState(vaultPath);
