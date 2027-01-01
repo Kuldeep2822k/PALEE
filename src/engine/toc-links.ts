@@ -108,6 +108,13 @@ export function extractTocLinks(text: string, stats?: TocScanStats): TocLink[] {
    * nothing about that form, so it gets its own table — see {@link AngleClosers}.
    */
   let angleClosers: AngleClosers | null = null;
+  /**
+   * Closing `>` indexes whose angle suffix {@link readAngleSuffix} already
+   * rejected. The suffix depends only on the text after `>`, so every later
+   * opener reaching the same `>` fails identically and can skip the paren probe
+   * and angle walk instead of rescanning the rest of the document.
+   */
+  const rejectedAngleSuffixGt = new Set<number>();
   while (i < scanned.length) {
     const open = scanned.indexOf('[', i);
     counter.steps += probeSteps(scanned, open, i);
@@ -171,16 +178,32 @@ export function extractTocLinks(text: string, stats?: TocScanStats): TocLink[] {
       i = destStart;
       continue;
     }
+    if (scanned[destStart] === '<' && angleClosers !== null) {
+      const candidateGt = angleClosers.gt[destStart];
+      if (candidateGt !== undefined && candidateGt >= 0 && rejectedAngleSuffixGt.has(candidateGt)) {
+        i = destStart;
+        continue;
+      }
+    }
     // The break handles the document that holds no `)` at all from here on; the
     // table handles the one that holds plenty of them but never one at the depth
     // this link's own `(` left behind. The probe still runs once per link, but a
     // successful link advances past the closer it just found, so the scans never
     // overlap and the total work stays linear instead of re-walking to a distant
     // paren for every link.
-    const parenProbe = scanned.indexOf(')', destStart);
-    counter.steps += probeSteps(scanned, parenProbe, destStart);
-    if (parenProbe < 0) break;
-    const dest = readDestination(scanned, destStart, counter);
+    //
+    // Once the angle table exists and said a `)` follows the angle branch's `>`,
+    // a paren probe can never hit the break and only re-walks the remainder for
+    // an opener whose own `>` suffix is invalid (a repeated-opener document);
+    // readDestination validates that suffix directly and in bounded steps.
+    if (scanned[destStart] !== '<' || angleClosers === null) {
+      const parenProbe = scanned.indexOf(')', destStart);
+      counter.steps += probeSteps(scanned, parenProbe, destStart);
+      if (parenProbe < 0) break;
+    }
+    const dest = readDestination(scanned, destStart, counter, text, (gt) => {
+      rejectedAngleSuffixGt.add(gt);
+    });
     if (!dest) {
       // The destination counterpart of the label defect: a document whose
       // destinations never balance — `[a](b(c) ` repeated, where every `)` is
@@ -348,12 +371,14 @@ function destinationCannotClose(balance: BracketBalance, text: string, start: nu
  * at or after it, and the next `)` at or after that.
  *
  * @remarks
- * The `<angle bracket>` branch of {@link readDestination} answers nothing from
- * paren depth — it ends at the first unescaped `>` and then wants a plain `)`
- * after it — which is why #263's balance table deliberately skipped it and left
+ * The `<angle bracket>` branch of {@link readDestination} ends at the first
+ * unescaped `>` and then validates the suffix (optional whitespace/title and the
+ * closing `)`) — #655 made a malformed suffix harmless and allowed whitespace
+ * before `)` — which is why #263's balance table deliberately skipped it and left
  * it on the walk (issue #287). Two suffix tables answer the same question in one
  * read per start, so a document of stray angle brackets costs one build instead of
- * one walk per `[`.
+ * one walk per `[`. They are a sound over-approximation: a missing `>` or a
+ * missing `)` after it still proves the angle branch cannot close.
  */
 interface AngleClosers {
   /** Index of the next candidate `>` at or after each position, `-1` when none */
@@ -391,9 +416,11 @@ function buildAngleClosers(text: string, counter: TocScanStats): AngleClosers {
     i++;
   }
 
-  // The `)` is *not* escape-filtered, because the branch looks for it with a plain
-  // `indexOf(')', close + 1)` after the `>`. Mirroring that exactly is the point:
-  // a tidier rule here would refuse to walk documents the walk closes successfully.
+  // The `)` is *not* escape-filtered: the tables act as a sound over-approximation
+  // of the suffix validator (some `)` exists after a `>`), so a bailout can happen
+  // only when no closing `)` can possibly satisfy the branch. Keeping the tie to
+  // the validator loose in this direction never changes a parsed link; tightening
+  // it would need the same suffix rules, not a simpler table.
   let nextGt = -1;
   let nextRp = -1;
   counter.steps += length; // backward pass: every character examined once
@@ -417,6 +444,77 @@ function angleCannotClose(closers: AngleClosers, start: number): boolean {
   const rp = closers.rp[gt + 1];
   if (rp === undefined) return false;
   return rp < 0;
+}
+
+/**
+ * Reads what must follow an angle destination's closing `>`: optional
+ * whitespace, an optional `"…"`, `'…'` or `(…)` title, optional whitespace, and
+ * the link's closing `)`.
+ *
+ * @param text - The document being scanned
+ * @param gt - Index of the closing `>`
+ * @param counter - Scan step accumulator
+ * @returns Index just after the closing `)`, or `null` when the suffix is not a
+ * valid link ending
+ *
+ * @remarks
+ * #655 — the branch this replaces advanced to the *next* `)` anywhere in the
+ * document, so `[Bad](<bad.md>` followed by another link consumed that link's
+ * `)` and swallowed it. CommonMark allows nothing between `>` and `)` but
+ * whitespace and at most one title, so anything else makes this destination
+ * malformed and lets the scanner continue to the next link.
+ */
+function readAngleSuffix(
+  text: string,
+  gt: number,
+  counter: TocScanStats,
+  original: string
+): number | null {
+  const skipWhitespace = (from: number): number => {
+    let j = from;
+    while (j < text.length) {
+      const ch = text[j];
+      if (ch === undefined || !/\s/.test(ch)) break;
+      // A space inserted by stripUnfollowableMarkup is a masked code span or
+      // HTML comment, not whitespace the author wrote — invalid outside a title.
+      if (original[j] !== ch) return -1;
+      counter.steps++;
+      j++;
+    }
+    return j;
+  };
+  let j = gt + 1;
+  j = skipWhitespace(j);
+  if (j < 0) return null;
+  if (text[j] === ')') {
+    counter.steps++;
+    return j + 1;
+  }
+  // The opening title delimiter itself cannot be masked markup.
+  if (original[j] !== text[j]) return null;
+  const open = original[j];
+  if (open !== '"' && open !== "'" && open !== '(') return null;
+  const close = open === '(' ? ')' : open;
+  // Parse the delimited title from the original text: backticks and
+  // comment-like text inside a valid quoted title are literal title data, not
+  // masked markup to reject.
+  let k = j + 1;
+  for (; k < original.length; k++) {
+    counter.steps++;
+    const ch = original[k];
+    if (ch === '\\') {
+      k++;
+      continue;
+    }
+    if (ch === close) break;
+    if (open === '(' && ch === '(') return null;
+  }
+  if (k >= original.length) return null;
+  k++;
+  k = skipWhitespace(k);
+  if (k < 0) return null;
+  if (text[k] !== ')') return null;
+  return k + 1;
 }
 
 interface RawDestination {
@@ -489,9 +587,10 @@ function keepsEscapeMark(next: string): boolean {
  * that prefix as a title accepted `[a](notes/my "one" "two")` and wrote an ordering
  * edge onto `notes/my` — the same class #262 refuses, one step later. The closing
  * delimiter must therefore be the last character with no unescaped copy of either
- * delimiter before it. A title whose own quote was escaped is indistinguishable
- * here, because the scanner resolves those first: such a destination is declined as
- * `unescaped-space`, never truncated.
+ * delimiter before it. Callers pass the **original** suffix text (not the masked
+ * scan), so backslash-escaped delimiters stay visible here rather than having been
+ * resolved first; a masked span expanding into an unescaped delimiter is still not a
+ * title and is declined as `unescaped-space`, never truncated.
  */
 function looksLikeTitle(rest: string): boolean {
   const t = rest.trim();
@@ -529,7 +628,13 @@ function looksLikeTitle(rest: string): boolean {
  * missing note (or, worse, onto an unrelated note with the truncated name) and
  * silently lost the author's ordering edge.
  */
-function readDestination(text: string, start: number, counter: TocScanStats): RawDestination | null {
+function readDestination(
+  text: string,
+  start: number,
+  counter: TocScanStats,
+  original: string,
+  onRejectedAngleSuffix?: (gt: number) => void
+): RawDestination | null {
   if (start >= text.length) return null;
   if (text[start] === '<') {
     let out = '';
@@ -556,10 +661,12 @@ function readDestination(text: string, start: number, counter: TocScanStats): Ra
         continue;
       }
       if (ch === '>') {
-        const close = text.indexOf(')', i + 1);
-        counter.steps += probeSteps(text, close, i + 1);
-        if (close < 0) return null;
-        return { raw: out, next: close + 1 };
+        const after = readAngleSuffix(text, i, counter, original);
+        if (after === null) {
+          onRejectedAngleSuffix?.(i);
+          return null;
+        }
+        return { raw: out, next: after };
       }
       out += ch;
     }
@@ -570,6 +677,10 @@ function readDestination(text: string, start: number, counter: TocScanStats): Ra
   let afterSpace = '';
   let depth = 0;
   let sawSpace = false;
+  /** True when the suffix contains characters inserted by stripUnfollowableMarkup. */
+  let maskedSuffix = false;
+  /** Index where the suffix after the bare destination starts (first whitespace). */
+  let suffixStart = -1;
   const emit = (ch: string): void => {
     if (sawSpace) afterSpace += ch;
     else out += ch;
@@ -581,6 +692,7 @@ function readDestination(text: string, start: number, counter: TocScanStats): Ra
     if (ch === undefined) {
       continue;
     }
+    if (sawSpace && original[i] !== ch) maskedSuffix = true;
     if (ch === '\\' && i + 1 < text.length) {
       // The `i + 1 < text.length` guard above means this exists
       const next = text[i + 1];
@@ -610,11 +722,19 @@ function readDestination(text: string, start: number, counter: TocScanStats): Ra
         emit(ch);
         continue;
       }
-      if (sawSpace && !looksLikeTitle(afterSpace)) {
+      if (
+        sawSpace &&
+        !looksLikeTitle(original.slice(suffixStart, i)) &&
+        (maskedSuffix || afterSpace.trim().length > 0)
+      ) {
         // A bare destination may not contain a space: `[a](notes/my note.md)` is
         // not a link, and reading it as `notes/my` silently linked a different,
         // real note. Obsidian accepts the spelling, so it must be declined, not
         // truncated — `<angle brackets>` and `%20` are the ways to mean a space.
+        // A suffix of genuine spaces/tabs is empty; masked code spans or HTML
+        // comments becoming spaces are not. A valid delimited title is parsed
+        // from the original text, so literal backticks/comment-like text inside
+        // its quotes are not rejected as masked markup.
         // `raw` is the whole text as written (`text.slice`), never `out`: a skip
         // is reported to the author, and `notes/my` is a path they did not type.
         return { raw: text.slice(start, i), next: i + 1, skip: 'unescaped-space' };
@@ -625,6 +745,8 @@ function readDestination(text: string, start: number, counter: TocScanStats): Ra
       // Optional `"title"` follows whitespace; keep scanning for the paren that
       // actually closes the link, since a title may carry balanced parens.
       sawSpace = true;
+      suffixStart = i;
+      if (original[i] !== ch) maskedSuffix = true;
       continue;
     }
     emit(ch);

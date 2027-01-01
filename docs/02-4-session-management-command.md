@@ -50,14 +50,14 @@ When running commands that require an active study target (`start`, `draft`, `en
 If an unexpected interruption occurs (such as terminal closure or system reboot), PALEE leaves an unconfirmed draft note (`DRAFT-S-<hex>.md`) in `.palee/sessions/` preserving the original `started_at` timestamp.
 
 When `palee session start` is executed:
-- **Non-Interactive Mode**: Alerts the user that unconfirmed drafts exist and suggests running `palee session start --interactive` (exiting with code `2` or emitting `status: 'drafts_pending'` in JSON mode).
-- **Interactive Mode (`-i, --interactive`)**: Prompts the user with four recovery options for each orphaned draft [src/cli/session.ts#738-825](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/session.ts#L738-L825):
+- **Non-Interactive Mode**: Before refusing, saves and retires any leftover draft that a confirmed completed session records under a **versioned** marker naming the draft's exact current fingerprint (`Draft checkpoint: <filename> [fingerprint: <sha256>]`). A marker proves consumption, not that the notes were stored, so retirement first goes through the Save path: `recoverDraft(..., 'save')` reuses the marked note only when it actually carries the draft's notes and otherwise writes a new session carrying them, then unlinks the draft under its own lock after re-checking that fingerprint. A draft that is locked, changed since the scan, or proven only by a legacy path-only marker is left in place and still refuses. Candidate session notes used as evidence are read only as contained, non-following regular files: the automatic gate reads draft checkpoints up to the normal 512 KiB source cap and candidate notes up to `max(512 KiB, draft bytes + 8 KiB envelope slack)` so a near-cap draft's completed note is still recognized, while an unusable candidate leaves the draft unresolved instead of hanging on the read. Remaining unconfirmed drafts produce the `drafts_pending` notice/warning and exit code `2`, suggesting `palee session start --interactive`.
+- **Interactive Mode (`-i, --interactive`)**: never applies that leftover gate — the menu stays available for every draft, including a lock-retained `session end` checkpoint whose notes only an explicit Save can store. Prompts the user with four recovery options for each orphaned draft [src/cli/session.ts#L945-L1011](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/session.ts#L945-L1011):
   - `[R]esume`: Continues the previous session, retaining the draft.
   - `[S]ave`: Immediately finalizes and converts the draft into a confirmed session note (`S-*.md`), calculating true elapsed duration from its `started_at` timestamp, and unlinks the draft. The note is kept when that unlink is skipped (the draft's lock is held, or it changed during the save), so the recovery can be retried; a `session end` note that merely recorded the checkpoint is not reused, because it never held the draft's notes.
   - `[D]iscard`: Safely unlinks the orphaned draft checkpoint via `deleteSessionNote()`.
   - `[I]gnore`: Leaves the draft file untouched on disk.
 - **Interactive Recovery in JSON Mode**: with `--json` (or `PALEE_JSON=1`) the recovery banner and menu are written to `stderr`, so `stdout` still carries exactly one document. `drafts_pending` is only the non-interactive arm; an interactive run that resolves its drafts then resolves its topic like any other start — it finishes with `started`, or refuses with one `{status: "error", error}` document at exit `2` when no topic resolves (#546).
-- **Interactive Mode at End of Input or Skipped Retirement**: If stdin closes before every draft has been answered (a piped or scripted run, or `Ctrl+D` at the prompt), the menu ends instead of re-prompting a dead stream. Likewise, if a `discard` or `save` leaves a draft on disk because its target lock is held or because the draft's content changed before `save` could retire it (a fingerprint mismatch, which still preserves the updated draft), the draft stays unresolved, no session starts, and the run exits with code `2` naming the unresolved checkpoints and reason.
+- **Interactive Mode at End of Input or Skipped Retirement**: If stdin closes before every draft has been answered (a piped or scripted run, or `Ctrl+D` at the prompt), the menu ends instead of re-prompting a dead stream. Likewise, if a `discard` or `save` leaves a draft on disk because its target lock is held or because the draft's content changed before `save` could retire it (a fingerprint mismatch, which still preserves the updated draft), the draft stays unresolved, no session starts, and the run exits with code `2` naming the unresolved checkpoints and reason. With `--json`, the error envelope also carries `draft_outcomes: [{ draft, reason, session_id }]`: `reason` is `locked`, `fingerprint_mismatch` or `stdin_closed`, and `session_id` names the completed session a skipped `save` wrote or reused (`null` otherwise).
 
 ```mermaid
 flowchart TD
@@ -67,7 +67,9 @@ flowchart TD
     HasDrafts -->|"No"| SyncHot["Verify & Sync Working Memory<br/>(.palee/hot.md)"]
 
     HasDrafts -->|"Yes"| InterCheck{"Interactive Mode (-i)?"}
-    InterCheck -->|"No"| WarnDraft["Print Draft Warning<br/>Exit Code 2 / drafts_pending"]
+    InterCheck -->|"No"| RetireLeftover["Save notes, then retire consumed leftovers<br/>(strict versioned marker, own lock + fingerprint)"]
+    RetireLeftover -->|"drafts remain"| WarnDraft["Print Draft Warning<br/>Exit Code 2 / drafts_pending"]
+    RetireLeftover -->|"none remain"| SyncHot
     InterCheck -->|"Yes"| PromptRecovery["Prompt User: [R]esume / [S]ave / [D]iscard / [I]gnore"]
 
     PromptRecovery --> ExecuteAction["recoverDraft() (Storage Isolation)"]

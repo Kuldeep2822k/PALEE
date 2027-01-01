@@ -167,4 +167,44 @@ describe('the bound read refuses a path that changed after validation', () => {
       'the swap must be reported as a refusal, not read through'
     );
   });
+
+  // #655 — `opened.size` is a snapshot: a note that grows after the fstat was
+  // read whole by `readFileSync(fd, 'utf8')`, so the cap bounded nothing. The
+  // read must stop one byte past the ceiling and refuse before decoding.
+  test('a note that grows past the cap after fstat is refused, not read whole (#655)', () => {
+    const note = path.join(tempDir, 'grew.md');
+    const cap = 512 * 1024;
+    fs.writeFileSync(note, Buffer.alloc(cap + 64, 'a'));
+    const validated = fs.lstatSync(note);
+    const originalFstat = fs.fstatSync;
+    (fs as any).fstatSync = (...args: unknown[]) => {
+      const real = (originalFstat as (...a: unknown[]) => fs.Stats).apply(fs, args);
+      return Object.assign(Object.create(Object.getPrototypeOf(real)) as fs.Stats, real, { size: 64 });
+    };
+    try {
+      assert.throws(
+        () => readBoundNote(note, validated),
+        /Oversized source|read cap/,
+        'the read must refuse instead of loading a file past the cap'
+      );
+    } finally {
+      (fs as any).fstatSync = originalFstat;
+    }
+  });
+
+  test('the exact note cap stays valid and one byte more is refused (#655)', () => {
+    const exact = path.join(tempDir, 'exact.md');
+    const capped = path.join(tempDir, 'capped.md');
+    const cap = 512 * 1024;
+    fs.writeFileSync(exact, Buffer.alloc(cap, 'a'));
+    fs.writeFileSync(capped, Buffer.alloc(cap + 1, 'a'));
+
+    const exactContent = readBoundNote(exact, fs.lstatSync(exact));
+    assert.strictEqual(exactContent.length, cap, 'a note of exactly the cap is accepted');
+    assert.throws(
+      () => readBoundNote(capped, fs.lstatSync(capped)),
+      /Oversized source|read cap/,
+      'one byte past the cap is refused'
+    );
+  });
 });

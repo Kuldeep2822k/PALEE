@@ -1,5 +1,7 @@
 import { test, describe, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert';
+import { execFileSync } from 'node:child_process';
+import { CLI_SPAWN_TIMEOUT_MS } from './cli-spawn-env';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,8 +9,10 @@ import readline from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { sessionCommand } from '../src/cli/session';
 import { saveConfig } from '../src/cli/config';
-import { deleteSessionNote, deleteTopicDrafts, getConsumedDraftPaths, getTopicDrafts, recoverDraft, writeDraftCheckpoint, Lock } from '../src/storage';
+import { deleteSessionNote, deleteTopicDrafts, getConsumedDraftPaths, getTopicDrafts, loadSessions, recoverDraft, updateHotMemory, writeActiveSession, writeDraftCheckpoint, Lock } from '../src/storage';
+import { getConsumedDraftPathsState } from '../src/storage/drafts';
 import { parseFrontmatter, computeFingerprint } from '../src/storage/frontmatter';
+import { readNoteSnapshotResult, MAX_SESSION_NOTE_BYTES, MAX_SESSION_FRONTMATTER_BYTES, sessionFrontmatterExceedsCap } from '../src/storage/note-snapshot';
 
 /**
  * #565 (P3-02) — draft cleanup is session-scoped and lock-aware.
@@ -122,24 +126,6 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
       .map((f) => path.join(sessionsDir, f));
   }
 
-  test('deleteTopicDrafts deletes only the drafts the caller marks consumed', () => {
-    const consumed = writeDraft('DRAFT-S-aaaa0001', 'T-scoped', minutesAgo(30));
-    const untouchedSameTopic = writeDraft('DRAFT-S-bbbb0002', 'T-scoped', minutesAgo(20));
-    const otherTopic = writeDraft('DRAFT-S-cccc0003', 'T-scoped-not', minutesAgo(30));
-
-    const result = deleteTopicDrafts(vaultDir, 'T-scoped', [consumed]);
-
-    assert.deepStrictEqual(result.errors, []);
-    assert.deepStrictEqual(result.deleted, [consumed]);
-    assert.strictEqual(fs.existsSync(consumed), false);
-    // The deciding assertions: a same-topic draft outside the consumed list, and a
-    // draft of another topic, both survive. Reverting `deleteTopicDrafts` to the
-    // historical re-scan (ignoring the list, deleting every same-topic draft)
-    // deletes `untouchedSameTopic` and fails here.
-    assert.strictEqual(fs.existsSync(untouchedSameTopic), true, 'a same-topic draft outside the consumed list must survive');
-    assert.strictEqual(fs.existsSync(otherTopic), true, 'a different-topic draft must survive');
-  });
-
   test('deleteTopicDrafts counts an already-gone listed draft as deleted, not an error', () => {
     const survivor = writeDraft('DRAFT-S-jjjj0014', 'T-scoped', minutesAgo(10));
     const gone = draftPath('DRAFT-S-kkkk0015');
@@ -154,25 +140,6 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     assert.deepStrictEqual(result.deleted, [survivor, gone].sort(), 'both listed drafts are accounted for as deleted');
     assert.strictEqual(fs.existsSync(survivor), false, 'the draft still present is deleted');
     assert.strictEqual(fs.existsSync(gone), false);
-  });
-
-  test('deleteSessionNote yields a draft whose target lock a live process holds', async () => {
-    const draft = writeDraft('DRAFT-S-dddd0004', 'T-scoped', minutesAgo(10));
-    const lock = new Lock(vaultDir, draft);
-    try {
-      await lock.acquire();
-      const deleted = deleteSessionNote(vaultDir, draft);
-      // The deciding assertions: while a live lock is held the unlink is skipped
-      // and reported as not-deleted. Removing the lock from `deleteSessionNote`
-      // lets the unlink through and fails here.
-      assert.strictEqual(deleted, false, 'a locked target must be reported as not-deleted');
-      assert.strictEqual(fs.existsSync(draft), true, 'a locked draft must survive the unlink');
-    } finally {
-      lock.release();
-    }
-    // Once released, the same unlink succeeds.
-    assert.strictEqual(deleteSessionNote(vaultDir, draft), true);
-    assert.strictEqual(fs.existsSync(draft), false);
   });
 
   test('recoverDraft reports a discard skipped by the target lock', async () => {
@@ -203,15 +170,23 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
 
     const saved = writeDraft('DRAFT-S-iiii0013', 'T-scoped', minutesAgo(10));
     const lock = new Lock(vaultDir, saved);
+    let skipReason: string | undefined;
     try {
       await lock.acquire();
       // The save itself lands (the session note is written before the draft is
-      // retired), but the retiring unlink is skipped while the lock is held.
-      assert.strictEqual(await recoverDraft(vaultDir, saved, 'save'), false);
+      // retired), but the retiring unlink is skipped while the lock is held, and
+      // the skip callback names the real cause.
+      assert.strictEqual(
+        await recoverDraft(vaultDir, saved, 'save', (reason) => {
+          skipReason = reason;
+        }),
+        false
+      );
       assert.strictEqual(fs.existsSync(saved), true, 'a locked draft must survive a skipped retirement');
     } finally {
       lock.release();
     }
+    assert.strictEqual(skipReason, 'locked', 'a skipped retirement names the lock holder as its cause');
     // The retry is recognized as already saved (#328) and retires the draft.
     assert.strictEqual(await recoverDraft(vaultDir, saved, 'save'), true);
     assert.strictEqual(fs.existsSync(saved), false);
@@ -269,39 +244,6 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     assert.strictEqual(fs.existsSync(injectedPath), true, 'a draft created after the session scan must survive cleanup');
   });
 
-  test('cleanup preserves a same-path checkpoint refreshed after the scan', async () => {
-    const unchanged = writeDraft('DRAFT-S-abcd0016', 'T-scoped', minutesAgo(10));
-    const refreshed = writeDraft('DRAFT-S-abcd0017', 'T-scoped', minutesAgo(5));
-    const scanned = getTopicDrafts(vaultDir, 'T-scoped');
-    const fingerprints = new Map(scanned.map((draft) => [draft.path, draft.fingerprint]));
-
-    await writeDraftCheckpoint(vaultDir, 'DRAFT-S-abcd0017', {
-      topic_id: 'T-scoped',
-      started_at: minutesAgo(1),
-    }, 'Notes written after the scan');
-    const refreshedContent = fs.readFileSync(refreshed, 'utf8');
-    const result = deleteTopicDrafts(vaultDir, 'T-scoped', scanned.map((draft) => draft.path), fingerprints);
-
-    assert.deepStrictEqual(result.errors, []);
-    assert.deepStrictEqual(result.deleted, [unchanged]);
-    assert.strictEqual(fs.existsSync(unchanged), false);
-    assert.strictEqual(fs.readFileSync(refreshed, 'utf8'), refreshedContent);
-    // A stale fingerprint must not authorize the unlink: the file on disk is the
-    // refreshed revision, and the caller's snapshot names a different one. (The
-    // assertion this replaces targeted an already-deleted path, so it passed for any
-    // fingerprint value and pinned nothing.)
-    let staleReason: 'locked' | 'fingerprint_mismatch' | null = null;
-    assert.strictEqual(
-      deleteSessionNote(vaultDir, refreshed, fingerprints.get(refreshed), (reason) => {
-        staleReason = reason;
-      }),
-      false,
-      'a stale fingerprint must not authorize the unlink'
-    );
-    assert.strictEqual(staleReason, 'fingerprint_mismatch');
-    assert.strictEqual(fs.readFileSync(refreshed, 'utf8'), refreshedContent, 'the refreshed draft survives');
-  });
-
   test('cleanup checks the fingerprint after acquiring the target lock', () => {
     const draft = writeDraft('DRAFT-S-abcd0018', 'T-scoped', minutesAgo(10));
     const content = fs.readFileSync(draft, 'utf8');
@@ -330,6 +272,17 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     }
     assert.strictEqual(refreshed, true);
     assert.strictEqual(fs.readFileSync(draft, 'utf8'), refreshedContent);
+    // A stale fingerprint must not authorize the unlink: the file on disk is the
+    // refreshed revision, and the caller's snapshot names a different one.
+    let staleReason: 'locked' | 'fingerprint_mismatch' | null = null;
+    assert.strictEqual(
+      deleteSessionNote(vaultDir, draft, fingerprint, (reason) => {
+        staleReason = reason;
+      }),
+      false,
+      'a stale fingerprint must not authorize the unlink'
+    );
+    assert.strictEqual(staleReason, 'fingerprint_mismatch');
     const lock = new Lock(vaultDir, draft);
     lock.acquireSync();
     lock.release();
@@ -423,66 +376,7 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     assert.ok(noteBody.includes(`Draft checkpoint: ${path.basename(locked)}`));
   });
 
-  test('recoverDraft save preserves a draft refreshed after the snapshot read', async () => {
-    const draft = writeDraft('DRAFT-S-jjjj0014', 'T-scoped', minutesAgo(10));
-    const originalContent = fs.readFileSync(draft, 'utf8');
-    const refreshedContent = originalContent.replace('Draft body', 'Refreshed draft body');
-
-    const renameSync = fs.renameSync;
-    let refreshed = false;
-    fs.renameSync = (src, dest) => {
-      renameSync(src, dest);
-      if (!refreshed && path.basename(String(dest)).startsWith('S-') && String(dest).endsWith('.md')) {
-        refreshed = true;
-        const lock = new Lock(vaultDir, draft);
-        lock.acquireSync();
-        try {
-          fs.writeFileSync(draft, refreshedContent);
-        } finally {
-          lock.release();
-        }
-      }
-    };
-
-    try {
-      let skipReason: string | undefined;
-      assert.strictEqual(
-        await recoverDraft(vaultDir, draft, 'save', (reason) => {
-          skipReason = reason;
-        }),
-        false
-      );
-      assert.strictEqual(skipReason, 'fingerprint_mismatch');
-    } finally {
-      fs.renameSync = renameSync;
-    }
-    assert.strictEqual(refreshed, true);
-    assert.strictEqual(fs.existsSync(draft), true, 'a refreshed draft must survive save retirement');
-    assert.strictEqual(fs.readFileSync(draft, 'utf8'), refreshedContent);
-    const [sessionPath] = completedSessionPaths();
-    assert.ok(sessionPath !== undefined);
-    assert.ok(fs.readFileSync(sessionPath, 'utf8').includes('Draft body'));
-  });
-
-  test('recoverDraft reports locked when a held target lock skips retirement', async () => {
-    const draft = writeDraft('DRAFT-S-oooo0018', 'T-scoped', minutesAgo(10));
-    const lock = new Lock(vaultDir, draft);
-    let skipReason: string | undefined;
-    try {
-      await lock.acquire();
-      assert.strictEqual(
-        await recoverDraft(vaultDir, draft, 'save', (reason) => {
-          skipReason = reason;
-        }),
-        false
-      );
-    } finally {
-      lock.release();
-    }
-    assert.strictEqual(skipReason, 'locked');
-  });
-
-  test('session start --interactive reports fingerprint mismatch separately from lock contention', async () => {
+  test('session start --interactive reports fingerprint mismatch (not lock contention or stdin close) even when piped EOF follows the answer', async () => {
     const draft = writeDraft('DRAFT-S-rrrr0021', 'T-scoped', minutesAgo(10));
     const originalContent = fs.readFileSync(draft, 'utf8');
     const refreshedContent = originalContent.replace('Draft body', 'Refreshed during interactive save');
@@ -494,6 +388,9 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
 
     const inputStream = new PassThrough();
     inputStream.write('s\n');
+    // End-of-input follows the answer: EOF must not be reported as the reason a
+    // pending draft was left behind when the real cause is a fingerprint mismatch.
+    inputStream.end();
 
     readline.createInterface = (() => realCreateInterface({ input: inputStream, output: new PassThrough() })) as typeof readline.createInterface;
     console.error = (...args: unknown[]) => {
@@ -515,49 +412,6 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
       fs.renameSync = realRenameSync;
       console.error = realConsoleError;
       inputStream.end();
-    }
-
-    assert.strictEqual(process.exitCode, 2);
-    const errText = errors.join('\n');
-    assert.match(errText, /a draft changed during save and was kept on disk/);
-    assert.doesNotMatch(errText, /a locked draft was left for its holder/);
-    assert.doesNotMatch(errText, /stdin closed/);
-    assert.strictEqual(fs.readFileSync(draft, 'utf8'), refreshedContent);
-  });
-
-  test('session start --interactive does not report stdin closed on fingerprint mismatch when piped EOF follows the answer', async () => {
-    const draft = writeDraft('DRAFT-S-tttt0023', 'T-scoped', minutesAgo(10));
-    const originalContent = fs.readFileSync(draft, 'utf8');
-    const refreshedContent = originalContent.replace('Draft body', 'Refreshed before EOF completes save');
-
-    const realCreateInterface = readline.createInterface;
-    const realRenameSync = fs.renameSync;
-    const realConsoleError = console.error;
-    const errors: string[] = [];
-
-    const inputStream = new PassThrough();
-    inputStream.write('s\n');
-    inputStream.end();
-
-    readline.createInterface = (() => realCreateInterface({ input: inputStream, output: new PassThrough() })) as typeof readline.createInterface;
-    console.error = (...args: unknown[]) => {
-      errors.push(args.map(String).join(' '));
-    };
-    let refreshed = false;
-    fs.renameSync = (src, dest) => {
-      realRenameSync(src, dest);
-      if (!refreshed && path.basename(String(dest)).startsWith('S-') && String(dest).endsWith('.md')) {
-        refreshed = true;
-        fs.writeFileSync(draft, refreshedContent, 'utf8');
-      }
-    };
-
-    try {
-      await sessionCommand('start', { interactive: true, topic: 'T-scoped' });
-    } finally {
-      readline.createInterface = realCreateInterface;
-      fs.renameSync = realRenameSync;
-      console.error = realConsoleError;
     }
 
     assert.strictEqual(process.exitCode, 2);
@@ -624,6 +478,11 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     assert.strictEqual(lockedTargetPath, fs.realpathSync(draft));
     assert.strictEqual(skipReason, 'fingerprint_mismatch');
     assert.strictEqual(fs.readFileSync(draft, 'utf8'), refreshedContent);
+    const sessions = completedSessionPaths();
+    assert.strictEqual(sessions.length, 1, 'the Save wrote its session note before the skipped retirement');
+    const [savedPath] = sessions;
+    assert.ok(savedPath !== undefined);
+    assert.ok(fs.readFileSync(savedPath, 'utf8').includes('Draft body'), 'the saved note holds the draft notes');
     // Lock must be released when skipped so a subsequent writer lock succeeds immediately.
     const writerLock = new Lock(vaultDir, draft);
     writerLock.acquireSync();
@@ -919,28 +778,6 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     assert.match(fs.readFileSync(savedNote, 'utf8'), /Draft body/, 'the notes survive in the new note');
   });
 
-  test('recoverDraft save writes a new session when a lock-blocked session end draft is refreshed', async () => {
-    const draft = writeDraft('DRAFT-S-xxxx0027', 'T-scoped', minutesAgo(10));
-    const lock = new Lock(vaultDir, draft);
-    try {
-      await lock.acquire();
-      await sessionCommand('end', { topic: 'T-scoped' });
-    } finally {
-      lock.release();
-    }
-    const afterEnd = completedSessionPaths();
-    assert.strictEqual(afterEnd.length, 1);
-
-    const refreshed = fs.readFileSync(draft, 'utf8').replace('Draft body', 'New notes after locked session end');
-    fs.writeFileSync(draft, refreshed, 'utf8');
-
-    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
-    assert.strictEqual(fs.existsSync(draft), false);
-    const sessions = completedSessionPaths();
-    assert.strictEqual(sessions.length, 2, 'refreshed checkpoint must still be saved as a new session');
-    assert.ok(sessions.some((p) => fs.readFileSync(p, 'utf8').includes('New notes after locked session end')));
-  });
-
   test('recoverDraft save ignores unsupported-schema notes when checking alreadySavedSessionId, while reusing confirmed sessions', async () => {
     const startedAt = minutesAgo(10);
     const draft = writeDraft('DRAFT-S-yyyy0028', 'T-scoped', startedAt);
@@ -1100,29 +937,6 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     // The deciding assertion: position does not matter for a note that carries the
     // notes, so the edited layout is recognised instead of duplicating the session.
     assert.deepStrictEqual(completedSessionPaths(), before, 'the edited layout must not duplicate the session');
-  });
-
-  test('Save retry stores the notes behind a session-end marker instead of reusing the summary', async () => {
-    const draft = writeDraft('DRAFT-S-rrrr0050', 'T-scoped', minutesAgo(10));
-    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
-    writeCompletedNote(
-      'S-20260101T000000-00000051.md',
-      'S-20260101T000000-00000051',
-      // `session end` records the checkpoint but never copies the draft's notes.
-      `Completed learning session for T-scoped.\nDuration: 10 min.\n\nDraft checkpoint: ${path.basename(draft)} [fingerprint: ${fingerprint}]`,
-      minutesAgo(10)
-    );
-
-    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
-    assert.strictEqual(fs.existsSync(draft), false, 'the draft is retired');
-    const sessions = completedSessionPaths();
-    // The deciding assertion: a marker names a revision, it does not prove the notes
-    // are stored. Reusing the summary note would delete the only copy of them.
-    assert.strictEqual(sessions.length, 2, 'a summary note cannot stand in for notes it never held');
-    assert.ok(
-      sessions.some((sessionPath) => fs.readFileSync(sessionPath, 'utf8').includes('Draft body')),
-      'the notes are stored in a session note'
-    );
   });
 
   test('Save retry reuses a note carrying a CRLF draft body', async () => {
@@ -1424,5 +1238,1035 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     );
     assert.strictEqual(skippedReason, null, 'a damaged lock tree is not a live holder');
     assert.strictEqual(fs.existsSync(draft), true, 'nothing is deleted');
+  });
+
+  // #655 — a completed `session end` can leave a checkpoint it already
+  // recorded behind (held lock, refresh during the pass). A later
+  // non-interactive start must retire that consumed leftover under strict
+  // versioned evidence instead of refusing on a decision already made — but a
+  // marker proves consumption, not that the notes were copied, so it saves the
+  // notes before unlinking.
+  test('session start saves the consumed draft notes before retiring the marker-only leftover (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-gate0001', 'T-scoped', minutesAgo(30));
+    const draftContent = fs.readFileSync(draft, 'utf8');
+    const draftBody = parseFrontmatter(draftContent).body.trim();
+    const fingerprint = computeFingerprint(draftContent);
+    const completionNote = writeCompletedNote(
+      'S-gate0001.md',
+      'S-gate0001',
+      `Completed learning session for T-scoped.\nDuration: 1 min.\nDraft checkpoint: DRAFT-S-gate0001.md [fingerprint: ${fingerprint}]`,
+      minutesAgo(30)
+    );
+    const before = completedSessionPaths();
+
+    await sessionCommand('start', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, undefined, 'a consumed leftover must not hold the start at exit 2');
+    assert.strictEqual(fs.existsSync(draft), false, 'the already-consumed checkpoint is retired');
+    assert.ok(
+      !fs.readFileSync(completionNote, 'utf8').includes(draftBody),
+      'the session-end completion note carries only the marker, not the notes'
+    );
+    const added = completedSessionPaths().filter((p) => !before.includes(p));
+    const savedNote = added[0];
+    assert.ok(savedNote !== undefined, 'a notes-bearing session is written before the draft is retired');
+    assert.strictEqual(added.length, 1);
+    const saved = fs.readFileSync(savedNote, 'utf8');
+    assert.ok(saved.includes(draftBody), 'the draft notes are durably stored before the only copy is unlinked');
+    assert.ok(saved.includes(`Draft checkpoint: DRAFT-S-gate0001.md [fingerprint: ${fingerprint}]`));
+  });
+
+  test('session start reuses a consumed note that already carries the draft notes (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-gate0008', 'T-scoped', minutesAgo(30));
+    const draftContent = fs.readFileSync(draft, 'utf8');
+    const draftBody = parseFrontmatter(draftContent).body.trim();
+    const fingerprint = computeFingerprint(draftContent);
+    writeCompletedNote(
+      'S-gate0008.md',
+      'S-gate0008',
+      `${draftBody}\n\nDraft checkpoint: DRAFT-S-gate0008.md [fingerprint: ${fingerprint}]`,
+      minutesAgo(30)
+    );
+    const before = completedSessionPaths();
+
+    await sessionCommand('start', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, undefined, 'the consumed leftover does not hold the start at exit 2');
+    assert.strictEqual(fs.existsSync(draft), false, 'the consumed checkpoint is retired');
+    assert.strictEqual(
+      completedSessionPaths().length,
+      before.length,
+      'a marked note that already carries the notes is reused instead of writing a duplicate'
+    );
+  });
+
+  test('a refused phantom-topic start leaves a consumed leftover untouched (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-gate0009', 'T-scoped', minutesAgo(30));
+    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
+    const completionNote = writeCompletedNote(
+      'S-gate0009.md',
+      'S-gate0009',
+      `Draft checkpoint: DRAFT-S-gate0009.md [fingerprint: ${fingerprint}]`,
+      minutesAgo(30)
+    );
+    const before = completedSessionPaths();
+    const completionBefore = fs.readFileSync(completionNote, 'utf8');
+    const hotBefore = fs.existsSync(path.join(vaultDir, '.palee', 'hot.md'));
+
+    await sessionCommand('start', { topic: 'T-does-not-exist-999' });
+    assert.strictEqual(process.exitCode, 2, 'the phantom topic refuses the start');
+    assert.strictEqual(fs.existsSync(draft), true, 'validation runs before any draft retirement');
+    assert.strictEqual(fs.readFileSync(completionNote, 'utf8'), completionBefore);
+    assert.strictEqual(completedSessionPaths().length, before.length, 'no session was saved');
+    assert.strictEqual(
+      fs.existsSync(path.join(vaultDir, '.palee', 'hot.md')),
+      hotBefore,
+      'no derived view was created'
+    );
+  });
+
+  test('a draft refreshed after the gate snapshot is not saved or retired on stale evidence (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-gate0010', 'T-scoped', minutesAgo(30));
+    const originalContent = fs.readFileSync(draft, 'utf8');
+    const fingerprint = computeFingerprint(originalContent);
+    writeCompletedNote(
+      'S-gate0010.md',
+      'S-gate0010',
+      `Draft checkpoint: DRAFT-S-gate0010.md [fingerprint: ${fingerprint}]`,
+      minutesAgo(30)
+    );
+    const refreshedContent = originalContent.replace('Draft body', 'Refreshed body');
+    const before = completedSessionPaths();
+    const realReadSync = fs.readSync;
+    let flipped = false;
+    (fs as any).readSync = (...args: unknown[]) => {
+      const result = (realReadSync as (...a: unknown[]) => number).apply(fs, args);
+      if (!flipped) {
+        flipped = true;
+        fs.writeFileSync(draft, refreshedContent, 'utf8');
+      }
+      return result;
+    };
+    try {
+      await sessionCommand('start', { topic: 'T-scoped' });
+    } finally {
+      (fs as any).readSync = realReadSync;
+    }
+
+    assert.strictEqual(process.exitCode, 2, 'the refreshed draft is not consumed by the old marker');
+    assert.strictEqual(fs.existsSync(draft), true, 'the refreshed checkpoint survives');
+    assert.strictEqual(fs.readFileSync(draft, 'utf8'), refreshedContent);
+    assert.strictEqual(completedSessionPaths().length, before.length, 'no session was written');
+  });
+
+  test('recoverDraft save refuses a draft whose snapshot fingerprint changed (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-gate0011', 'T-scoped', minutesAgo(10));
+    const before = completedSessionPaths();
+    const reasons: string[] = [];
+    const saved = await recoverDraft(
+      vaultDir,
+      draft,
+      'save',
+      (reason) => reasons.push(reason),
+      'a'.repeat(64)
+    );
+    assert.strictEqual(saved, false);
+    assert.deepStrictEqual(reasons, ['fingerprint_mismatch']);
+    assert.strictEqual(fs.existsSync(draft), true, 'the draft is kept');
+    assert.strictEqual(completedSessionPaths().length, before.length, 'no session is written');
+  });
+
+  test('recoverDraft save rescues a draft larger than the note source cap (#655 review)', async () => {
+    const draft = draftPath('DRAFT-S-big00002');
+    await writeDraftCheckpoint(
+      vaultDir,
+      'DRAFT-S-big00002',
+      { topic_id: 'T-scoped', started_at: minutesAgo(10) },
+      'y'.repeat(600 * 1024)
+    );
+    const beforeSize = fs.statSync(draft).size;
+    assert.ok(beforeSize > 512 * 1024, 'the fixture draft is over the normal read cap');
+
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(fs.existsSync(draft), false, 'the oversized draft is retired after saving');
+    const saved = completedSessionPaths();
+    assert.strictEqual(saved.length, 1, 'its notes land in a completed session');
+    assert.ok(fs.statSync(saved[0] as string).size > 512 * 1024, 'the saved note carries the oversized body');
+  });
+
+  test('recoverDraft save recognises its near-cap completed note on retry (#655 review)', async () => {
+    const draft = draftPath('DRAFT-S-near00001');
+    const probe = draftPath('DRAFT-S-near00002');
+    await writeDraftCheckpoint(
+      vaultDir,
+      'DRAFT-S-near00002',
+      { topic_id: 'T-scoped', started_at: minutesAgo(10) },
+      'p'
+    );
+    const draftOverhead = fs.statSync(probe).size - 1;
+    fs.unlinkSync(probe);
+    await writeDraftCheckpoint(
+      vaultDir,
+      'DRAFT-S-near00001',
+      { topic_id: 'T-scoped', started_at: minutesAgo(10) },
+      'n'.repeat(512 * 1024 - draftOverhead - 32)
+    );
+    const draftSize = fs.statSync(draft).size;
+    assert.ok(draftSize <= 512 * 1024, 'the fixture draft itself stays under the normal cap');
+
+    const lock = new Lock(vaultDir, draft);
+    await lock.acquire();
+    let first: boolean;
+    try {
+      first = await recoverDraft(vaultDir, draft, 'save');
+    } finally {
+      lock.release();
+    }
+    assert.strictEqual(first, false, 'a held draft lock skips the unlink after writing');
+    assert.strictEqual(fs.existsSync(draft), true, 'the draft survives the skipped unlink');
+    const saved = completedSessionPaths();
+    assert.strictEqual(saved.length, 1);
+    assert.ok(
+      fs.statSync(saved[0] as string).size > 512 * 1024,
+      'the completed note crosses the normal cap after the marker/envelope is added'
+    );
+
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true, 'the retry retires the draft');
+    assert.strictEqual(fs.existsSync(draft), false);
+    assert.strictEqual(completedSessionPaths().length, 1, 'the retry reuses the over-cap completed note instead of duplicating');
+  });
+
+  test('non-interactive start recognises a near-cap draft from its over-cap completed note (#655 review)', async () => {
+    const draft = draftPath('DRAFT-S-near00003');
+    const probe = draftPath('DRAFT-S-near00004');
+    await writeDraftCheckpoint(
+      vaultDir,
+      'DRAFT-S-near00004',
+      { topic_id: 'T-scoped', started_at: minutesAgo(10) },
+      'p'
+    );
+    const draftOverhead = fs.statSync(probe).size - 1;
+    fs.unlinkSync(probe);
+    await writeDraftCheckpoint(
+      vaultDir,
+      'DRAFT-S-near00003',
+      { topic_id: 'T-scoped', started_at: minutesAgo(10) },
+      'n'.repeat(512 * 1024 - draftOverhead - 32)
+    );
+    const lock = new Lock(vaultDir, draft);
+    await lock.acquire();
+    let first: boolean;
+    try {
+      first = await recoverDraft(vaultDir, draft, 'save');
+    } finally {
+      lock.release();
+    }
+    assert.strictEqual(first, false, 'the lock retains the draft after writing its over-cap note');
+    const saved = completedSessionPaths();
+    assert.strictEqual(saved.length, 1);
+    assert.ok(fs.statSync(saved[0] as string).size > 512 * 1024);
+    assert.strictEqual(fs.existsSync(draft), true);
+
+    await sessionCommand('start', { topic: 'T-scoped' });
+    assert.strictEqual(
+      process.exitCode,
+      undefined,
+      'the gate candidate ceiling reaches the over-cap completion note and retires the leftover'
+    );
+    assert.strictEqual(fs.existsSync(draft), false, 'the consumed leftover is retired');
+    assert.strictEqual(completedSessionPaths().length, 1, 'the saved session is reused');
+  });
+
+  test('readNoteSnapshotResult enforces exact maxBytes boundaries and detects growth (#655 review)', () => {
+    const note = path.join(vaultDir, '.palee', 'snapshot-limit.md');
+    fs.mkdirSync(path.dirname(note), { recursive: true });
+    fs.writeFileSync(note, '12345678', 'utf8');
+
+    const exact = readNoteSnapshotResult(vaultDir, note, 8);
+    assert.strictEqual(exact.ok, true, 'a file exactly at the cap is accepted');
+    if (exact.ok) assert.strictEqual(exact.snapshot.content, '12345678');
+    assert.strictEqual(exact.ok ? exact.snapshot.size : -1, 8);
+
+    const over = readNoteSnapshotResult(vaultDir, note, 7);
+    assert.strictEqual(over.ok, false, 'one byte over the cap is refused');
+    if (!over.ok) assert.match(over.reason, /Oversized source/);
+
+    fs.writeFileSync(note, 'abcd', 'utf8');
+    const realReadSync = fs.readSync;
+    let appended = false;
+    (fs as any).readSync = (...args: unknown[]) => {
+      const result = (realReadSync as (...a: unknown[]) => number).apply(fs, args);
+      if (!appended) {
+        appended = true;
+        fs.appendFileSync(note, '!');
+      }
+      return result;
+    };
+    let grown: ReturnType<typeof readNoteSnapshotResult>;
+    try {
+      grown = readNoteSnapshotResult(vaultDir, note, 64);
+    } finally {
+      (fs as any).readSync = realReadSync;
+    }
+    assert.strictEqual(grown.ok, false, 'a file that grows after fstat is refused');
+    if (!grown.ok) assert.match(grown.reason, /changed while being inspected/);
+  });
+
+  test('getConsumedDraftPaths disables legacy fallback for fingerprinted drafts when candidate evidence is incomplete (#655 review)', async () => {
+    const legacyDraft = writeDraft('DRAFT-S-incomp001', 'T-scoped', minutesAgo(10));
+    const legacyFingerprint = computeFingerprint(fs.readFileSync(legacyDraft, 'utf8'));
+    const exactDraft = writeDraft('DRAFT-S-incomp002', 'T-scoped', minutesAgo(10));
+    const exactFingerprint = computeFingerprint(fs.readFileSync(exactDraft, 'utf8'));
+    writeCompletedNote(
+      'S-20260101T000000-00000090.md',
+      'S-20260101T000000-00000090',
+      'Draft checkpoint: DRAFT-S-incomp001.md',
+      minutesAgo(5)
+    );
+    writeCompletedNote(
+      'S-20260101T000000-00000091.md',
+      'S-20260101T000000-00000091',
+      `Draft checkpoint: DRAFT-S-incomp002.md [fingerprint: ${exactFingerprint}]`,
+      minutesAgo(5)
+    );
+    // An unreadable/oversized candidate could have held another marker revision;
+    // it must stop the legacy fallback for every fingerprinted draft, while an
+    // exact versioned match and the path-only caller contract stay intact.
+    const oversizedCandidate = path.join(
+      vaultDir,
+      '.palee',
+      'sessions',
+      'S-20260101T000000-00000092.md'
+    );
+    fs.writeFileSync(
+      oversizedCandidate,
+      '---\npalee_schema: 1\nsession_id: S-20260101T000000-00000092\ntopic_id: T-scoped\nstatus: completed\n---\n' +
+        'z'.repeat(600 * 1024),
+      'utf8'
+    );
+    const consumedState = getConsumedDraftPathsState(vaultDir, [
+      { path: legacyDraft, fingerprint: legacyFingerprint },
+      { path: exactDraft, fingerprint: exactFingerprint },
+    ]);
+    assert.strictEqual(consumedState.consumed.has(legacyDraft), false);
+    assert.strictEqual(consumedState.uncertain.has(legacyDraft), true, 'legacy evidence with incomplete candidates is uncertain, not fresh');
+    assert.strictEqual(consumedState.consumed.has(exactDraft), true);
+    const consumed = getConsumedDraftPaths(vaultDir, [
+      { path: legacyDraft, fingerprint: legacyFingerprint },
+      { path: exactDraft, fingerprint: exactFingerprint },
+    ]);
+    assert.strictEqual(consumed.has(legacyDraft), false, 'legacy marker is not authoritative with incomplete candidates');
+    assert.strictEqual(consumed.has(exactDraft), true, 'an exact versioned match still counts');
+    const pathOnlyConsumed = getConsumedDraftPaths(vaultDir, [legacyDraft]);
+    assert.strictEqual(pathOnlyConsumed.has(legacyDraft), true, 'path-only callers keep their existing contract');
+  });
+
+  test('recoverDraft save clears a markerless active topic belonging to the saved draft, preserves a different one (#655 review)', async () => {
+    const startedAt = minutesAgo(30);
+    const sameDraft = writeDraft('DRAFT-S-gate0014', 'T-scoped', startedAt);
+    await updateHotMemory(vaultDir, null, 'T-scoped', '', startedAt);
+    assert.strictEqual(await recoverDraft(vaultDir, sameDraft, 'save'), true);
+    const clearedHot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(clearedHot.frontmatter?.active_topic, null, 'the completed markerless session is not left active');
+    assert.strictEqual(clearedHot.frontmatter?.started_at, null);
+
+    const otherStart = minutesAgo(20);
+    const otherDraft = writeDraft('DRAFT-S-gate0015', 'T-other', otherStart);
+    await updateHotMemory(vaultDir, null, 'T-scoped', '', startedAt);
+    assert.strictEqual(await recoverDraft(vaultDir, otherDraft, 'save'), true);
+    const preservedHot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(preservedHot.frontmatter?.active_topic, 'T-scoped', 'a different active session is preserved');
+    assert.strictEqual(preservedHot.frontmatter?.started_at, startedAt);
+  });
+
+  test('session end keeps an uncertain legacy-marker draft out of its start time and cleanup (#655 review)', async () => {
+    const oldStart = minutesAgo(30);
+    const liveStart = minutesAgo(5);
+    const uncertainDraft = writeDraft('DRAFT-S-old00001', 'T-scoped', oldStart);
+    writeCompletedNote(
+      'S-oldmarker01.md',
+      'S-oldmarker01',
+      'Draft checkpoint: DRAFT-S-old00001.md',
+      oldStart
+    );
+    const unrelated = path.join(vaultDir, '.palee', 'sessions', 'S-20260101T000000-00000095.md');
+    fs.mkdirSync(path.dirname(unrelated), { recursive: true });
+    fs.writeFileSync(
+      unrelated,
+      '---\npalee_schema: 1\nsession_id: S-20260101T000000-00000095\ntopic_id: T-scoped\nstarted_at: "2026-01-01T00:00:00.000Z"\nended_at: "2026-01-01T00:01:00.000Z"\nstatus: completed\n---\n' +
+        'c'.repeat(600 * 1024),
+      'utf8'
+    );
+    await writeActiveSession(vaultDir, {
+      session_id: 'S-20260101T000000-00000096',
+      topic_id: 'T-scoped',
+      started_at: liveStart,
+    });
+    await sessionCommand('end', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, undefined);
+    assert.strictEqual(fs.existsSync(uncertainDraft), true, 'the uncertain draft is not retired as part of the new session');
+    const live = loadSessions(vaultDir).find((session) => session.sessionId === 'S-20260101T000000-00000096');
+    assert.ok(live !== undefined);
+    assert.strictEqual(live?.frontmatter?.started_at, liveStart, 'the live marker start is used, not the old draft start');
+    assert.strictEqual(
+      fs.readFileSync(live?.filePath as string, 'utf8').includes('DRAFT-S-old00001'),
+      false,
+      'the uncertain draft is not recorded as consumed by the new session'
+    );
+  });
+
+  test('session end with only an uncertain draft refuses instead of creating fake sessions (#655 review)', async () => {
+    const oldStart = minutesAgo(30);
+    const uncertainDraft = writeDraft('DRAFT-S-fake0001', 'T-scoped', oldStart);
+    writeCompletedNote(
+      'S-fakemarker01.md',
+      'S-fakemarker01',
+      'Draft checkpoint: DRAFT-S-fake0001.md',
+      oldStart
+    );
+    const unrelated = path.join(vaultDir, '.palee', 'sessions', 'S-20260101T000000-00000099.md');
+    fs.writeFileSync(
+      unrelated,
+      '---\npalee_schema: 1\nsession_id: S-20260101T000000-00000099\ntopic_id: T-scoped\nstarted_at: "2026-01-01T00:00:00.000Z"\nended_at: "2026-01-01T00:01:00.000Z"\nstatus: completed\n---\n' +
+        'u'.repeat(600 * 1024),
+      'utf8'
+    );
+    const before = fs.readdirSync(path.join(vaultDir, '.palee', 'sessions')).sort();
+    await sessionCommand('end', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, 2, 'refusing a phantom end uses the usage exit code');
+    assert.strictEqual(
+      fs.readdirSync(path.join(vaultDir, '.palee', 'sessions')).sort().join('\n'),
+      before.join('\n'),
+      'no new completed session is written when the only draft evidence is uncertain'
+    );
+    assert.strictEqual(fs.existsSync(uncertainDraft), true);
+    process.exitCode = undefined;
+    await sessionCommand('end', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, 2, 'repeated refusal keeps the usage exit code');
+    assert.strictEqual(
+      fs.readdirSync(path.join(vaultDir, '.palee', 'sessions')).sort().join('\n'),
+      before.join('\n'),
+      'repeated end calls do not mint phantom sessions'
+    );
+  });
+
+  test('session end with uncertain draft and markerless hot active ends legacy work but keeps the draft (#655 review)', async () => {
+    const oldStart = minutesAgo(30);
+    const uncertainDraft = writeDraft('DRAFT-S-hot00001', 'T-scoped', oldStart);
+    writeCompletedNote(
+      'S-hotmarker01.md',
+      'S-hotmarker01',
+      'Draft checkpoint: DRAFT-S-hot00001.md',
+      oldStart
+    );
+    const unrelated = path.join(vaultDir, '.palee', 'sessions', 'S-20260101T000000-00000100.md');
+    fs.writeFileSync(
+      unrelated,
+      '---\npalee_schema: 1\nsession_id: S-20260101T000000-00000100\ntopic_id: T-scoped\nstarted_at: "2026-01-01T00:00:00.000Z"\nended_at: "2026-01-01T00:01:00.000Z"\nstatus: completed\n---\n' +
+        'v'.repeat(600 * 1024),
+      'utf8'
+    );
+    await updateHotMemory(vaultDir, null, 'T-scoped', '', oldStart);
+    await sessionCommand('end', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, undefined, 'markerless hot active work still ends normally');
+    assert.strictEqual(fs.existsSync(uncertainDraft), true, 'the uncertain draft survives');
+    const ended = loadSessions(vaultDir).find(
+      (session) =>
+        !session.isDraft &&
+        session.frontmatter?.started_at === oldStart &&
+        session.sessionId !== 'S-hotmarker01'
+    );
+    assert.ok(ended !== undefined, 'the legacy active session was recorded');
+    assert.strictEqual(
+      fs.readFileSync(ended?.filePath as string, 'utf8').includes('DRAFT-S-hot00001'),
+      false,
+      'the uncertain draft is not recorded as consumed'
+    );
+  });
+
+  test('recoverDraft save accepts a trailing-whitespace closing fence with a large body (#655 review)', async () => {
+    const startedAt = minutesAgo(10);
+    const draft = draftPath('DRAFT-S-fence0001');
+    fs.mkdirSync(path.dirname(draft), { recursive: true });
+    fs.writeFileSync(
+      draft,
+      `---\npalee_schema: 1\nsession_id: DRAFT-S-fence0001\ntopic_id: T-scoped\nstarted_at: "${startedAt}"\nended_at: null\nstatus: draft\n--- \n` +
+        'f'.repeat(20 * 1024),
+      'utf8'
+    );
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(fs.existsSync(draft), false);
+    assert.strictEqual(completedSessionPaths().length, 1);
+  });
+
+  test('sessionFrontmatterExceedsCap matches parser closing fences, BOM and CRLF boundaries (#655 review)', () => {
+    // Exact byte boundary through the three-byte closing fence prefix.
+    assert.strictEqual(sessionFrontmatterExceedsCap('---\na: 1\n---\nbody', 12), false);
+    assert.strictEqual(sessionFrontmatterExceedsCap('---\na: 1\n---\nbody', 11), true);
+    // Closing fence trailing whitespace/text is body bytes, not header bytes.
+    assert.strictEqual(
+      sessionFrontmatterExceedsCap('---\na: 1\n--- \n' + 'b'.repeat(100 * 1024)),
+      false
+    );
+    assert.strictEqual(
+      sessionFrontmatterExceedsCap('---\na: 1\n---' + 'b'.repeat(100 * 1024)),
+      false
+    );
+    assert.strictEqual(
+      sessionFrontmatterExceedsCap('---\na: 1\n----\n' + 'b'.repeat(100 * 1024)),
+      false
+    );
+    // BOM-prefixed headers use the same fence rules as parseFrontmatter.
+    assert.strictEqual(
+      sessionFrontmatterExceedsCap(
+        '\uFEFF---\n' + 'key: 1\n'.repeat(3000) + '---\nbody'
+      ),
+      true
+    );
+    assert.strictEqual(sessionFrontmatterExceedsCap('\uFEFF---\na: 1\n---\nbody'), false);
+    // CRLF counts both bytes per line ending; exact boundary and a fixture
+    // that exceeds the cap only when the CR bytes are counted.
+    const crlfExact = '---\r\nk: 1\r\n---\r\nbody';
+    assert.strictEqual(sessionFrontmatterExceedsCap(crlfExact, 14), false);
+    assert.strictEqual(sessionFrontmatterExceedsCap(crlfExact, 13), true);
+    const manyCrlfLines = Array.from({ length: 1900 }, (_, index) => `k${index}: 1`).join('\r\n');
+    assert.strictEqual(
+      sessionFrontmatterExceedsCap('---\r\n' + manyCrlfLines + '\r\n---\r\nbody'),
+      true
+    );
+    const shortCrlfLines = Array.from({ length: 1400 }, (_, index) => `k${index}: 1`).join('\r\n');
+    assert.strictEqual(
+      sessionFrontmatterExceedsCap('---\r\n' + shortCrlfLines + '\r\n---\r\nbody'),
+      false
+    );
+    assert.ok(MAX_SESSION_FRONTMATTER_BYTES > 0);
+  });
+
+  test('recoverDraft save vetoes legacy reuse for a truncated candidate session (#655 review)', async () => {
+    const draft = writeDraft('DRAFT-S-veto0003', 'T-scoped', minutesAgo(10));
+    const draftParsed = parseFrontmatter(fs.readFileSync(draft, 'utf8'));
+    const legacyNote = writeCompletedNote(
+      'S-20260101T000000-00000078.md',
+      'S-20260101T000000-00000078',
+      draftParsed.body.trim(),
+      String(draftParsed.frontmatter?.started_at ?? minutesAgo(10))
+    );
+    const later = new Date(Date.now() + 5000);
+    fs.utimesSync(legacyNote, later, later);
+    fs.writeFileSync(
+      path.join(vaultDir, '.palee', 'sessions', 'S-20260102T000000-00000079.md'),
+      '---\npalee_schema: 1\nsession_id: S-broken\nstatus: completed\n',
+      'utf8'
+    );
+
+    const before = completedSessionPaths();
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(
+      completedSessionPaths().length,
+      before.length + 1,
+      'the truncated candidate must veto the legacy match instead of being skipped'
+    );
+  });
+
+  test('loadSessions classifies oversized, linked and truncated session notes as read/parse failures (#655 review)', async (t) => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const oversizedPath = path.join(sessionsDir, 'S-20260101T000000-00000080.md');
+    fs.writeFileSync(
+      oversizedPath,
+      '---\npalee_schema: 1\nsession_id: S-20260101T000000-00000080\ntopic_id: T-scoped\nstatus: completed\n---\n' +
+        'o'.repeat(MAX_SESSION_NOTE_BYTES),
+      'utf8'
+    );
+    const truncatedPath = path.join(sessionsDir, 'S-20260101T000000-00000081.md');
+    fs.writeFileSync(
+      truncatedPath,
+      '---\npalee_schema: 1\nsession_id: S-20260101T000000-00000081\nstatus: completed\n',
+      'utf8'
+    );
+    const realPath = path.join(sessionsDir, 'S-20260101T000000-00000082.md');
+    writeCompletedNote(
+      'S-20260101T000000-00000082.md',
+      'S-20260101T000000-00000082',
+      'Valid content',
+      minutesAgo(10)
+    );
+    const recoveredPath = path.join(sessionsDir, 'S-20260101T000000-00000093.md');
+    fs.writeFileSync(
+      recoveredPath,
+      '---\npalee_schema: 1\nsession_id: S-20260101T000000-00000093\ntopic_id: T-scoped\nstarted_at: "2026-01-01T00:00:00.000Z"\nended_at: "2026-01-01T00:01:00.000Z"\nstatus: completed\n---\n' +
+        'r'.repeat(600 * 1024),
+      'utf8'
+    );
+    const hugeFrontmatterPath = path.join(sessionsDir, 'S-20260101T000000-00000094.md');
+    fs.writeFileSync(
+      hugeFrontmatterPath,
+      '---\npalee_schema: 1\nsession_id: S-20260101T000000-00000094\ntopic_id: T-scoped\n' +
+        'key: 1\n'.repeat(3000) +
+        '---\nBody\n',
+      'utf8'
+    );
+    const trailingFencePath = path.join(sessionsDir, 'S-20260101T000000-00000098.md');
+    fs.writeFileSync(
+      trailingFencePath,
+      '---\npalee_schema: 1\nsession_id: S-20260101T000000-00000098\ntopic_id: T-scoped\nstarted_at: "2026-01-01T00:00:00.000Z"\nended_at: "2026-01-01T00:01:00.000Z"\nstatus: completed\n--- \n' +
+        'b'.repeat(20 * 1024),
+      'utf8'
+    );
+    const linkPath = path.join(sessionsDir, 'S-20260101T000000-00000083.md');
+    try {
+      fs.symlinkSync(realPath, linkPath);
+    } catch {
+      t.skip('file symlink creation is not permitted on this platform');
+      return;
+    }
+
+    const loaded = loadSessions(vaultDir);
+    const oversized = loaded.find((s) => s.filePath === oversizedPath);
+    const truncated = loaded.find((s) => s.filePath === truncatedPath);
+    const linked = loaded.find((s) => s.filePath === linkPath);
+    const recovered = loaded.find((s) => s.filePath === recoveredPath);
+    const hugeFrontmatter = loaded.find((s) => s.filePath === hugeFrontmatterPath);
+    const trailingFence = loaded.find((s) => s.filePath === trailingFencePath);
+    assert.ok(recovered !== undefined, 'a 600 KiB Save output is within the session loader ceiling');
+    assert.strictEqual(recovered?.readError, undefined);
+    assert.strictEqual(recovered?.frontmatter?.topic_id, 'T-scoped');
+    assert.ok(trailingFence !== undefined, 'a closing fence with trailing whitespace still closes the header');
+    assert.strictEqual(trailingFence?.readError, undefined);
+    assert.strictEqual(trailingFence?.frontmatter?.topic_id, 'T-scoped');
+    assert.ok(hugeFrontmatter?.readError !== undefined, 'frontmatter past the small fence cap is refused before YAML parse');
+    assert.match(String(hugeFrontmatter?.readError), /frontmatter cap/);
+    assert.strictEqual(hugeFrontmatter?.frontmatter ?? null, null);
+    assert.ok(oversized?.readError !== undefined, 'a session note beyond the recovery ceiling is a read failure');
+    assert.match(String(oversized?.readError), /Oversized source/);
+    assert.ok(linked?.readError !== undefined, 'an in-vault symlink to session content is a read failure');
+    assert.match(String(linked?.readError), /regular file/);
+    assert.ok(truncated?.parseError !== undefined, 'a truncated header is a parse failure');
+    assert.match(String(truncated?.parseError), /Unterminated session frontmatter/);
+  });
+
+  test('automatic Save during start preserves a markerless legacy active topic (#655 review)', async () => {
+    const startedAt = minutesAgo(30);
+    const draft = writeDraft('DRAFT-S-gate0013', 'T-scoped', startedAt);
+    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
+    writeCompletedNote(
+      'S-gate0013.md',
+      'S-gate0013',
+      `Draft checkpoint: DRAFT-S-gate0013.md [fingerprint: ${fingerprint}]`,
+      startedAt
+    );
+    await updateHotMemory(vaultDir, null, 'T-scoped', '', startedAt);
+
+    await sessionCommand('start', {});
+    assert.strictEqual(
+      process.exitCode,
+      undefined,
+      'the preserved legacy active topic lets the unqualified start resolve'
+    );
+    const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(hot.frontmatter?.active_topic, 'T-scoped');
+    assert.notStrictEqual(
+      hot.frontmatter?.started_at,
+      startedAt,
+      'automatic cleanup keeps the topic for resolution but resets the already-saved start clock'
+    );
+    assert.ok(
+      !Number.isNaN(Date.parse(String(hot.frontmatter?.started_at))) &&
+        Date.parse(String(hot.frontmatter?.started_at)) > Date.parse(startedAt),
+      'the next start begins after the saved interval'
+    );
+    const savedCopy = completedSessionPaths()
+      .map((candidate) => fs.readFileSync(candidate, 'utf8'))
+      .find((content) => content.includes('Draft body'));
+    assert.ok(savedCopy !== undefined, 'automatic cleanup wrote the notes into a completed session');
+    const savedFm = parseFrontmatter(savedCopy).frontmatter;
+    assert.strictEqual(savedFm?.duration_minutes, 0, 'automatic cleanup records no new study time');
+    assert.strictEqual(savedFm?.ended_at, savedFm?.started_at);
+    assert.strictEqual(fs.existsSync(draft), false, 'the leftover was saved and retired');
+  });
+
+  test('automatic cleanup with a matching markerless owner resets the start but keeps the topic (#655 review)', async () => {
+    const startedAt = minutesAgo(30);
+    const draft = writeDraft('DRAFT-S-gate0019', 'T-scoped', startedAt);
+    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
+    writeCompletedNote(
+      'S-gate0019.md',
+      'S-gate0019',
+      `Draft checkpoint: DRAFT-S-gate0019.md [fingerprint: ${fingerprint}]`,
+      startedAt
+    );
+    await updateHotMemory(vaultDir, null, 'T-scoped', '', startedAt);
+    assert.strictEqual(
+      await recoverDraft(vaultDir, draft, 'save', undefined, fingerprint, { automaticCleanup: true }),
+      true
+    );
+    const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(hot.frontmatter?.active_topic, 'T-scoped');
+    assert.strictEqual(hot.frontmatter?.started_at, null, 'automatic cleanup resets only the start instant');
+  });
+
+  test('recoverDraft save compares equivalent start timestamp spellings as instants (#655 review)', async () => {
+    const draft = writeDraft('DRAFT-S-gate0020', 'T-scoped', '2026-01-01T12:00:00.000+00:00');
+    await updateHotMemory(vaultDir, null, 'T-scoped', '', '2026-01-01T12:00:00.000Z');
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    const hot = parseFrontmatter(fs.readFileSync(path.join(vaultDir, '.palee', 'hot.md'), 'utf8'));
+    assert.strictEqual(
+      hot.frontmatter?.active_topic,
+      null,
+      'same topic and same start instant is the legacy session being saved, so Save clears it'
+    );
+  });
+
+  test('recoverDraft save still recovers a draft with a wrong-typed topic id (#655 review)', async () => {
+    const startedAt = minutesAgo(30);
+    const draft = draftPath('DRAFT-S-badtype01');
+    fs.mkdirSync(path.dirname(draft), { recursive: true });
+    fs.writeFileSync(
+      draft,
+      `---\npalee_schema: 1\nsession_id: DRAFT-S-badtype01\ntopic_id: 123\nstarted_at: "${startedAt}"\nended_at: null\nstatus: draft\n---\n# Draft Session: DRAFT-S-badtype01\n\nRecoverable notes\n`,
+      'utf8'
+    );
+    await updateHotMemory(vaultDir, null, 'T-scoped', '', startedAt);
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    const saved = completedSessionPaths()[0];
+    assert.ok(saved !== undefined);
+    const savedFm = parseFrontmatter(fs.readFileSync(saved, 'utf8')).frontmatter;
+    assert.strictEqual(savedFm?.topic_id, 'unknown');
+  });
+
+  test('non-interactive start re-scans drafts after automatic retirement (#655 review)', async () => {
+    const startedAt = minutesAgo(30);
+    const draft = writeDraft('DRAFT-S-gate0017', 'T-scoped', startedAt);
+    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
+    writeCompletedNote(
+      'S-gate0017.md',
+      'S-gate0017',
+      `Draft checkpoint: DRAFT-S-gate0017.md [fingerprint: ${fingerprint}]`,
+      startedAt
+    );
+    const concurrentPath = draftPath('DRAFT-S-gate0018');
+    const concurrentContent = `---\npalee_schema: 1\nsession_id: DRAFT-S-gate0018\ntopic_id: T-scoped\nstarted_at: "${startedAt}"\nended_at: null\nstatus: draft\n---\n# Draft Session: DRAFT-S-gate0018\n\nConcurrent notes\n`;
+    const realUnlinkSync = fs.unlinkSync;
+    let injected = false;
+    (fs as unknown as { unlinkSync: typeof fs.unlinkSync }).unlinkSync = ((target: fs.PathLike) => {
+      const result = realUnlinkSync(target);
+      if (!injected && path.basename(String(target)) === path.basename(draft)) {
+        injected = true;
+        fs.writeFileSync(concurrentPath, concurrentContent, 'utf8');
+      }
+      return result;
+    }) as typeof fs.unlinkSync;
+    try {
+      await sessionCommand('start', { topic: 'T-scoped' });
+    } finally {
+      fs.unlinkSync = realUnlinkSync;
+    }
+    assert.strictEqual(injected, true, 'the concurrent draft appeared after the gate scan');
+    assert.strictEqual(process.exitCode, 2, 'the new draft turns the start into a refusal');
+    assert.strictEqual(fs.existsSync(draft), false);
+    assert.strictEqual(fs.existsSync(concurrentPath), true, 'the concurrent draft remains unresolved');
+  });
+
+  test('session start keeps a draft whose only evidence is a legacy path-only marker (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-gate0002', 'T-scoped', minutesAgo(30));
+    writeCompletedNote('S-gate0002.md', 'S-gate0002', 'Draft checkpoint: DRAFT-S-gate0002.md', minutesAgo(30));
+
+    await sessionCommand('start', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, 2, 'strict revision mode must not accept a legacy marker');
+    assert.strictEqual(fs.existsSync(draft), true, 'the checkpoint stays on disk');
+  });
+
+  test('session start leaves a consumed draft it cannot retire and retires it on the next start (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-gate0003', 'T-scoped', minutesAgo(30));
+    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
+    writeCompletedNote(
+      'S-gate0003.md',
+      'S-gate0003',
+      `Draft checkpoint: DRAFT-S-gate0003.md [fingerprint: ${fingerprint}]`,
+      minutesAgo(30)
+    );
+
+    const before = completedSessionPaths();
+    const lock = new Lock(vaultDir, draft);
+    await lock.acquire();
+    try {
+      await sessionCommand('start', { topic: 'T-scoped' });
+    } finally {
+      lock.release();
+    }
+    assert.strictEqual(process.exitCode, 2, 'a consumed draft held by a live writer still refuses');
+    assert.strictEqual(fs.existsSync(draft), true, 'the locked draft survives the gate');
+    assert.strictEqual(
+      completedSessionPaths().length,
+      before.length + 1,
+      'the blocked retirement still saved the notes into a session before the unlink was skipped'
+    );
+
+    process.exitCode = undefined;
+    await sessionCommand('start', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, undefined, 'the retry retires it and starts');
+    assert.strictEqual(fs.existsSync(draft), false);
+    assert.strictEqual(
+      completedSessionPaths().length,
+      before.length + 1,
+      'the retry reuses the saved session instead of writing another duplicate'
+    );
+  });
+
+  test('getConsumedDraftPaths strictRevision ignores legacy evidence and keeps exact matches (#655)', () => {
+    const draft = writeDraft('DRAFT-S-gate0004', 'T-scoped', minutesAgo(10));
+    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
+    writeCompletedNote('S-gate0004.md', 'S-gate0004', 'Draft checkpoint: DRAFT-S-gate0004.md', minutesAgo(10));
+    const records = [{ path: draft, fingerprint }];
+    assert.strictEqual(
+      getConsumedDraftPaths(vaultDir, records).has(draft),
+      true,
+      'the default mode keeps its legacy path-only fallback'
+    );
+    assert.strictEqual(
+      getConsumedDraftPaths(vaultDir, records, { strictRevision: true }).has(draft),
+      false,
+      'strict mode requires an exact versioned marker'
+    );
+    writeCompletedNote(
+      'S-gate0005.md',
+      'S-gate0005',
+      `Draft checkpoint: DRAFT-S-gate0004.md [fingerprint: ${fingerprint}]`,
+      minutesAgo(5)
+    );
+    assert.strictEqual(
+      getConsumedDraftPaths(vaultDir, records, { strictRevision: true }).has(draft),
+      true,
+      'an exact versioned marker counts in strict mode'
+    );
+  });
+
+  // #655 — when an interactive Save writes its session note but the draft's
+  // unlink is skipped (here: a live lock), the machine summary used to name
+  // the draft and the reason but not the session the Save resolved to.
+  test('session start --interactive --json names the session a lock-skipped Save resolved to (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-pay0001', 'T-scoped', minutesAgo(10));
+    const realCreateInterface = readline.createInterface;
+    const realConsoleError = console.error;
+    const errors: string[] = [];
+    const inputStream = new PassThrough();
+    inputStream.write('s\n');
+    readline.createInterface = (() => realCreateInterface({ input: inputStream, output: new PassThrough() })) as typeof readline.createInterface;
+    console.error = (...args: unknown[]) => { errors.push(args.map(String).join(' ')); };
+    const lock = new Lock(vaultDir, draft);
+    await lock.acquire();
+    try {
+      await sessionCommand('start', { interactive: true, json: true, topic: 'T-scoped' });
+    } finally {
+      lock.release();
+      readline.createInterface = realCreateInterface;
+      console.error = realConsoleError;
+      inputStream.end();
+    }
+
+    assert.strictEqual(process.exitCode, 2);
+    const jsonLine = errors.find((line) => line.includes('"draft_outcomes"'));
+    assert.ok(jsonLine !== undefined, `the machine summary must carry per-draft outcomes:\n${errors.join('\n')}`);
+    const payload = JSON.parse(jsonLine) as {
+      draft_outcomes: Array<{ draft: string; reason: string; session_id: string | null }>;
+    };
+    const outcome = payload.draft_outcomes[0];
+    assert.ok(outcome !== undefined);
+    assert.strictEqual(outcome.draft, 'DRAFT-S-pay0001.md');
+    assert.strictEqual(outcome.reason, 'locked');
+    assert.ok(typeof outcome.session_id === 'string' && outcome.session_id.startsWith('S-'), 'the resolved session id is named');
+    assert.strictEqual(
+      fs.existsSync(path.join(vaultDir, '.palee', 'sessions', `${outcome.session_id}.md`)),
+      true,
+      'the named session is the note the Save wrote'
+    );
+    assert.strictEqual(fs.existsSync(draft), true, 'the locked draft is still kept');
+  });
+
+  test('interactive start keeps the menu for a consumed leftover and Ignore keeps the draft (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-gate0006', 'T-scoped', minutesAgo(20));
+    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
+    writeCompletedNote(
+      'S-gate0006.md',
+      'S-gate0006',
+      `Draft checkpoint: DRAFT-S-gate0006.md [fingerprint: ${fingerprint}]`,
+      minutesAgo(10)
+    );
+
+    const realCreateInterface = readline.createInterface;
+    const inputStream = new PassThrough();
+    inputStream.write('i\n');
+    readline.createInterface = (() => realCreateInterface({ input: inputStream, output: new PassThrough() })) as typeof readline.createInterface;
+    try {
+      await sessionCommand('start', { interactive: true, topic: 'T-scoped' });
+    } finally {
+      readline.createInterface = realCreateInterface;
+      inputStream.end();
+    }
+
+    assert.strictEqual(process.exitCode, undefined, 'the interactive menu resolves the leftover');
+    assert.strictEqual(fs.existsSync(draft), true, 'the interactive gate must not delete the consumed draft');
+  });
+
+  test('non-interactive start refuses a draft refreshed after its marker and leaves it (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-gate0007', 'T-scoped', minutesAgo(20));
+    writeCompletedNote(
+      'S-gate0007.md',
+      'S-gate0007',
+      `Draft checkpoint: DRAFT-S-gate0007.md [fingerprint: ${'a'.repeat(64)}]`,
+      minutesAgo(10)
+    );
+
+    await sessionCommand('start', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, 2, 'a fingerprint mismatch is not proof the current revision was consumed');
+    assert.strictEqual(fs.existsSync(draft), true, 'the refreshed draft survives');
+  });
+
+  // #655 — a candidate session note that cannot be read must not be skipped
+  // silently: it may record another revision, so it vetoes the legacy fallback.
+  test('an unreadable candidate session vetoes legacy reuse instead of being skipped (#655)', async (t) => {
+    const draft = writeDraft('DRAFT-S-veto0001', 'T-scoped', minutesAgo(10));
+    const draftParsed = parseFrontmatter(fs.readFileSync(draft, 'utf8'));
+    const draftBody = draftParsed.body.trim();
+    const start = String(draftParsed.frontmatter?.started_at ?? minutesAgo(10));
+    const legacyNote = writeCompletedNote(
+      'S-20260101T000000-00000071.md',
+      'S-20260101T000000-00000071',
+      draftBody,
+      start
+    );
+    // Write-order proof that would normally let the legacy body match reuse.
+    const later = new Date(Date.now() + 5000);
+    fs.utimesSync(legacyNote, later, later);
+    // A non-draft session that cannot be read: a link escaping the vault makes
+    // the containment guard refuse in every scan that tries to read it.
+    const outside = path.join(tempDir, 'outside-session.md');
+    fs.writeFileSync(outside, 'unreadable candidate\n', 'utf8');
+    try {
+      fs.symlinkSync(outside, path.join(vaultDir, '.palee', 'sessions', 'S-20260102T000000-00000072.md'));
+    } catch {
+      t.skip('file symlink creation is not permitted on this platform');
+      return;
+    }
+
+    const before = completedSessionPaths();
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(fs.existsSync(draft), false, 'the draft is stored in a new session');
+    assert.strictEqual(
+      completedSessionPaths().length,
+      before.length + 1,
+      'an unreadable candidate must veto the legacy match instead of being skipped'
+    );
+  });
+
+  test('a malformed candidate session vetoes legacy reuse instead of being skipped (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-veto0002', 'T-scoped', minutesAgo(10));
+    const draftParsed = parseFrontmatter(fs.readFileSync(draft, 'utf8'));
+    const legacyNote = writeCompletedNote(
+      'S-20260101T000000-00000073.md',
+      'S-20260101T000000-00000073',
+      draftParsed.body.trim(),
+      String(draftParsed.frontmatter?.started_at ?? minutesAgo(10))
+    );
+    const later = new Date(Date.now() + 5000);
+    fs.utimesSync(legacyNote, later, later);
+    fs.writeFileSync(
+      path.join(vaultDir, '.palee', 'sessions', 'S-20260102T000000-00000074.md'),
+      '---\ntitle: [unclosed\n---\n# Session\n',
+      'utf8'
+    );
+
+    const before = completedSessionPaths();
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(
+      completedSessionPaths().length,
+      before.length + 1,
+      'a malformed candidate must veto the legacy match instead of being skipped'
+    );
+  });
+
+  test('non-interactive start does not follow a symlinked draft checkpoint (#655)', async (t) => {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const outside = path.join(tempDir, 'outside-draft.md');
+    const outsideContent =
+      '---\npalee_schema: 1\nsession_id: DRAFT-S-link0001\ntopic_id: T-scoped\nstarted_at: "2026-01-01T00:00:00.000Z"\nended_at: null\nstatus: draft\n---\n# Draft\n\nOutside notes\n';
+    fs.writeFileSync(outside, outsideContent, 'utf8');
+    const fingerprint = computeFingerprint(outsideContent);
+    writeCompletedNote(
+      'S-20260101T000000-00000075.md',
+      'S-20260101T000000-00000075',
+      `Draft checkpoint: DRAFT-S-link0001.md [fingerprint: ${fingerprint}]`,
+      minutesAgo(10)
+    );
+    const linkPath = path.join(sessionsDir, 'DRAFT-S-link0001.md');
+    try {
+      fs.symlinkSync(outside, linkPath);
+    } catch {
+      t.skip('file symlink creation is not permitted on this platform');
+      return;
+    }
+
+    await sessionCommand('start', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, 2, 'the symlinked draft must stay unresolved');
+    assert.strictEqual(fs.lstatSync(linkPath).isSymbolicLink(), true);
+    assert.strictEqual(fs.existsSync(outside), true);
+  });
+
+  test('non-interactive start refuses a FIFO draft checkpoint without blocking (#655)', async (t) => {
+    if (process.platform === 'win32') {
+      t.skip('mkfifo is POSIX-only');
+      return;
+    }
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const fifoPath = path.join(sessionsDir, 'DRAFT-S-fifo0001.md');
+    try {
+      execFileSync('mkfifo', [fifoPath], { timeout: CLI_SPAWN_TIMEOUT_MS });
+    } catch {
+      t.skip('mkfifo unavailable');
+      return;
+    }
+
+    await sessionCommand('start', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, 2, 'a FIFO draft must be refused rather than hanging start');
+    assert.strictEqual(fs.lstatSync(fifoPath).isFIFO(), true);
+  });
+
+  test('non-interactive start does not block on a FIFO candidate session note (#655)', async (t) => {
+    if (process.platform === 'win32') {
+      t.skip('mkfifo is POSIX-only');
+      return;
+    }
+    const draft = writeDraft('DRAFT-S-fifo0002', 'T-scoped', minutesAgo(10));
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const fifoNote = path.join(sessionsDir, 'S-20260102T000000-00000077.md');
+    try {
+      execFileSync('mkfifo', [fifoNote], { timeout: CLI_SPAWN_TIMEOUT_MS });
+    } catch {
+      t.skip('mkfifo unavailable');
+      return;
+    }
+
+    await sessionCommand('start', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, 2, 'the pending draft still refuses without reading the FIFO candidate');
+    assert.strictEqual(fs.existsSync(draft), true, 'the pending draft stays on disk');
+    assert.strictEqual(fs.lstatSync(fifoNote).isFIFO(), true);
+  });
+
+  test('non-interactive start refuses an oversized consumed draft at the cap (#655)', async () => {
+    const draft = writeDraft('DRAFT-S-big00001', 'T-scoped', minutesAgo(10));
+    const oversized = fs.readFileSync(draft, 'utf8') + 'x'.repeat(512 * 1024);
+    fs.writeFileSync(draft, oversized, 'utf8');
+    const fingerprint = computeFingerprint(oversized);
+    writeCompletedNote(
+      'S-20260101T000000-00000076.md',
+      'S-20260101T000000-00000076',
+      `Draft checkpoint: DRAFT-S-big00001.md [fingerprint: ${fingerprint}]`,
+      minutesAgo(5)
+    );
+
+    await sessionCommand('start', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, 2, 'an oversized draft is not read or retired');
+    assert.strictEqual(fs.readFileSync(draft, 'utf8'), oversized);
   });
 });

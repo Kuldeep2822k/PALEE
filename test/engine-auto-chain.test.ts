@@ -565,5 +565,49 @@ describe('Auto-Chain Engine (Issue #73, INV-46)', () => {
         'both forms in one line, each judged on its own parity'
       );
     });
+
+    // #655 — an escaped opener is literal text, not an open link: counting it as
+    // nesting discarded the live link that follows it.
+    it('ignores an escaped opener when checking for nesting (#655)', () => {
+      assert.deepStrictEqual(
+        extractWikilinks('\\[[ is a literal opener; see [[Alpha]]').map((l) => l.target),
+        ['Alpha']
+      );
+      assert.deepStrictEqual(
+        extractWikilinks('\\[[ [[Alpha]]').map((l) => l.target),
+        ['Alpha']
+      );
+    });
+
+    it('keeps closing-delimiter handling consistent with the link parser (#655 review)', () => {
+      assert.deepStrictEqual(
+        extractWikilinks('[[A|C:\\]] [[B]]').map((l) => l.target),
+        ['A', 'B'],
+        'a backslash before ]] is alias data, so the first link closes before B'
+      );
+      assert.deepStrictEqual(
+        parseWikilink('[[A|C:\\]]'),
+        { target: 'A', alias: 'C:\\' },
+        'the regex and parseWikilink keep the trailing backslash in the alias'
+      );
+    });
+
+    it('scans many wikilinks in linear time (#655 review)', () => {
+      extractWikilinks('[[A]] '.repeat(200));
+      const smallText = '[[A]] '.repeat(2000);
+      const smallStarted = Date.now();
+      const small = extractWikilinks(smallText);
+      const smallMs = Date.now() - smallStarted;
+      const largeText = '[[A]] '.repeat(8000);
+      const largeStarted = Date.now();
+      const large = extractWikilinks(largeText);
+      const largeMs = Date.now() - largeStarted;
+      assert.strictEqual(small.length, 2000);
+      assert.strictEqual(large.length, 8000);
+      assert.ok(
+        largeMs <= smallMs * 8 + 50,
+        `4x input took ${largeMs} ms vs ${smallMs} ms; prefix scans must stay linear`
+      );
+    });
   });
 });

@@ -279,6 +279,26 @@ describe('CLI Adopt declared-prerequisite edges (PAL-205 WS6)', () => {
     assert.strictEqual(frontmatterOf(vaultDir, 'm/03-c.md')?.depends_on_source, 'declared');
   });
 
+  // #655 — the prerequisite index folds every identity it keys, but the
+  // directory half of a markdown link came from the unfolded path: `[Setup](./Setup.md)`
+  // in `Course/02-lesson.md` looked up `Course/setup` against `course/setup`.
+  test('a markdown link folds its own directory with the identity rules (#655)', () => {
+    const { vaultDir, configDir } = freshVault({
+      'Course/01-setup.md': '# Setup\n\n',
+      'Course/02-lesson.md': ['# Lesson', '', '## Prerequisites', '', '[Setup](./01-setup.md)'].join('\n'),
+    });
+    const result = adopt(vaultDir, configDir);
+    assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+
+    assert.deepStrictEqual(
+      dependsOn(vaultDir, 'Course/02-lesson.md'),
+      [idOf(vaultDir, 'Course/01-setup.md')],
+      `the folded directory must find its own setup note:\n${result.stdout}`
+    );
+    assert.strictEqual(frontmatterOf(vaultDir, 'Course/02-lesson.md')?.depends_on_source, 'declared');
+    assert.match(result.stdout, /Declared:\s+1 edge/);
+  });
+
   test('a note the batch excludes cannot become a declared prerequisite', () => {
     // The chain already honours `--exclude`: a note the learner filtered out is
     // neither adopted nor used as a predecessor. Reading a declaration through a

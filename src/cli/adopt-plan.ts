@@ -52,8 +52,15 @@ export function formatDiagnosticPath(relativePath: string): string {
 /** One planned write edge: `path` is the note being adopted, `dependsOnPath` its predecessor. */
 export interface ChainWriteEdge {
   path: string;
-  /** The predecessor's vault-relative path, or `null` for a chain head */
+  /** The predecessor's vault-relative path (the raw id when it resolves to no note), or `null` for a chain head */
   dependsOnPath: string | null;
+  /**
+   * The dependency as the write stores it — a topic id — or `null` for a chain
+   * head. Pruning follows this identity, not the display path: an unresolved
+   * hand-authored id that happens to read like a skipped note's path is still
+   * the edge the file carries (#655).
+   */
+  dependsOnId: string | null;
 }
 
 /** The plan phase's output: what the commit will write and what the preview reports. */
@@ -264,7 +271,14 @@ export function buildAutoChainPlan(input: {
     const refs = extractDeclaredPrerequisites(note.content);
     if (refs.length === 0) continue;
     const selfPath = note.relativePath.replace(/\\/g, '/');
-    const noteDir = selfPath.includes('/') ? selfPath.slice(0, selfPath.lastIndexOf('/')) : '';
+    // #655 — the prerequisite index keys folded identities, so the directory
+    // half of a markdown link destination folds the same way before the join.
+    // Unfolded, `Course/02-lesson.md` looked up `Course/setup` against the
+    // indexed `course/setup` and dropped the author's declared prerequisite.
+    const foldedSelf = foldIdentity(selfPath);
+    const noteDir = foldedSelf.includes('/')
+      ? foldedSelf.slice(0, foldedSelf.lastIndexOf('/'))
+      : '';
     const { resolved, skipped } = resolveDeclaredPrerequisites(refs, (ref) => {
       const key = foldIdentity(ref.name.trim().replace(/\\/g, '/')).replace(/\.md$/, '');
       if (key.length === 0) return [];
@@ -421,7 +435,7 @@ export function buildAutoChainPlan(input: {
       dependsOn.push(...declared.map((t) => t.id));
       chainSourceOf.set(relPath, 'declared');
       for (const target of declared) {
-        chainWritePlan.push({ path: relPath, dependsOnPath: target.path });
+        chainWritePlan.push({ path: relPath, dependsOnPath: target.path, dependsOnId: target.id });
       }
     } else if (handAuthored) {
       // #258 — the note already names its own gates in its frontmatter, so
@@ -440,11 +454,11 @@ export function buildAutoChainPlan(input: {
         // from the `Declared:` count. An id resolving to no note prints as
         // itself: the edge really is dangling, and `palee validate` is where
         // that gets reported.
-        chainWritePlan.push({ path: relPath, dependsOnPath: pathOfId.get(depId) ?? depId });
+        chainWritePlan.push({ path: relPath, dependsOnPath: pathOfId.get(depId) ?? depId, dependsOnId: depId });
       }
     } else if (predecessorId) {
       dependsOn.push(predecessorId);
-      chainWritePlan.push({ path: relPath, dependsOnPath: predecessorPath });
+      chainWritePlan.push({ path: relPath, dependsOnPath: predecessorPath, dependsOnId: predecessorId });
     } else {
       if (predecessorPath) {
         console.log(
@@ -452,7 +466,7 @@ export function buildAutoChainPlan(input: {
             `${relPath} keeps an empty depends_on.`
         );
       }
-      chainWritePlan.push({ path: relPath, dependsOnPath: null });
+      chainWritePlan.push({ path: relPath, dependsOnPath: null, dependsOnId: null });
     }
     chainDependsOn.set(relPath, dependsOn);
     plannedGraph.set(id, { palee_id: id, depends_on: dependsOn, topic_mastery: 0 });
@@ -696,21 +710,26 @@ function severPlannedBatchEdges(
     chain.chainDependsOn.set(relativePath, kept);
   }
   const planned = chain.chainWritePlan.filter((edge) => !droppedPaths.has(edge.path));
+  // #655 — prune by the same identity the write prunes by (`chainDependsOn`
+  // uses the dependency id), never by the display path. An unresolved
+  // hand-authored id that happens to read like a skipped note's path is not
+  // that note: the written file keeps the dangling id, so the preview must
+  // keep the edge too.
   // Notes that keep at least one edge whose target this run still writes.
   const surviving = new Set(
     planned
-      .filter((edge) => edge.dependsOnPath !== null && !droppedPaths.has(edge.dependsOnPath))
+      .filter((edge) => edge.dependsOnId !== null && !dropped.has(edge.dependsOnId))
       .map((edge) => edge.path)
   );
   const keptPlan: ChainWriteEdge[] = [];
   const headPlanned = new Set<string>();
   for (const edge of planned) {
-    if (edge.dependsOnPath === null || !droppedPaths.has(edge.dependsOnPath)) {
+    if (edge.dependsOnId === null || !dropped.has(edge.dependsOnId)) {
       // A real head claims the slot too. Unreachable with today's builders,
       // which give a note one shape or the other, but it keeps "one head entry
       // per note" the pruner's own guarantee rather than a consequence of how
       // the plan was assembled upstream.
-      if (edge.dependsOnPath === null) headPlanned.add(edge.path);
+      if (edge.dependsOnId === null) headPlanned.add(edge.path);
       keptPlan.push(edge);
       continue;
     }
@@ -724,7 +743,7 @@ function severPlannedBatchEdges(
     // edges went.
     if (surviving.has(edge.path) || headPlanned.has(edge.path)) continue;
     headPlanned.add(edge.path);
-    keptPlan.push({ path: edge.path, dependsOnPath: null });
+    keptPlan.push({ path: edge.path, dependsOnPath: null, dependsOnId: null });
   }
   chain.chainWritePlan.splice(0, chain.chainWritePlan.length, ...keptPlan);
   return severed;

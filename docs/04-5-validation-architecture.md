@@ -79,7 +79,13 @@ exit.
 
 Read and parse failures are data. A note that cannot be read appears in
 `warnings[]` under the `read-failure` rule with its path, and the run continues;
-one unreadable note does not hide the other 99. A malformed managed note is a
+one unreadable note does not hide the other 99. When a draft checkpoint's
+candidate completed session note cannot be read or parsed, the same rule also
+warns once per affected draft (summarizing the candidate set rather than
+emitting a draft×candidate cross product): its recovery state is unprovable
+(ADR-0046). Session loading applies the same contained, non-following
+regular-file and source-cap classification, so oversized, linked and truncated
+candidate notes are reported too. A malformed managed note is a
 `parse-frontmatter` warning as well, so it gates the exit code only under
 `--strict`. The session index and hot memory are derived views, and absence is a
 legal state for both. A corrupt `index.md` is a warning; an unparseable

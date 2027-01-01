@@ -244,4 +244,63 @@ describe('CLI Adopt --auto-chain Integration (Issue #73, INV-46)', () => {
       'an emptied list carries no provenance label'
     );
   });
+
+  // #655 — the preview pruned by display path while the write pruned by id. A
+  // hand-authored dependency naming an id that resolves to no note is stored as
+  // that id; when the string happens to equal a dropped note's path, the preview
+  // dropped the edge while the written file kept it.
+  test('a dangling id that reads like a dropped note path survives preview and write (#655)', () => {
+    const overCapBody = `# Two\n\n${'x'.repeat(524240)}`;
+    const { vaultDir, configDir } = freshVault({
+      'MODULES/01-first.md': '# One\n\nfirst\n',
+      'MODULES/02-big.md': overCapBody,
+      'MODULES/03-third.md': [
+        '---',
+        'depends_on: [MODULES/02-big.md]',
+        '---',
+        '',
+        '# Three',
+        '',
+        'third',
+        '',
+      ].join('\n'),
+    });
+
+    const dry = spawnSync(
+      process.execPath,
+      [...PALEE_ARGV, 'adopt', 'MODULES', '--auto-chain', '--dry-run'],
+      {
+        cwd: path.resolve(__dirname, '..'),
+        env: { ...process.env, PALEE_CONFIG_DIR: configDir },
+        encoding: 'utf8',
+        stdio: 'pipe',
+        timeout: CLI_SPAWN_TIMEOUT_MS,
+      }
+    );
+    const dryOut = (dry.stdout ?? '') + (dry.stderr ?? '');
+    assert.strictEqual(dry.status, 0, dryOut);
+    assert.match(
+      dryOut,
+      /03-third\.md depends on MODULES\/02-big\.md/,
+      `the preview must keep the edge the write stores:\n${dryOut}`
+    );
+
+    const run = spawnSync(
+      process.execPath,
+      [...PALEE_ARGV, 'adopt', 'MODULES', '--auto-chain', '-y'],
+      {
+        cwd: path.resolve(__dirname, '..'),
+        env: { ...process.env, PALEE_CONFIG_DIR: configDir },
+        encoding: 'utf8',
+        stdio: 'pipe',
+        timeout: CLI_SPAWN_TIMEOUT_MS,
+      }
+    );
+    assert.strictEqual(run.status, 0, (run.stdout ?? '') + (run.stderr ?? ''));
+    assert.deepStrictEqual(
+      dependsOn(vaultDir, 'MODULES/03-third.md'),
+      ['MODULES/02-big.md'],
+      'the written dependency is the dangling id the preview printed'
+    );
+  });
 });

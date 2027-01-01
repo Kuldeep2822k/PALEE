@@ -37,6 +37,8 @@ import { HotMemoryData, ActiveSessionData, SessionRecord, NodeError } from '../t
  * @remarks Reserved for valid-hot-memory validation rule (#43) enforcing word count against the 250-word cap.
  */
 export const MAX_HOT_WORDS = 250;
+/** Hard UTF-8 byte ceiling for the derived `hot.md` body, independent of word count. */
+export const MAX_HOT_BYTES = 8 * 1024;
 
 /** Extracts the session ID stem from a session filename or path. */
 const sessionStem = (p: string): string => path.basename(p, '.md');
@@ -152,10 +154,19 @@ export function resolveActiveTopic(read: HotMemoryRead): string | null {
  */
 export function truncateWords(text: string, maxWords: number): string {
   const words = text.trim().split(/\s+/);
-  if (words.length <= maxWords) {
-    return text.trim();
+  const wordLimited = words.length <= maxWords ? text.trim() : words.slice(0, maxWords).join(' ') + '...';
+  if (Buffer.byteLength(wordLimited, 'utf8') <= MAX_HOT_BYTES) return wordLimited;
+  // Word count alone does not bound bytes: one pasted token can be megabytes.
+  const budget = MAX_HOT_BYTES - 3; // reserve room for the ellipsis
+  let bytes = 0;
+  let end = 0;
+  for (const ch of wordLimited) {
+    const size = Buffer.byteLength(ch, 'utf8');
+    if (bytes + size > budget) break;
+    bytes += size;
+    end += ch.length;
   }
-  return words.slice(0, maxWords).join(' ') + '...';
+  return wordLimited.slice(0, end) + '...';
 }
 
 /**
@@ -895,6 +906,14 @@ export interface RebuildHotAndIndexOptions {
    * between, the rebuild conflicts instead of resurrecting the captured one.
    */
   preserveActiveTopicId?: string;
+  /**
+   * When restoring a preserved markerless active topic, keep the topic for
+   * unqualified resolution but reset `started_at` to null. Used by automatic
+   * draft cleanup after the legacy session itself was saved: the next session
+   * on that topic must begin at the current time rather than re-counting the
+   * already-saved interval.
+   */
+  resetPreservedActiveStart?: boolean;
 }
 
 /**
@@ -1093,7 +1112,7 @@ export async function rebuildUnderSessionLock(
     // fingerprint, so an end that removed this legacy topic meanwhile conflicts
     // instead of being undone by the restoration.
     derived.activeTopicId = preserveActiveTopicId;
-    derived.startedAt = preserveStartedAt;
+    derived.startedAt = options.resetPreservedActiveStart === true ? null : preserveStartedAt;
   }
 
   await updateHotMemory(

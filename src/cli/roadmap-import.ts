@@ -100,7 +100,16 @@ function inspectExistingNote(
   if (stat.isSymbolicLink() || !stat.isFile()) {
     return { stat, blocker: 'is not a regular file' };
   }
-  const relRealTarget = path.relative(resolvedVault, fs.realpathSync(targetPath));
+  // #655 — realpath can fail here when the file disappears between the lstat
+  // and the resolve. Left uncaught, that is a thrown batch instead of one
+  // blocked topic, which is the isolation the caller promises.
+  let realTarget: string;
+  try {
+    realTarget = fs.realpathSync(targetPath);
+  } catch (e: unknown) {
+    return { stat, blocker: `could not be inspected: ${(e as Error).message}` };
+  }
+  const relRealTarget = path.relative(resolvedVault, realTarget);
   if (
     path.isAbsolute(relRealTarget) ||
     relRealTarget === '..' ||
@@ -315,6 +324,88 @@ export async function importRoadmapTopics(
 ): Promise<void> {
   const { vaultPath, resolvedVault, topics, existingTopicsById } = input;
 
+  /**
+   * Effective dependency list for a roadmap topic: its declared list when the
+   * entry carries one, otherwise the edges its note already stores.
+   */
+  const declaredDepsOf = (topic: RoadmapTopic): string[] =>
+    topic.depends_on ?? existingTopicsById.get(topic.id)?.depends_on ?? [];
+
+  /**
+   * #655 — write topics that remove a stored edge first, then other updates,
+   * then creations. A pair like `T-a: remove the dangling edge to T-b` and
+   * `T-b: depends on T-a` must attempt the removal before the creation that
+   * would complete its loop; otherwise a failed removal lands a stored cycle.
+   */
+  const writeRank = (topic: RoadmapTopic): number => {
+    const stored = existingTopicsById.get(topic.id)?.depends_on ?? [];
+    const declared = declaredDepsOf(topic);
+    const removes = stored.some((dep) => !declared.includes(dep));
+    const adds = declared.some((dep) => !stored.includes(dep));
+    // Pure removals first, then removals that also add: a write that drops an
+    // edge must run before any write that could complete a loop through it.
+    if (removes && !adds) return 0;
+    if (removes) return 1;
+    return existingTopicsById.has(topic.id) ? 2 : 3;
+  };
+
+  /**
+   * #655 — order writes so no topic adds an edge another batch write is about
+   * to remove: if X declares a dependency on Y while Y's stored note depends on
+   * X and Y's declared list drops that edge, Y must write first. Pure rank
+   * order alone cannot order two removal-with-addition updates (reproduced pair
+   * `X: [T-x] -> [Y]`, `Y: [X] -> [T-y]`); with this constraint the removal
+   * side of every reversal is attempted — and, when it fails, known — before
+   * the addition side, and the post-failure cycle guard then skips the write
+   * that would close the loop. Ties break by writeRank, then YAML order. A
+   * constraint cycle (only possible with an already-cyclic stored vault) falls
+   * back to the deterministic rank/YAML pass.
+   */
+  const topicById = new Map(topics.map((topic) => [topic.id, topic]));
+  const indexById = new Map(topics.map((topic, index) => [topic.id, index]));
+  const constraints = new Map<string, Set<string>>();
+  const indegree = new Map<string, number>();
+  for (const topic of topics) {
+    constraints.set(topic.id, new Set());
+    indegree.set(topic.id, 0);
+  }
+  for (const topic of topics) {
+    for (const dep of declaredDepsOf(topic)) {
+      const depTopic = topicById.get(dep);
+      if (depTopic === undefined || dep === topic.id) continue;
+      const depStored = existingTopicsById.get(dep)?.depends_on ?? [];
+      if (!depStored.includes(topic.id) || declaredDepsOf(depTopic).includes(topic.id)) continue;
+      const dependents = constraints.get(dep);
+      if (dependents !== undefined && !dependents.has(topic.id)) {
+        dependents.add(topic.id);
+        indegree.set(topic.id, (indegree.get(topic.id) ?? 0) + 1);
+      }
+    }
+  }
+  const orderedTopics: RoadmapTopic[] = [];
+  const ready = topics.filter((topic) => (indegree.get(topic.id) ?? 0) === 0);
+  while (ready.length > 0) {
+    ready.sort(
+      (a, b) =>
+        writeRank(a) - writeRank(b) || (indexById.get(a.id) ?? 0) - (indexById.get(b.id) ?? 0)
+    );
+    const next = ready.shift();
+    if (next === undefined) break;
+    orderedTopics.push(next);
+    for (const dependent of constraints.get(next.id) ?? []) {
+      const remaining = (indegree.get(dependent) ?? 0) - 1;
+      indegree.set(dependent, remaining);
+      if (remaining === 0) {
+        const dependentTopic = topicById.get(dependent);
+        if (dependentTopic !== undefined) ready.push(dependentTopic);
+      }
+    }
+  }
+  if (orderedTopics.length !== topics.length) {
+    orderedTopics.length = 0;
+    orderedTopics.push(...[...topics].sort((a, b) => writeRank(a) - writeRank(b)));
+  }
+
   // #267: a note this command cannot read keeps the edges it already carries, so
   // the declared graph has to still be acyclic with those edges in it before any
   // of this batch writes.
@@ -339,14 +430,66 @@ export async function importRoadmapTopics(
    */
   const finalIdByPath = new Map<string, string>();
   const writtenEdges: { from: string; to: string }[] = [];
+  /** Dependency lists this run has actually landed, by topic id (#655 cycle guard). */
+  const writtenStateById = new Map<string, string[]>();
 
-  for (const topic of topics) {
+  /**
+   * #655 — ask whether writing `candidateId` with `candidateDeps` would close a
+   * cycle against the effective graph: the pre-write on-disk snapshot for topics
+   * not yet written (including ones whose attempt failed or was deferred), with
+   * this run's landed dependency lists overlaid. Checked before every write,
+   * including the first, and again on retry after other topics run.
+   */
+  const closesCycleOnDisk = (candidateId: string, candidateDeps: string[]): boolean => {
+    const effective = new Map<string, TopicNode>();
+    for (const [id, existing] of existingTopicsById) {
+      effective.set(id, {
+        palee_id: id,
+        depends_on: writtenStateById.get(id) ?? existing.depends_on ?? [],
+        topic_mastery: 0,
+      });
+    }
+    for (const [id, deps] of writtenStateById) {
+      if (!effective.has(id)) {
+        effective.set(id, { palee_id: id, depends_on: deps, topic_mastery: 0 });
+      }
+    }
+    effective.set(candidateId, { palee_id: candidateId, depends_on: candidateDeps, topic_mastery: 0 });
+    // #655 — exact membership test rather than a capped cycle sample: walk out
+    // from the candidate along effective dependencies and ask whether any path
+    // returns to it. A capped enumeration can omit this candidate's cycle and
+    // fail open; this walk cannot. Only a cycle this write would join blocks
+    // it — an independent topic must still import when an unrelated pair is
+    // already stuck on a failed write.
+    const seen = new Set<string>();
+    const stack = [...candidateDeps];
+    while (stack.length > 0) {
+      const id = stack.pop();
+      if (id === undefined) continue;
+      if (id === candidateId) return true;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const node = effective.get(id);
+      if (node === undefined) continue;
+      for (const dep of node.depends_on ?? []) stack.push(dep);
+    }
+    return false;
+  };
+
+  /**
+   * Attempts one topic. A write that would close a cycle on disk is deferred,
+   * not failed: another pending write may still remove the edge that closes the
+   * loop, after which a retry succeeds. The outer pass loop retries deferred
+   * topics until a complete pass makes no progress, then reports the remaining
+   * ones as failures.
+   */
+  const attemptTopic = async (topic: RoadmapTopic): Promise<'done' | 'deferred'> => {
     const absolutePath = canonicalDeclaredPath(resolvedVault, topic.path);
 
     if (!isWithinVault(resolvedVault, absolutePath)) {
       console.error(`Roadmap path escapes vault: ${sanitizeForDisplay(topic.path)}`);
       failed++;
-      continue;
+      return 'done';
     }
 
     let resolvedTargetPath: string;
@@ -360,7 +503,7 @@ export async function importRoadmapTopics(
     } catch (e) {
       console.error(`Error creating directory for ${sanitizeForDisplay(topic.path)}: ${sanitizeForDisplay((e as Error).message)}`);
       failed++;
-      continue;
+      return 'done';
     }
 
     try {
@@ -377,7 +520,7 @@ export async function importRoadmapTopics(
       if (blocker !== null) {
         console.error(`Skipped ${sanitizeForDisplay(topic.id)}: ${sanitizeForDisplay(topic.path)} ${sanitizeForDisplay(String(blocker))}`);
         failed++;
-        continue;
+        return 'done';
       }
 
       if (targetStat !== null) {
@@ -389,7 +532,7 @@ export async function importRoadmapTopics(
           // expected outcome for such a topic: the skip costs this topic alone.
           console.error(`Skipped ${topic.id}: ${(e as Error).message}`);
           failed++;
-          continue;
+          return 'done';
         }
         fingerprint = computeFingerprint(content);
         const parsed = parseFrontmatter(content);
@@ -405,6 +548,12 @@ export async function importRoadmapTopics(
       // One composition for the pre-write graph check and this write, so the
       // bytes the check sized are the bytes that land.
       const { paleeData, updatedContent } = composeTopicWrite(input, topic, content, existingData);
+      const candidateDeps = Array.isArray(paleeData.depends_on)
+        ? paleeData.depends_on.filter((dep): dep is string => typeof dep === 'string')
+        : [];
+      if (closesCycleOnDisk(topic.id, candidateDeps)) {
+        return 'deferred';
+      }
       // #565 P1-10 review: validation bounded the note that was there, not the note
       // this write produces. The pre-write graph check predicts this verdict from
       // the bytes on disk (`blockedWriteIds`), so reaching it means the note
@@ -430,10 +579,14 @@ export async function importRoadmapTopics(
         path.relative(resolvedVault, resolvedTargetPath).replace(/\\/g, '/'),
         topic.id
       );
-      const writtenDeps = Array.isArray(paleeData.depends_on) ? (paleeData.depends_on as unknown[]) : [];
+      const writtenDeps = Array.isArray(paleeData.depends_on)
+        ? (paleeData.depends_on as unknown[]).filter((dep): dep is string => typeof dep === 'string')
+        : [];
+      writtenStateById.set(topic.id, writtenDeps);
       for (const dep of writtenDeps) {
-        if (typeof dep === 'string') writtenEdges.push({ from: topic.id, to: dep });
+        writtenEdges.push({ from: topic.id, to: dep });
       }
+      return 'done';
     } catch (err: unknown) {
       const targetPath = topic.path;
       const isConflict = isConflictError(err);
@@ -444,8 +597,36 @@ export async function importRoadmapTopics(
         console.error(`  - Failed ${sanitizeForDisplay(topic.id)} (${sanitizePathForDisplay(targetPath)}): ${sanitizeForDisplay((err as Error).message)}`);
       }
       failed++;
-      continue;
+      return 'done';
     }
+  };
+
+  let pendingTopics = [...orderedTopics];
+  while (pendingTopics.length > 0) {
+    const deferred: RoadmapTopic[] = [];
+    let progressed = false;
+    for (const topic of pendingTopics) {
+      const outcome = await attemptTopic(topic);
+      if (outcome === 'deferred') {
+        deferred.push(topic);
+      } else {
+        progressed = true;
+      }
+    }
+    if (deferred.length === 0) break;
+    if (!progressed) {
+      // A complete pass with no write or permanent failure: no remaining write
+      // can make these safe, so report each once as a failed topic.
+      for (const topic of deferred) {
+        console.error(
+          `  - Failed ${sanitizeForDisplay(topic.id)} (${sanitizePathForDisplay(topic.path)}): ` +
+            'writing it would close a dependency cycle'
+        );
+        failed++;
+      }
+      break;
+    }
+    pendingTopics = deferred;
   }
 
   // A topic stops existing when this import writes a different id over the note

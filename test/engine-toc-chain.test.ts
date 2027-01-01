@@ -242,6 +242,16 @@ describe('TOC tier engine (PAL-205-C3)', () => {
           (n: number) => `[L](d/l.md)\n${'[a](<b'.repeat(n)}\n[ok](b.md)`,
           ['d/l.md', 'b.md'],
         ],
+        [
+          'a shared > whose suffix rejects every opener',
+          (n: number) => `${'[a](<b'.repeat(n)}>x)`,
+          [],
+        ],
+        [
+          'repeated openers whose own > suffix rejects',
+          (n: number) => `[a](<b>bad `.repeat(n) + ')',
+          [],
+        ],
       ] as const) {
         const smallSteps = scanCounted(build(1250)).steps;
         const largeText = build(5000);
@@ -274,7 +284,9 @@ describe('TOC tier engine (PAL-205-C3)', () => {
           // The escaped `>` is data, so this destination never closes at all.
           ['[a](<b\\>)', []],
           ['[a](<<b.md>)', [{ raw: '<b.md', dest: '<b.md', skip: null }]],
-          ['[a](<b>.md)', [{ raw: 'b', dest: 'b', skip: null }]],
+          // #655: `.md` is neither whitespace, a title nor `)`, so this is not a
+          // link. The old walk advanced past the next `)` it could find anywhere.
+          ['[a](<b>.md)', []],
           // Spaces the author wrote inside the brackets are data; the trim that
           // removes them is `normalizeTocLink`'s, not the walk's.
           ['[a](<  spaced.md  >)', [{ raw: '  spaced.md  ', dest: 'spaced.md', skip: null }]],
@@ -335,7 +347,9 @@ describe('TOC tier engine (PAL-205-C3)', () => {
       assert.deepStrictEqual(destinations('[a](b(c) [d](e(f) [g](h.md)'), ['h.md']);
       assert.deepStrictEqual(destinations('[a](<b(c) [d](e.md)'), ['e.md']);
       assert.deepStrictEqual(destinations('[a](<b) [d](e.md)'), ['e.md']);
-      assert.deepStrictEqual(destinations('[a](<x> [b](c)'), ['x']);
+      // #655: `<x>` is followed by a space and another link, not a title or `)`;
+      // the malformed angle link no longer swallows `[b](c)`.
+      assert.deepStrictEqual(destinations('[a](<x> [b](c)'), ['c']);
       assert.deepStrictEqual(destinations('[a](f.md "t(1) x") [b](g.md)'), ['f.md', 'g.md']);
       assert.deepStrictEqual(destinations('[a](f.md "t(1) [b](g.md)'), ['g.md']);
       assert.deepStrictEqual(destinations(`${'[a](b(c) '.repeat(50)}[z](last.md)`), ['last.md']);
@@ -698,6 +712,119 @@ describe('TOC tier engine (PAL-205-C3)', () => {
       const [tocLink35] = extractTocLinks('[a](path.md "A Title")');
       assert.ok(tocLink35 !== undefined);
       assert.strictEqual(tocLink35.raw, 'path.md');
+    });
+
+    // #655 — an angle destination closes on `>` followed by `)` or a title, not
+    // on the next `)` anywhere in the document.
+    it('validates the suffix after an angle destination closes (#655)', () => {
+      const destinations = (text: string): (string | null)[] =>
+        extractTocLinks(text).map((l) => l.destination);
+      assert.deepStrictEqual(
+        destinations('[Bad](<bad.md>\n[Good](good.md)'),
+        ['good.md'],
+        'the malformed angle link must not swallow the next line\'s link'
+      );
+      assert.deepStrictEqual(destinations('[Bad](<bad.md> junk) [Good](good.md)'), ['good.md']);
+      assert.deepStrictEqual(destinations('[a](<b> "t") [c](d.md)'), ['b', 'd.md']);
+      assert.deepStrictEqual(destinations("[a](<b> 't')"), ['b']);
+      assert.deepStrictEqual(destinations('[a](<b> (t))'), ['b']);
+      assert.deepStrictEqual(destinations('[a](<b> )'), ['b']);
+    });
+
+    // #655 — whitespace-only text before `)` is an empty suffix, not a raw
+    // space in the destination; a real space in the destination stays refused.
+    it('accepts a whitespace-only suffix after a bare destination (#655)', () => {
+      assert.deepStrictEqual(extractTocLinks('[Good](good.md )').map((l) => l.destination), ['good.md']);
+      assert.deepStrictEqual(extractTocLinks('[Good](good.md\t)').map((l) => l.destination), ['good.md']);
+      const [bad] = extractTocLinks('[Bad](my note.md)');
+      assert.ok(bad !== undefined);
+      assert.strictEqual(bad.destination, null);
+      assert.strictEqual(bad.skip, 'unescaped-space');
+    });
+
+    it('rejects masked code spans and HTML comments as suffixes (#655 review)', () => {
+      const bareCode = extractTocLinks('[Bad](bad.md `not a title`) [Good](good.md)');
+      assert.deepStrictEqual(
+        bareCode.map((l) => l.destination ?? l.skip),
+        ['unescaped-space', 'good.md']
+      );
+      const bareComment = extractTocLinks('[Bad](bad.md <!-- not a title -->) [Good](good.md)');
+      assert.deepStrictEqual(
+        bareComment.map((l) => l.destination ?? l.skip),
+        ['unescaped-space', 'good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](<bad.md> `not a title`) [Good](good.md)').map((l) => l.destination),
+        ['good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](<bad.md> <!-- not a title -->) [Good](good.md)').map((l) => l.destination),
+        ['good.md']
+      );
+      // Literal backticks/comment-like text inside a valid quoted title are title
+      // data, not masked markup; both forms keep the link (CodeRabbit review).
+      assert.deepStrictEqual(
+        extractTocLinks('[Intro](intro.md "Use `git`") [Good](good.md)').map((l) => l.destination),
+        ['intro.md', 'good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks('[Intro](intro.md "Use <!--x-->") [Good](good.md)').map((l) => l.destination),
+        ['intro.md', 'good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](<bad.md> "ti`x`tle") [Good](good.md)').map((l) => l.destination),
+        ['bad.md', 'good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](<bad.md> "ti<!--x-->tle") [Good](good.md)').map((l) => l.destination),
+        ['bad.md', 'good.md']
+      );
+      // Masked markup directly after a bare destination (no genuine space) and a
+      // multiline HTML-comment suffix are both refused, not read as empty space.
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](bad.md`code`) [Good](good.md)').map((l) => l.destination ?? l.skip),
+        ['unescaped-space', 'good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks(['[Bad](bad.md <!-- x', 'y -->) [Good](good.md)'].join(String.fromCharCode(10)))
+          .map((l) => l.destination ?? l.skip),
+        ['unescaped-space', 'good.md']
+      );
+      // Masked markup before/after a title, or masking a closing quote inside a
+      // title, must be rejected: proves the checks read the original suffix/scan
+      // the original title rather than the already-blanked text.
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](bad.md `x` "title") [Good](good.md)').map((l) => l.destination ?? l.skip),
+        ['unescaped-space', 'good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](bad.md "title" `x`) [Good](good.md)').map((l) => l.destination ?? l.skip),
+        ['unescaped-space', 'good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](bad.md "x `"` y") [Good](good.md)').map((l) => l.destination ?? l.skip),
+        ['unescaped-space', 'good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](<b> "x <!-- " --> y") [Good](good.md)').map((l) => l.destination),
+        ['good.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks('[Bad](<b> "x `"` y") [Good](good.md)').map((l) => l.destination),
+        ['good.md']
+      );
+      // Single-quote and parenthesised titles with literal masked text stay valid.
+      assert.deepStrictEqual(
+        extractTocLinks("[a](b.md 'Use `git`') [c](d.md)").map((l) => l.destination),
+        ['b.md', 'd.md']
+      );
+      assert.deepStrictEqual(
+        extractTocLinks("[a](<b.md> 'Use `git`') [c](<d.md> (Use `git`))").map((l) => l.destination),
+        ['b.md', 'd.md']
+      );
+      // Genuine trailing spaces and tabs stay valid.
+      assert.deepStrictEqual(extractTocLinks('[a](<b.md>   ) [c](d.md )').map((l) => l.destination), ['b.md', 'd.md']);
+      assert.deepStrictEqual(extractTocLinks('[a](<b.md>\t)').map((l) => l.destination), ['b.md']);
     });
   });
 

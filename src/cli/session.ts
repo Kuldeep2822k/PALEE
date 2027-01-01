@@ -16,6 +16,8 @@ import { ExitCode, exitCodeFor } from './exit-codes';
  * Manages learning sessions and session memory
  */
 
+import { readNoteSnapshot, recoveryCandidateReadLimit } from '../storage/note-snapshot';
+import { getConsumedDraftPathsState } from '../storage/drafts';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -715,6 +717,76 @@ function findPendingCompletion(
 }
 
 /**
+ * Retires the consumed checkpoint leftovers a completed `session end` could not
+ * clean up — its target lock was held, or the draft changed during the pass.
+ *
+ * @param vaultPath - Absolute path to the vault root
+ * @param draftPaths - Scanned draft checkpoint paths, in `getDrafts` order
+ * @returns The paths still unresolved after the attempt, in input order
+ *
+ * @remarks
+ * #655 — a non-interactive `session start` used to refuse on every leftover
+ * draft, including one a completed session already recorded under its exact
+ * revision, trapping the learner behind a decision they had already made with
+ * no menu in reach. Evidence is **strict**: only a versioned marker naming the
+ * draft's current fingerprint counts, never a legacy path-only marker, which
+ * cannot say which revision it consumed
+ * (`getConsumedDraftPaths(..., { strictRevision: true })`).
+ *
+ * #655 review — a marker proves the checkpoint was recorded, not that its notes
+ * were copied: `session end` writes only a summary plus markers, so unlinking
+ * here used to destroy the only copy of the notes. Retirement therefore goes
+ * through `recoverDraft(..., 'save')`, which reuses a marked session only when
+ * that note actually carries the draft notes and otherwise writes a new
+ * session carrying them, then removes the draft under the target's own lock and
+ * fingerprint. If the save or the unlink cannot complete, the draft stays
+ * unresolved and still blocks the start — the same refusal as before, with
+ * nothing deleted on a guess. Interactive starts do not call this gate: their
+ * menu must still offer Save/Discard/Resume for a session-end checkpoint.
+ */
+async function retireConsumedDraftLeftovers(vaultPath: string, draftPaths: string[]): Promise<string[]> {
+  if (draftPaths.length === 0) return draftPaths;
+  const records: Array<{ path: string; fingerprint: string }> = [];
+  let maxDraftBytes = 0;
+  for (const draftPath of draftPaths) {
+    // An unreadable, linked, special or oversized draft has no provable
+    // revision; it stays unresolved so the refusal below names it.
+    const snapshot = readNoteSnapshot(vaultPath, draftPath);
+    if (snapshot === null) continue;
+    maxDraftBytes = Math.max(maxDraftBytes, snapshot.size);
+    records.push({ path: draftPath, fingerprint: computeFingerprint(snapshot.content) });
+  }
+  if (records.length === 0) return draftPaths;
+  const consumed = getConsumedDraftPaths(vaultPath, records, {
+    strictRevision: true,
+    maxCandidateBytes: recoveryCandidateReadLimit(maxDraftBytes),
+  });
+  if (consumed.size === 0) return draftPaths;
+  const remaining = new Set(draftPaths);
+  for (const record of records) {
+    if (!consumed.has(record.path)) continue;
+    // Save first: recoverDraft reuses a marked session only when it carries the
+    // draft notes, otherwise writes one that does, and only then unlinks the
+    // draft under its own lock and fingerprint. A failure leaves the draft in
+    // place for the refusal below.
+    try {
+      const saved = await recoverDraft(
+        vaultPath,
+        record.path,
+        'save',
+        undefined,
+        record.fingerprint,
+        { automaticCleanup: true }
+      );
+      if (saved) remaining.delete(record.path);
+    } catch {
+      // The draft is still the only copy of its notes; keep it unresolved.
+    }
+  }
+  return draftPaths.filter((p) => remaining.has(p));
+}
+
+/**
  * CLI command handler for managing learning session lifecycle and working memory.
  *
  * @param action - Session action: `'start'`, `'end'`, `'draft'`, or `'list'`
@@ -767,7 +839,38 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
     }
 
     if (action === 'start') {
-      const drafts = getDrafts(vaultPath);
+      // #302: an explicit `--topic` is resolved against the vault before anything
+      // is written — including draft recovery, which may save a leftover or
+      // unlink it — so a refused start (phantom or ambiguous topic) mutates
+      // nothing. Without the flag there is nothing to validate yet: the
+      // hot-memory fallback stays below, so the `hot.md` read order that
+      // `test/session-hot-reads.test.ts` characterizes is untouched.
+      const explicitTopic = normalizeTopicOption(options.topic);
+      const explicitOutcome =
+        explicitTopic === undefined ? null : resolveSessionTopicResolution(vaultPath, explicitTopic);
+      if (explicitOutcome && isSessionTopicFailure(explicitOutcome)) {
+        reportUnresolvedSessionTopic(explicitOutcome, jsonMode);
+        return;
+      }
+
+      let drafts = getDrafts(vaultPath);
+      if (!options.interactive && drafts.length > 0) {
+        // #655 — a completed `session end` can leave a checkpoint it already
+        // recorded for its exact revision behind (a held lock, a refresh during
+        // the pass). A non-interactive start has no menu to resolve it, so
+        // retire those before deciding the pending-draft refusal: the learner's
+        // decision was made, and the gate retries the removal under the target's
+        // own lock and fingerprint. Interactive starts keep the menu below
+        // (ADR-0038's Save path must still offer to store the notes), and any
+        // leftover the gate cannot retire — locked, changed, legacy-only
+        // evidence — still refuses non-interactively.
+        drafts = await retireConsumedDraftLeftovers(vaultPath, drafts);
+        // A concurrent `session draft` does not take the session-state lock, so
+        // it can create a checkpoint while Save/unlink is retiring an earlier
+        // one. Re-scan before the pending-draft refusal so that window cannot
+        // publish a session with an unresolved draft still on disk.
+        drafts = getDrafts(vaultPath);
+      }
 
       if (drafts.length > 0) {
         if (jsonMode && !options.interactive) {
@@ -848,6 +951,13 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         }
 
         const unresolvedDrafts: string[] = [];
+        /** Per-draft outcomes for the machine summary: why it was kept and which
+         * session a Save resolved to (#655). */
+        const unresolvedOutcomes: Array<{
+          draft: string;
+          reason: 'locked' | 'fingerprint_mismatch' | 'stdin_closed';
+          session_id: string | null;
+        }> = [];
         let lockSkipped = false;
         let fingerprintSkipped = false;
         let stdinInterrupted = false;
@@ -856,6 +966,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
             const draftName = path.basename(draftPath);
             if (inputExhausted) {
               unresolvedDrafts.push(draftName);
+              unresolvedOutcomes.push({ draft: draftName, reason: 'stdin_closed', session_id: null });
               stdinInterrupted = true;
               continue;
             }
@@ -872,12 +983,15 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
             }
             if (!recoveryAction) {
               unresolvedDrafts.push(draftName);
+              unresolvedOutcomes.push({ draft: draftName, reason: 'stdin_closed', session_id: null });
               stdinInterrupted = true;
               continue;
             }
             let skipReason: 'locked' | 'fingerprint_mismatch' | null = null;
-            const resolved = await recoverDraft(vaultPath, draftPath, recoveryAction, (reason) => {
+            let skipSessionId: string | null = null;
+            const resolved = await recoverDraft(vaultPath, draftPath, recoveryAction, (reason, sessionId) => {
               skipReason = reason;
+              skipSessionId = sessionId ?? null;
             });
             if (!resolved) {
               // A discard or save whose unlink was skipped (either because the
@@ -886,6 +1000,11 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
               // stays unresolved for this run, because starting a session on top
               // of it would contradict the choice just made.
               unresolvedDrafts.push(draftName);
+              unresolvedOutcomes.push({
+                draft: draftName,
+                reason: skipReason ?? 'locked',
+                session_id: skipSessionId,
+              });
               if (skipReason === 'fingerprint_mismatch') {
                 fingerprintSkipped = true;
               } else if (skipReason === 'locked') {
@@ -913,6 +1032,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           if (jsonMode) {
             console.error(stringifyMachineOutput(errorEnvelope(why, {
               unresolved_drafts: unresolvedDrafts,
+              draft_outcomes: unresolvedOutcomes,
               remedy: 'Run "palee session start --interactive" at a terminal to resolve them.',
             })));
           } else {
@@ -926,19 +1046,6 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           process.exitCode = ExitCode.Usage;
           return;
         }
-      }
-
-      // #302: an explicit `--topic` is resolved against the vault before anything is
-      // written, so a phantom ID cannot even leave the derived views pointing at it.
-      // Without the flag there is nothing to validate yet: the hot-memory fallback
-      // stays where it is below, so the `hot.md` read order that
-      // `test/session-hot-reads.test.ts` characterizes is untouched.
-      const explicitTopic = normalizeTopicOption(options.topic);
-      const explicitOutcome =
-        explicitTopic === undefined ? null : resolveSessionTopicResolution(vaultPath, explicitTopic);
-      if (explicitOutcome && isSessionTopicFailure(explicitOutcome)) {
-        reportUnresolvedSessionTopic(explicitOutcome, jsonMode);
-        return;
       }
 
       stateLock = await acquireSessionState(vaultPath);
@@ -1488,9 +1595,12 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // 3-tier timestamp recovery algorithm
       // Tier 1: Check draft checkpoints for earliest started_at
       const topicDrafts = getTopicDrafts(vaultPath, topicId);
-      const consumedDrafts = getConsumedDraftPaths(vaultPath, topicDrafts);
+      const { consumed: consumedDrafts, uncertain: uncertainDrafts } = getConsumedDraftPathsState(
+        vaultPath,
+        topicDrafts
+      );
       const matchingDrafts = topicDrafts.filter((d) => {
-        if (consumedDrafts.has(d.path) || !d.started_at) return false;
+        if (consumedDrafts.has(d.path) || uncertainDrafts.has(d.path) || !d.started_at) return false;
         const t = new Date(d.started_at).getTime();
         return !Number.isNaN(t) && t <= nowTime + 60000;
       });
@@ -1501,7 +1611,9 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // resolved interactively into a genuinely new session; while the
       // active-session marker names this topic, that new session is real and
       // must be allowed to end — consuming the draft into its own note.
-      const unconsumedDrafts = topicDrafts.filter((draft) => !consumedDrafts.has(draft.path));
+      const unconsumedDrafts = topicDrafts.filter(
+        (draft) => !consumedDrafts.has(draft.path) && !uncertainDrafts.has(draft.path)
+      );
 
       // A retry resolved from recorded history must not turn an unsaved newer
       // checkpoint into a draft-only end: that would record the marker and
@@ -1600,14 +1712,17 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
 
       // #442 (bug 2): an `end` with no active session must refuse rather than mint a
       // phantom `S-*` note (started_at == ended_at) on every repeated call. Active
-      // session evidence is a topic draft (Tier 1 — its presence alone counts) or hot.md
-      // naming this topic active (Tier 2). When neither holds there is no session in
-      // progress, so refuse. When active but no usable start was found, fall back to an
-      // instantaneous start. The active signal is cleared after a successful end (below)
-      // so a second `end` fails this check too.
+      // session evidence is an unconsumed topic draft (Tier 1 — its presence alone
+      // counts) or hot.md naming this topic active (Tier 2). Consumed checkpoints
+      // are handled above; uncertain legacy-marker drafts are neither fresh evidence
+      // nor confirmed consumed, so they cannot authorize a phantom completion. When
+      // neither signal holds there is no session in progress, so refuse. When active
+      // but no usable start was found, fall back to an instantaneous start. The
+      // active signal is cleared after a successful end (below) so a second `end`
+      // fails this check too.
       const endedAt = nowIso;
       if (!startedAt || Number.isNaN(new Date(startedAt).getTime())) {
-        if (topicDrafts.length === 0 && !hotActiveSameTopic) {
+        if (unconsumedDrafts.length === 0 && !hotActiveSameTopic) {
           reportNoActiveSession(jsonMode);
           return;
         }
@@ -1626,7 +1741,12 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         ? activeSession.session_id
         : generateSessionId();
 
-      const consumedDraftMarkers = topicDrafts
+      // Session end records/retires checkpoints it can attribute to this session.
+      // Uncertain legacy-marker drafts (candidate evidence incomplete) are not
+      // proven fresh and must survive untouched: they cannot supply a start time
+      // or be retired as part of this new session (Greptile P1).
+      const retirableDrafts = topicDrafts.filter((draft) => !uncertainDrafts.has(draft.path));
+      const consumedDraftMarkers = retirableDrafts
         .map((draft) => formatCheckpointMarker(path.basename(draft.path), draft.fingerprint))
         .join('\n');
       let sessionPath: string;
@@ -1666,8 +1786,8 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       const cleanupResult = deleteTopicDrafts(
         vaultPath,
         topicId,
-        topicDrafts.map((draft) => draft.path),
-        new Map(topicDrafts.map((draft) => [draft.path, draft.fingerprint]))
+        retirableDrafts.map((draft) => draft.path),
+        new Map(retirableDrafts.map((draft) => [draft.path, draft.fingerprint]))
       );
 
       // #442 (bug 3): deleting draft checkpoints silently looked like data loss. Report

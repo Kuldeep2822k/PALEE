@@ -1071,4 +1071,117 @@ describe('read-failure rule over the memory subsystem', () => {
       'z.md',
     ]);
   });
+
+  // #655 — an unreadable/unparseable candidate completed session leaves draft
+  // recovery unable to prove consumption; validate names the draft affected.
+  test('reports a draft whose candidate completed session cannot be read (#655)', () => {
+    const draftId = 'DRAFT-S-20260912T100000-abcd';
+    const draft = makeSession({
+      sessionId: draftId,
+      isDraft: true,
+      frontmatter: draftFrontmatter(draftId, 'T-topic'),
+    });
+    const unreadable = makeSession({ frontmatter: null, readError: 'EBUSY: locked' });
+    const issues = readFailureRule.run(makeContext({ sessions: [draft, unreadable] }));
+    const draftIssue = issues.find(
+      (issue) => issue.file === draft.path && issue.message.includes('Draft checkpoint')
+    );
+    assert.ok(draftIssue !== undefined, 'the draft must get a recovery finding');
+    assert.strictEqual(draftIssue.ruleId, 'read-failure');
+    assert.strictEqual(draftIssue.severity, 'warning');
+    assert.match(draftIssue.message, /could not be read \(EBUSY: locked\)/);
+    assert.match(draftIssue.message, /DRAFT-S-20260912T100000-abcd\.md/);
+  });
+
+  test('reports a draft whose candidate completed session has a parse error (#655)', () => {
+    const draftId = 'DRAFT-S-20260912T100000-abcd';
+    const draft = makeSession({
+      sessionId: draftId,
+      isDraft: true,
+      frontmatter: draftFrontmatter(draftId, 'T-topic'),
+    });
+    const malformed = makeSession({ frontmatter: null, parseError: 'mapping values are not allowed' });
+    const issues = readFailureRule.run(makeContext({ sessions: [draft, malformed] }));
+    const draftIssue = issues.find((issue) => issue.message.includes('Draft checkpoint'));
+    assert.ok(draftIssue !== undefined, 'a malformed candidate also makes consumption unprovable');
+    assert.match(draftIssue.message, /frontmatter parse error: mapping values are not allowed/);
+  });
+
+  test('reports one recovery finding per draft when many candidates are unreadable (#655 review)', () => {
+    const drafts = Array.from({ length: 3 }, (_, index) => {
+      const id = `DRAFT-S-many000${index}`;
+      return makeSession({
+        sessionId: id,
+        isDraft: true,
+        frontmatter: draftFrontmatter(id, 'T-topic'),
+      });
+    });
+    const candidates = Array.from({ length: 5 }, (_, index) =>
+      makeSession({
+        sessionId: `S-2026010${index}T000000-0000000${index}`,
+        frontmatter: null,
+        parseError: `broken candidate ${index}`,
+      })
+    );
+    const issues = readFailureRule.run(makeContext({ sessions: [...drafts, ...candidates] }));
+    const draftIssues = issues.filter((issue) => issue.message.includes('Draft checkpoint'));
+    assert.strictEqual(draftIssues.length, 3, 'one warning per draft, never a draft×candidate cross product');
+    for (const issue of draftIssues) {
+      assert.match(issue.message, /5 candidate session notes could not be read/);
+      assert.match(issue.message, /and 2 more/);
+    }
+  });
+
+  test('warns when a readable candidate exceeds the draft-specific recovery limit (#655 review)', () => {
+    const draftFront = draftFrontmatter('DRAFT-S-limit01', 'T-topic');
+    const candidateFront = confirmedFrontmatter('S-20260101T000000-00000097', 'T-topic');
+    const smallDraft = makeSession({
+      sessionId: 'DRAFT-S-limit01',
+      isDraft: true,
+      frontmatter: draftFront,
+      sourceBytes: 1000,
+    });
+    const largeDraft = makeSession({
+      sessionId: 'DRAFT-S-limit02',
+      isDraft: true,
+      frontmatter: draftFrontmatter('DRAFT-S-limit02', 'T-topic'),
+      sourceBytes: 600 * 1024,
+    });
+    const candidate = makeSession({
+      sessionId: 'S-20260101T000000-00000097',
+      frontmatter: candidateFront,
+      sourceBytes: 600 * 1024,
+    });
+    const smallIssues = readFailureRule.run(makeContext({ sessions: [smallDraft, candidate] }));
+    assert.strictEqual(smallIssues.length, 1);
+    assert.strictEqual(smallIssues[0]?.file, smallDraft.path);
+    assert.match(smallIssues[0]?.message ?? '', /recovery candidate read limit/);
+    // A large draft can read more during recovery, but session end's
+    // consumption scan has no override and still treats the 600 KiB candidate
+    // as uncertain, so validation must warn for it too.
+    const largeIssues = readFailureRule.run(makeContext({ sessions: [largeDraft, candidate] }));
+    assert.strictEqual(largeIssues.length, 1);
+    assert.strictEqual(largeIssues[0]?.file, largeDraft.path);
+    assert.match(largeIssues[0]?.message ?? '', /recovery candidate read limit/);
+    const boundedCandidate = makeSession({
+      sessionId: 'S-20260101T000000-00000098',
+      frontmatter: confirmedFrontmatter('S-20260101T000000-00000098', 'T-topic'),
+      sourceBytes: 512 * 1024,
+    });
+    const boundedIssues = readFailureRule.run(
+      makeContext({ sessions: [largeDraft, boundedCandidate] })
+    );
+    assert.strictEqual(boundedIssues.length, 0, 'a candidate at the consumption cap gets no warning');
+  });
+
+  test('a draft with no unreadable candidate session gets no recovery finding (#655)', () => {
+    const draftId = 'DRAFT-S-20260912T100000-abcd';
+    const draft = makeSession({
+      sessionId: draftId,
+      isDraft: true,
+      frontmatter: draftFrontmatter(draftId, 'T-topic'),
+    });
+    const issues = readFailureRule.run(makeContext({ sessions: [draft, makeSession()] }));
+    assert.strictEqual(issues.length, 0);
+  });
 });
