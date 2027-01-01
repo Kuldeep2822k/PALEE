@@ -233,6 +233,15 @@ describe('Storage Loader metadata-only path (P3-06)', () => {
     fs.writeFileSync(path.join(tmpVault, 'broken.md'), '---\nfrontmatter: [\n---\nbody\n', 'utf8');
     // Opening fence with no closing fence: skipped by both paths.
     fs.writeFileSync(path.join(tmpVault, 'unterminated.md'), '---\npalee_id: T-un\n', 'utf8');
+    // Empty fence block (LF, CRLF and BOM) returns no frontmatter.
+    fs.writeFileSync(path.join(tmpVault, 'empty.md'), '---\n---\nbody\n', 'utf8');
+    fs.writeFileSync(path.join(tmpVault, 'empty-crlf-bom.md'), '\uFEFF---\r\n---\r\nbody\n', 'utf8');
+    // Files shorter than, or with a malformed, opening fence have no frontmatter.
+    fs.writeFileSync(path.join(tmpVault, 'tiny.md'), '--', 'utf8');
+    fs.writeFileSync(path.join(tmpVault, 'dashes.md'), '---', 'utf8');
+    fs.writeFileSync(path.join(tmpVault, 'dashes-cr.md'), '---\r', 'utf8');
+    fs.writeFileSync(path.join(tmpVault, 'bad-opener.md'), '---x\nbody\n', 'utf8');
+    fs.writeFileSync(path.join(tmpVault, 'truncated-empty.md'), '---\n--', 'utf8');
     // CRLF note: the fence shapes must match with carriage returns present.
     fs.writeFileSync(path.join(tmpVault, 'crlf.md'), '---\r\npalee_id: T-crlf\r\ntitle: CRLF Note\r\n---\r\nbody\r\n', 'utf8');
     // BOM note: parseFrontmatter strips the BOM before anchoring its fences.
@@ -371,6 +380,111 @@ describe('Storage Loader metadata-only path (P3-06)', () => {
     const metaAgain = loadTopicMetadata(tmpVault);
     assert.strictEqual(metaAgain.length, 1);
     assert.ok(metaAgain[0] && !('content' in metaAgain[0]));
+  });
+
+  test('metadata reads decode only through the closing fence, never trailing body bytes', () => {
+    // The metadata path never parses a body, so any body text decoded into a
+    // string can only be retained baggage: V8 sliced strings keep their backing
+    // string, so a parsed `palee_id` or `title` sliced out of a read window that
+    // includes the body pins that whole window in memory (issue #709). Observe
+    // every Buffer decode while the vault loads and require the marker never to
+    // appear in one.
+    const marker = 'PALEE_BODY_MARKER_7f3a9c';
+    const bodyTail = `${marker}\n${'b'.repeat(4096)}\n`;
+    const splitHead = '---\npalee_id: T-split-body\ntitle: Split Body\nnote: ';
+    const splitPad = 'x'.repeat(8190 - Buffer.byteLength(splitHead, 'utf8'));
+    const splitCrlfHead = '---\r\npalee_id: T-split-crlf\ntitle: Split CRLF\nnote: ';
+    const splitCrlfPad = 'x'.repeat(8190 - Buffer.byteLength(splitCrlfHead, 'utf8'));
+    const fixtures: Array<{ name: string; content: string; id: string }> = [
+      {
+        name: 'lf.md',
+        content: `---\npalee_id: T-lf-body\ntitle: LF Body\n---\n${bodyTail}`,
+        id: 'T-lf-body',
+      },
+      {
+        name: 'crlf.md',
+        content: `---\r\npalee_id: T-crlf-body\r\ntitle: CRLF Body\r\n---\r\n${bodyTail}`,
+        id: 'T-crlf-body',
+      },
+      {
+        name: 'bom.md',
+        content: `\uFEFF---\npalee_id: T-bom-body\ntitle: BOM Body\n---\n${bodyTail}`,
+        id: 'T-bom-body',
+      },
+      {
+        name: 'fence-space.md',
+        content: `---\npalee_id: T-fence-space\ntitle: Fence Space\n--- \n${bodyTail}`,
+        id: 'T-fence-space',
+      },
+      {
+        name: 'fence-four.md',
+        content: `---\npalee_id: T-fence-four\ntitle: Fence Four\n----\n${bodyTail}`,
+        id: 'T-fence-four',
+      },
+      {
+        name: 'unicode.md',
+        content: `---\npalee_id: T-unicode\ntitle: Ünïcødé 主题 🚀\n---\n${bodyTail}`,
+        id: 'T-unicode',
+      },
+      {
+        name: 'split.md',
+        // The closing fence's newline and first dash land at the end of the
+        // first 8 KiB window, so the fence straddles the boundary while the
+        // marker sits in the second window.
+        content: `${splitHead}${splitPad}\n---\n${bodyTail}`,
+        id: 'T-split-body',
+      },
+      {
+        name: 'split-crlf.md',
+        // CRLF variant: the closing fence's CRLF lands at the window edge and
+        // the three dashes start the second window.
+        content: `${splitCrlfHead}${splitCrlfPad}\r\n---\r\n${bodyTail}`,
+        id: 'T-split-crlf',
+      },
+    ];
+    for (const fixture of fixtures) {
+      fs.writeFileSync(path.join(tmpVault, fixture.name), fixture.content, 'utf8');
+    }
+
+    const decodedWithBody: string[] = [];
+    const bufferPrototype = Buffer.prototype as unknown as {
+      toString: (...args: unknown[]) => string;
+    };
+    const originalToString = bufferPrototype.toString;
+    bufferPrototype.toString = function (this: Buffer, ...args: unknown[]): string {
+      const text = (originalToString as unknown as (...a: unknown[]) => string).apply(this, args);
+      if (text.includes(marker)) decodedWithBody.push(text);
+      return text;
+    };
+    let meta: ReturnType<typeof loadTopicMetadata>;
+    try {
+      meta = loadTopicMetadata(tmpVault);
+    } finally {
+      bufferPrototype.toString = originalToString;
+    }
+
+    assert.strictEqual(
+      decodedWithBody.length,
+      0,
+      'the metadata slice must end at the closing fence; decoding any trailing body text lets parsed metadata strings retain it'
+    );
+
+    const full = loadTopics(tmpVault);
+    const fullById = new Map(full.map((topic) => [topic.palee_id, topic]));
+    assert.strictEqual(meta.length, fixtures.length);
+    for (const fixture of fixtures) {
+      const topic = meta.find((candidate) => candidate.palee_id === fixture.id);
+      assert.ok(topic, `metadata must contain ${fixture.id}`);
+      const fullTopic = fullById.get(fixture.id);
+      assert.ok(fullTopic, `full load must also contain ${fixture.id}`);
+      const fullWithoutContent = { ...fullTopic } as FullTopicWithoutContent;
+      delete fullWithoutContent.content;
+      assert.deepStrictEqual(
+        topic,
+        fullWithoutContent,
+        `metadata for ${fixture.id} must equal the full load minus content`
+      );
+    }
   });
 
   test('reads a frontmatter block across positive short reads', () => {
