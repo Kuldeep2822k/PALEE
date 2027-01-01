@@ -1156,8 +1156,22 @@ describe('read-failure rule over the memory subsystem', () => {
     assert.strictEqual(smallIssues.length, 1);
     assert.strictEqual(smallIssues[0]?.file, smallDraft.path);
     assert.match(smallIssues[0]?.message ?? '', /recovery candidate read limit/);
+    // A large draft can read more during recovery, but session end's
+    // consumption scan has no override and still treats the 600 KiB candidate
+    // as uncertain, so validation must warn for it too.
     const largeIssues = readFailureRule.run(makeContext({ sessions: [largeDraft, candidate] }));
-    assert.strictEqual(largeIssues.length, 0, 'a draft large enough to cover the candidate gets no warning');
+    assert.strictEqual(largeIssues.length, 1);
+    assert.strictEqual(largeIssues[0]?.file, largeDraft.path);
+    assert.match(largeIssues[0]?.message ?? '', /recovery candidate read limit/);
+    const boundedCandidate = makeSession({
+      sessionId: 'S-20260101T000000-00000098',
+      frontmatter: confirmedFrontmatter('S-20260101T000000-00000098', 'T-topic'),
+      sourceBytes: 512 * 1024,
+    });
+    const boundedIssues = readFailureRule.run(
+      makeContext({ sessions: [largeDraft, boundedCandidate] })
+    );
+    assert.strictEqual(boundedIssues.length, 0, 'a candidate at the consumption cap gets no warning');
   });
 
   test('a draft with no unreadable candidate session gets no recovery finding (#655)', () => {

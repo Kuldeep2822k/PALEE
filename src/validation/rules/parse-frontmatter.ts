@@ -10,6 +10,7 @@
 import type { ValidationRule } from '../types';
 import { compareCodeUnits } from '../order';
 import { recoveryCandidateReadLimit } from '../../storage/note-snapshot';
+import { MAX_NOTE_SOURCE_BYTES } from '../../storage/source-cap';
 
 /** Reports every note whose frontmatter could not be parsed. */
 export const parseFrontmatterRule: ValidationRule = {
@@ -109,7 +110,16 @@ export const readFailureRule: ValidationRule = {
     }> = [];
     for (const draft of context.sessions) {
       if (!draft.isDraft) continue;
-      const draftLimit = recoveryCandidateReadLimit(draft.sourceBytes ?? 0);
+      // `session end` calls getConsumedDraftPathsState without a
+      // maxCandidateBytes override, so its consumption scan refuses candidates
+      // past MAX_NOTE_SOURCE_BYTES (512 KiB). Recovery Save may read more for a
+      // larger draft, but such a candidate still makes session end's legacy
+      // evidence uncertain; warn at the smaller of the two limits so validation
+      // matches what consumption actually does.
+      const draftLimit = Math.min(
+        recoveryCandidateReadLimit(draft.sourceBytes ?? 0),
+        MAX_NOTE_SOURCE_BYTES
+      );
       let low = 0;
       let high = readableCandidates.length;
       while (low < high) {
