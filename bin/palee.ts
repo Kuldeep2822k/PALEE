@@ -9,6 +9,7 @@ import { stringifyMachineOutput } from '../src/cli/display-safety';
 import { Option, program, type Command } from 'commander';
 import packageJson from '../package.json';
 import { ExitCode } from '../src/cli/exit-code-values';
+import { collectFlagSurface, normalizeCliArgs } from '../src/cli/flag-spelling';
 import { errorEnvelope, isJsonOutput } from '../src/cli/onboarding';
 import { deriveProgramName } from '../src/cli/program-name';
 import { maybeNotifyUpdate } from '../src/cli/update-check';
@@ -52,7 +53,9 @@ program
   // hint can never disagree with this usage line (#314).
   .name(deriveProgramName())
   .description('Personal Active Learning & Evaluation Engine')
-  .version(packageJson.version)
+  // Lowercase `-v` is the advertised short flag; `-V` keeps working through the
+  // case-insensitive short-flag rewrite in normalizeCliArgs (ADR-0047).
+  .version(packageJson.version, '-v, --version')
   // Commander exits the process directly for usage errors, which bypasses the
   // ExitCode contract (it hard-codes 1, the partial-import code). Override turns
   // those into `CommanderError` throws so the catch below can map them (#192).
@@ -78,6 +81,13 @@ Environment:
                     (at most once per published version every 24 hours). Never
                     printed after a failed command, for piped stdout or --json.
                     See: palee update.
+
+Flags:
+  Long flags accept one dash or two: -json is the same as --json, and -help or
+  -dry-run work wherever the two-dash spelling does. Single-letter flags are
+  case-insensitive: -v and -V print the version, -h and -H display help, and
+  -y/-Y and -i/-I behave the same. A value after a flag, or any token after --,
+  is taken literally and never rewritten.
 `);
 
 // palee config
@@ -415,6 +425,14 @@ process.on('unhandledRejection', (reason: unknown) => {
 process.on('uncaughtException', (error: unknown) => {
   reportFatal(error);
 });
+
+// Canonicalise lenient flag spellings before Commander parses, so every later
+// argv reader (the fatal `--json` fallback above, handlers) sees the same
+// token the parser did (ADR-0047).
+process.argv = [
+  ...process.argv.slice(0, 2),
+  ...normalizeCliArgs(process.argv.slice(2), collectFlagSurface(program)),
+];
 
 // Parse and execute
 program.parseAsync(process.argv).catch((err: unknown) => {
