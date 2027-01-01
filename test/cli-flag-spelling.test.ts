@@ -86,6 +86,9 @@ describe('flag spelling normalisation', () => {
       [['-json', '--', '-help'], ['--json', '--', '-help']],
       // Short groups, unknown flags, negative numbers and a bare dash stay put.
       [['-yi'], ['-yi']],
+      [['-Vh'], ['-vh']],
+      [['-YI'], ['-yi']],
+      [['adopt', '-yO', '-json'], ['adopt', '-yo', '-json']],
       [['-bogus'], ['-bogus']],
       [['-abc'], ['-abc']],
       [['-z'], ['-z']],
@@ -113,10 +116,10 @@ describe('flag spelling normalisation', () => {
 });
 
 describe('lenient flag spellings on the CLI', () => {
-  test('version prints for -v, -V, -version and --version', () => {
+  test('version prints for -v, -V, -Vh, -version and --version', () => {
     const vault = createTempVault({ prefix: 'palee-flag-spelling-version-' });
     try {
-      for (const args of [['-v'], ['-V'], ['-version'], ['--version']]) {
+      for (const args of [['-v'], ['-V'], ['-Vh'], ['-version'], ['--version']]) {
         const result = runCLI(args, { configDir: vault.configDir });
         assert.strictEqual(result.status, 0, `${args.join(' ')}: ${result.spawnError}${result.stderr}`);
         assert.strictEqual(result.stdout.trim(), PACKAGE_VERSION, `${args.join(' ')} must print the version`);

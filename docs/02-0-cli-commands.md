@@ -70,7 +70,7 @@ flowchart TD
 
 ## Flag Spelling
 
-Long flags accept one dash or two: `-json` is accepted everywhere `--json` is, and `-help`, `-version` or `-dry-run` work the same way, including on a nested `config` action. Single-letter flags are case-insensitive: `-v` and `-V` print the version (the help entry lists `-v, --version`), `-h` and `-H` display help, and `-y`/`-Y` and `-i`/`-I` behave the same. The relaxed spelling is resolved against the flags each command declares before Commander parses the line: an undeclared token keeps its own spelling, and the token after a value-taking flag and every token after `--` are taken literally (`--include -json` passes `-json` as the pattern), so existing invocations are unchanged. See [ADR-0047](./adr/0047-lenient-flag-spelling.md).
+Long flags accept one dash or two: `-json` is accepted everywhere `--json` is, and `-help`, `-version` or `-dry-run` work the same way, including on a nested `config` action. Single-letter flags are case-insensitive, standalone or grouped: `-v` and `-V` print the version (the help entry lists `-v, --version`), `-h` and `-H` display help, `-y`/`-Y` and `-i`/`-I` behave the same, and `-Vh` works like `-vh`. The relaxed spelling is resolved against the flags each command declares before Commander parses the line: an undeclared token keeps its own spelling, and the token after a value-taking flag and every token after `--` are taken literally (`--include -json` passes `-json` as the pattern), so existing invocations are unchanged. See [ADR-0047](./adr/0047-lenient-flag-spelling.md).
 
 ---
 

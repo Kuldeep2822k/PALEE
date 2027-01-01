@@ -140,16 +140,9 @@ function rewriteFlag(arg: string, surface: FlagSurface): RewrittenFlag {
   const body = arg.slice(1);
 
   if (body.length === 1) {
-    if (surface.shortFlags.has(arg)) {
-      return { token: arg, expectsValue: surface.valueShortFlags.has(arg) };
-    }
-    const lower = arg.toLowerCase();
-    if (surface.shortFlags.has(lower)) {
-      return { token: lower, expectsValue: surface.valueShortFlags.has(lower) };
-    }
-    const upper = arg.toUpperCase();
-    if (surface.shortFlags.has(upper)) {
-      return { token: upper, expectsValue: surface.valueShortFlags.has(upper) };
+    const canonical = canonicalShortFlag(body, surface);
+    if (canonical !== undefined) {
+      return { token: canonical, expectsValue: surface.valueShortFlags.has(canonical) };
     }
     return { token: arg, expectsValue: false };
   }
@@ -158,15 +151,29 @@ function rewriteFlag(arg: string, surface: FlagSurface): RewrittenFlag {
   const name = equalsIndex === -1 ? body : body.slice(0, equalsIndex);
   const suffix = equalsIndex === -1 ? '' : body.slice(equalsIndex);
 
+  let canonicalGroup = '';
   let isShortGroup = name.length > 0;
   for (let index = 0; index < name.length; index += 1) {
-    if (!surface.shortFlags.has(`-${name.charAt(index)}`)) {
+    const canonical = canonicalShortFlag(name.charAt(index), surface);
+    if (canonical === undefined) {
       isShortGroup = false;
       break;
     }
+    canonicalGroup += canonical.slice(1);
   }
+  if (isShortGroup && suffix === '') {
+    // A group ends on a value-taking short flag only when it is the last letter;
+    // an earlier value-taking flag consumes the rest of the group as its value
+    // and never the next argv token.
+    const last = canonicalGroup.charAt(canonicalGroup.length - 1);
+    return {
+      token: `-${canonicalGroup}`,
+      expectsValue: surface.valueShortFlags.has(`-${last}`),
+    };
+  }
+
   const longFlag = `--${name}`;
-  if (!isShortGroup && surface.longFlags.has(longFlag)) {
+  if (surface.longFlags.has(longFlag)) {
     return {
       token: `${longFlag}${suffix}`,
       expectsValue: suffix === '' && surface.valueLongFlags.has(longFlag),
@@ -174,4 +181,27 @@ function rewriteFlag(arg: string, surface: FlagSurface): RewrittenFlag {
   }
 
   return { token: arg, expectsValue: false };
+}
+
+/**
+ * Resolves one short-flag letter to its declared spelling.
+ *
+ * @param letter - One letter from a short-flag token, without the dash
+ * @param surface - Flag spellings declared by the command tree
+ * @returns The declared spelling including its dash, or `undefined` when no case matches
+ *
+ * @remarks
+ * An exact declared spelling wins (`-V` when `-V` is declared), then lowercase,
+ * then uppercase. Both standalone flags and letters inside a short-flag group
+ * use this resolver, so `-Vh` canonicalises to `-vh` when `-v` and `-h` are
+ * declared.
+ */
+function canonicalShortFlag(letter: string, surface: FlagSurface): string | undefined {
+  const flag = `-${letter}`;
+  if (surface.shortFlags.has(flag)) return flag;
+  const lower = flag.toLowerCase();
+  if (surface.shortFlags.has(lower)) return lower;
+  const upper = flag.toUpperCase();
+  if (surface.shortFlags.has(upper)) return upper;
+  return undefined;
 }

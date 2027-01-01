@@ -185,7 +185,7 @@ palee progress
 | `palee config show` | Display current config — vault path, provider, endpoint, model; the key prints as `••••••••` |
 | `palee update [--dry-run]` | Update the global install through npm, or report what would change |
 
-Flag spellings are lenient: long flags accept one dash or two (`-json` is `--json`), single-letter flags are case-insensitive (`-v`/`-V` for the version, `-h`/`-H` for help, `-y`/`-Y`, `-i`/`-I`), and values after a flag or `--` are never rewritten.
+Flag spellings are lenient: long flags accept one dash or two (`-json` is `--json`), single-letter flags are case-insensitive (`-v`/`-V` for the version, `-h`/`-H` for help, `-y`/`-Y`, `-i`/`-I`), including inside a short-flag group (`-Vh` works like `-vh`), and values after a flag or `--` are never rewritten.
 
 *Phase 2 will add `palee test` and `palee tutor`, and a `palee roadmap` interview mode.
 None of the three is implemented: `palee test` and `palee tutor` are not registered commands,

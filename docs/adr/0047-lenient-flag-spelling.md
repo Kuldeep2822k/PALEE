@@ -15,7 +15,7 @@ The CLI has fourteen top-level commands, nested `config` actions (ADR-0040), and
 `bin/palee.ts` canonicalises argv once, before `program.parseAsync()`, through `collectFlagSurface()` and `normalizeCliArgs()` in `src/cli/flag-spelling.ts`. Three spellings are accepted on top of the declared ones:
 
 - A long flag accepts one dash as well as two: `-json`, `-help`, `-version`, `-dry-run`, `-include=*.md` and the rest of the declared surface.
-- A single-letter flag matches case-insensitively, with an exact declared spelling preferred: `-V` rewrites to `-v`, `-H` to `-h`, `-Y` to `-y`, `-I` to `-i`.
+- A single-letter flag matches case-insensitively, with an exact declared spelling preferred: `-V` rewrites to `-v`, `-H` to `-h`, `-Y` to `-y`, `-I` to `-i`, and a short-flag group canonicalises each letter the same way (`-Vh` becomes `-vh`).
 - The version option is declared as `-v, --version`, so help advertises the lowercase short flag; `-V` remains accepted through the case-insensitive rewrite.
 
 Only flag names the command tree declares are rewritten. An undeclared token keeps its own spelling, so `-abc` still reaches Commander as a short-flag group and `-bogus` still fails as an unknown option. The token after a required-value flag is consumed unconditionally as that flag's value, exactly as Commander consumes it, and every token after `--` is an operand; neither is ever rewritten, so `--include -json` passes `-json` as the pattern. The canonical argv replaces `process.argv`, keeping the fatal `--json` fallback and any later argv reader aligned with what Commander parsed.
