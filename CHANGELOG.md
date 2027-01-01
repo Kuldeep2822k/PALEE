@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Flag spellings are lenient: long flags work with one dash (`-json`, `-help`, `-dry-run`) and single-letter flags accept either case, standalone or grouped (`-v`/`-V` and `-Vh` for version, `-h`/`-H` for help, `-y`/`-Y`, `-i`/`-I`). Help now lists `-v, --version`; the two-dash spellings and every existing invocation are unchanged, and values after a flag or `--` are never rewritten.
+
 ### Fixed
 
 - Metadata reads of notes with a complete frontmatter block decode only through the closing fence, so parsed topic values no longer retain trailing Markdown body bytes from the read window; metadata values, decline behavior, scan output and selected-note reads are unchanged. ([#718](https://github.com/Kuldeep2822k/PALEE/pull/718))

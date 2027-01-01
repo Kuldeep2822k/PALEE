@@ -8,6 +8,7 @@ description: "The palee CLI is the primary developer interface for interacting w
 ::: details Relevant Source Files
 
 - [bin/palee.ts](https://github.com/Kuldeep2822k/cli/blob/main/bin/palee.ts)
+- [src/cli/flag-spelling.ts](https://github.com/Kuldeep2822k/PALEE/blob/main/src/cli/flag-spelling.ts)
 - [src/cli/config.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/config.ts)
 - [src/cli/onboarding.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/onboarding.ts)
 - [src/cli/adopt.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/adopt.ts)
@@ -23,6 +24,7 @@ description: "The palee CLI is the primary developer interface for interacting w
 - [src/cli/update.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/update.ts)
 - [src/cli/update-check.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/update-check.ts)
 - [test/cli-commands.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/cli-commands.test.ts)
+- [test/cli-flag-spelling.test.ts](https://github.com/Kuldeep2822k/PALEE/blob/main/test/cli-flag-spelling.test.ts)
 - [test/cli-exit-codes.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/cli-exit-codes.test.ts)
 - [test/cli-json-output.test.ts](https://github.com/Kuldeep2822k/cli/blob/main/test/cli-json-output.test.ts)
 
@@ -63,6 +65,12 @@ flowchart TD
     OutCheck -->|"--json or PALEE_JSON=1"| JsonOut["Structured JSON<br/>Output to stdout"]
     OutCheck -->|"otherwise"| TTYOut["Human-Readable<br/>Formatted Console"]
 ```
+
+---
+
+## Flag Spelling
+
+Long flags accept one dash or two: `-json` is accepted everywhere `--json` is, and `-help`, `-version` or `-dry-run` work the same way, including on a nested `config` action. Single-letter flags are case-insensitive, standalone or grouped: `-v` and `-V` print the version (the help entry lists `-v, --version`), `-h` and `-H` display help, `-y`/`-Y` and `-i`/`-I` behave the same, and `-Vh` works like `-vh`. The relaxed spelling is resolved against the flags each command declares before Commander parses the line: an undeclared token keeps its own spelling, and the token after a value-taking flag and every token after `--` are taken literally (`--include -json` passes `-json` as the pattern), so existing invocations are unchanged. See [ADR-0047](./adr/0047-lenient-flag-spelling.md).
 
 ---
 

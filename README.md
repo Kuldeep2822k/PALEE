@@ -82,6 +82,8 @@ In this example, a first review rated 4 puts Containers on tomorrow's review lis
 | `palee config show` | Check the active vault and provider settings without printing the key. |
 | `palee update --dry-run` | Check for a new version through npm. Omit `--dry-run` to update a global install. |
 
+Flag spellings are lenient: long flags accept one dash or two (`-json` is `--json`), single-letter flags are case-insensitive (`-v`/`-V` for the version, `-h`/`-H` for help, `-y`/`-Y`, `-i`/`-I`), including inside a short-flag group (`-Vh` works like `-vh`), and values after a flag or `--` are never rewritten.
+
 ### Key Options
 
 | Command | What changes |
