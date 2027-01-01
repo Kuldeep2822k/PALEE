@@ -1,7 +1,7 @@
 import { loadConfig } from './config';
 import { emitError, isJsonOutput, printEmptyVaultOnboarding, validateVaultPath } from './onboarding';
 import {  sanitizeForDisplay , stringifyMachineOutput } from './display-safety';
-import { exitCodeFor } from './exit-codes';
+import { ExitCode, exitCodeFor } from './exit-codes';
 /**
  * Plan Command Handler
  * Shows learning plan for the day
@@ -28,6 +28,57 @@ interface PlanTopic extends TopicNode {
   difficulty: Difficulty;
 }
 
+/** The seven derived plan counts shared by the full document and its summary. */
+interface PlanCounts {
+  due: number;
+  ready: number;
+  blocked: number;
+  quarantined: number;
+  mastered: number;
+  learning: number;
+  new: number;
+}
+
+/**
+ * Builds the opt-in summary document (`palee plan --json --summary`, #710).
+ *
+ * @param totalTopics - All loaded topic notes, archived included
+ * @param activeTopicCount - Non-archived topic notes
+ * @param archivedTopicCount - Archived topic notes
+ * @param quarantinedCyclesTruncated - Whether cycle enumeration hit the reporting cap
+ * @param counts - The same seven counts the full plan document emits
+ * @returns The summary shape with detail arrays deliberately absent
+ *
+ * @remarks
+ * The detail arrays (`reviews_due`, `ready_to_learn`, `quarantined_cycles`,
+ * `blocked`) are omitted rather than returned empty: an empty array here would
+ * claim there are no rows, and a caller reading the summary must not mistake
+ * it for the full plan. Both the empty-vault branch and the populated branch
+ * construct their summary through this one helper so their key sets stay
+ * identical.
+ */
+function planSummaryDocument(
+  totalTopics: number,
+  activeTopicCount: number,
+  archivedTopicCount: number,
+  quarantinedCyclesTruncated: boolean,
+  counts: PlanCounts
+): {
+  total_topics: number;
+  active_topic_count: number;
+  archived_topic_count: number;
+  quarantined_cycles_truncated: boolean;
+  counts: PlanCounts;
+} {
+  return {
+    total_topics: totalTopics,
+    active_topic_count: activeTopicCount,
+    archived_topic_count: archivedTopicCount,
+    quarantined_cycles_truncated: quarantinedCyclesTruncated,
+    counts,
+  };
+}
+
 /**
  * CLI command handler for displaying the daily learning plan.
  *
@@ -45,6 +96,14 @@ async function planCommand(options: PlanOptions = {}): Promise<void> {
   try {
     const config = loadConfig();
     const jsonMode = isJsonOutput(options);
+    // #710: `--summary` is a JSON view, not a human-report mode. Refusing it
+    // without JSON mode avoids a silently inert flag; the usage class stays
+    // exit 2 and no new exit code is added.
+    if (options.summary && !jsonMode) {
+      console.error('Error: --summary requires --json or PALEE_JSON=1');
+      process.exitCode = ExitCode.Usage;
+      return;
+    }
     const vaultPath = validateVaultPath(config.vaultPath, { json: jsonMode });
     if (!vaultPath) return;
 
@@ -109,6 +168,21 @@ async function planCommand(options: PlanOptions = {}): Promise<void> {
 
     if (topics.size === 0) {
       if (jsonMode) {
+        const counts: PlanCounts = {
+          due: 0,
+          ready: 0,
+          blocked: 0,
+          quarantined: 0,
+          mastered: 0,
+          learning: 0,
+          new: 0,
+        };
+        if (options.summary) {
+          console.log(stringifyMachineOutput(
+            planSummaryDocument(0, 0, 0, false, counts)
+          ));
+          return;
+        }
         console.log(stringifyMachineOutput({
           total_topics: 0,
           active_topic_count: 0,
@@ -118,15 +192,7 @@ async function planCommand(options: PlanOptions = {}): Promise<void> {
           quarantined_cycles: [],
           quarantined_cycles_truncated: false,
           blocked: [],
-          counts: {
-            due: 0,
-            ready: 0,
-            blocked: 0,
-            quarantined: 0,
-            mastered: 0,
-            learning: 0,
-            new: 0,
-          },
+          counts,
         }));
         return;
       }
@@ -148,14 +214,39 @@ async function planCommand(options: PlanOptions = {}): Promise<void> {
     // Get ready to learn (deps satisfied, not mastered) — acyclic components only
     const readyTopics = getReadyTopics(acyclicTopics, MASTERY_THRESHOLD) as PlanTopic[];
 
+    const { mastered: masteredCount, learning: learningCount, new: newCount } =
+      summarizeMastery(activeTopics.map(t => t.topic_mastery));
+
+    const counts: PlanCounts = {
+      due: dueTopics.length,
+      ready: readyTopics.length,
+      blocked: blockedGate.size,
+      // `topics.size - acyclicTopics.size` would count an archived topic
+      // sitting on a cycle; BUG-002 is that archived notes are reported as
+      // if they were still study material, so the quarantined tally reads off
+      // the active set like every other number in this payload.
+      quarantined: quarantinedActiveCount,
+      mastered: masteredCount,
+      learning: learningCount,
+      new: newCount,
+    };
+
+    // #710: select the summary before the display-only sorts and row
+    // materialization below. The scan, quarantine, prerequisite gate, due
+    // partition and mastery summary above are exactly the full plan's work —
+    // the summary returns those counts, never a recomputed subset.
+    if (jsonMode && options.summary) {
+      console.log(stringifyMachineOutput(
+        planSummaryDocument(topics.size, activeTopics.length, archivedCount, cyclesTruncated, counts)
+      ));
+      return;
+    }
+
     const diffOrder: Record<string, number> = { beginner: 0, intermediate: 1, advanced: 2 };
     const sortedDue = dueTopics.slice().sort((a, b) => compareDue(a.due_at, b.due_at));
     const sortedReady = readyTopics.slice().sort((a, b) => {
       return (diffOrder[a.difficulty] ?? 1) - (diffOrder[b.difficulty] ?? 1);
     });
-
-    const { mastered: masteredCount, learning: learningCount, new: newCount } =
-      summarizeMastery(activeTopics.map(t => t.topic_mastery));
 
     // A topic whose prerequisites are unmet is simply absent from the ready
     // list, which is indistinguishable from "nothing left to study" — and when
@@ -192,19 +283,7 @@ async function planCommand(options: PlanOptions = {}): Promise<void> {
         quarantined_cycles: quarantinedCycles,
         quarantined_cycles_truncated: cyclesTruncated,
         blocked,
-        counts: {
-          due: dueTopics.length,
-          ready: readyTopics.length,
-          blocked: blocked.length,
-          // `topics.size - acyclicTopics.size` would count an archived topic
-          // sitting on a cycle; BUG-002 is that archived notes are reported as
-          // if they were still study material, so the quarantined tally reads off
-          // the active set like every other number in this payload.
-          quarantined: quarantinedActiveCount,
-          mastered: masteredCount,
-          learning: learningCount,
-          new: newCount,
-        },
+        counts,
       }));
       return;
     }

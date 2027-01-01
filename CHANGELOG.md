@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `palee plan --json --summary` returns only the overall/active/archived totals, `quarantined_cycles_truncated` and the seven existing `counts` properties, omitting the detail arrays; it reuses the full plan's scan, cycle quarantine, prerequisite gate and mastery counts. `--summary` requires JSON mode (`--json` or `PALEE_JSON=1`) and exits `2` without it, while unflagged `plan --json`, `PALEE_JSON=1` and human output stay unchanged.
+
 ### Fixed
 
 - Metadata reads of notes with a complete frontmatter block decode only through the closing fence, so parsed topic values no longer retain trailing Markdown body bytes from the read window; metadata values, decline behavior, scan output and selected-note reads are unchanged. ([#718](https://github.com/Kuldeep2822k/PALEE/pull/718))

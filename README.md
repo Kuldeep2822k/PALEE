@@ -319,8 +319,11 @@ Commands emit human-readable terminal output by default (even when piped). Pass 
 
 ```bash
 palee plan --json | jq '.ready_to_learn[]'
+palee plan --json --summary | jq '.counts.due'
 PALEE_JSON=1 palee next | jq -r '.next.path'
 ```
+
+`palee plan --json --summary` is an opt-in counts view that omits the detail arrays while keeping the same totals, seven `counts` properties and `quarantined_cycles_truncated`; it requires JSON mode (`--json` or `PALEE_JSON=1`), and `PALEE_JSON=1` alone still emits the full plan.
 
 Every machine-readable failure is one envelope on `stderr` — `{"status":"error","error":"…"}` —
 so a stdout parser cannot mistake a crash for a success document. Two documented exceptions:

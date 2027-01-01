@@ -360,6 +360,7 @@ export interface ParsedWikilink {
 // PlanOptions
 export interface PlanOptions {
     json?: boolean;
+    summary?: boolean;
 }
 
 // Progress
