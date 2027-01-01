@@ -382,7 +382,7 @@ describe('Storage Loader metadata-only path (P3-06)', () => {
     assert.ok(metaAgain[0] && !('content' in metaAgain[0]));
   });
 
-  test('metadata reads decode only through the closing fence, never trailing body bytes', () => {
+  test('metadata reads stop decoding at a completed frontmatter fence, never trailing body bytes', () => {
     // The metadata path never parses a body, so any body text decoded into a
     // string can only be retained baggage: V8 sliced strings keep their backing
     // string, so a parsed `palee_id` or `title` sliced out of a read window that
@@ -442,7 +442,14 @@ describe('Storage Loader metadata-only path (P3-06)', () => {
         id: 'T-split-crlf',
       },
     ];
-    for (const fixture of fixtures) {
+    // Empty fence blocks yield no topic, but their cutoff is a separate branch:
+    // the reader must still stop at the closing fence instead of decoding the
+    // body tail before discovering there is no frontmatter.
+    const emptyFixtures: Array<{ name: string; content: string }> = [
+      { name: 'empty-lf.md', content: `---\n---\n${bodyTail}` },
+      { name: 'empty-crlf-bom.md', content: `\uFEFF---\r\n---\r\n${bodyTail}` },
+    ];
+    for (const fixture of [...fixtures, ...emptyFixtures]) {
       fs.writeFileSync(path.join(tmpVault, fixture.name), fixture.content, 'utf8');
     }
 

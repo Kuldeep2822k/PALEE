@@ -551,10 +551,12 @@ function bytesUpTo(chunks: Buffer[], byteLength: number): Buffer {
  * raw carry bytes, so a fence split across a window boundary is still found
  * and every byte is copied and inspected a bounded number of times — a
  * fence-less note costs one pass over its head instead of one re-scan of the
- * whole prefix per window. Because the fence is located in bytes, the slice
- * is decoded only through the closing fence: the rest of the final read
- * window is body text the metadata path never parses, and leaving it out of
- * the string means parsed values cannot retain it (issue #709). A multi-byte
+ * whole prefix per window. For a note whose block completes, the fence is
+ * located in bytes and the slice is decoded only through the closing fence:
+ * the rest of the final read window is body text the metadata path never
+ * parses, and leaving it out of the string means parsed values cannot retain
+ * it (issue #709). A note with no complete block decodes the bytes it read as
+ * before, but yields no topic metadata to retain them through. A multi-byte
  * character cut at a probe edge never contains ASCII fence bytes, so a probe
  * can neither invent nor miss a fence — while the final parse runs over the
  * joined prefix with the block intact.
