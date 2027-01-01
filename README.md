@@ -4,7 +4,7 @@
 
 # PALEE CLI
 
-PALEE (Personal Active Learning & Evaluation Engine) tells you **which note to study next** in your Obsidian vault. It schedules reviews from your recall ratings and checks topic prerequisites. Your notes and study history stay in Markdown. No API key is needed to study.
+PALEE (Personal Active Learning & Evaluation Engine) helps you decide **what to study next** in your Obsidian vault. Run `palee next` for one topic, or `palee plan` to see what's due for review, ready to learn, or blocked by prerequisites. It uses SM-2 spaced repetition for review scheduling and stores your progress in Markdown. No API key is needed to study.
 
 <p align="center">
   <a href="https://kuldeep2822k.github.io/PALEE/"><img src="https://img.shields.io/badge/docs-kuldeep2822k.github.io%2FPALEE-blue?style=flat-square&logo=gitbook&logoColor=white" alt="Documentation" /></a>
@@ -13,7 +13,18 @@ PALEE (Personal Active Learning & Evaluation Engine) tells you **which note to s
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square&color=yellow" alt="License: MIT" /></a>
 </p>
 
-[Quick start](#quick-start) · [Commands](#commands) · [Documentation](https://kuldeep2822k.github.io/PALEE/) · [AI roadmap](https://github.com/Kuldeep2822k/PALEE/issues/717)
+[Quick start](#quick-start) · [Commands](#commands) · [Documentation](https://kuldeep2822k.github.io/PALEE/)
+
+In the [three-note Docker example](https://github.com/Kuldeep2822k/PALEE/tree/v2.0.0/examples), `palee plan` reports Docker Fundamentals ready to learn and due for review. Docker Networking and Docker Volumes stay blocked until your mastery of Fundamentals is high enough.
+
+<details>
+<summary>Watch PALEE adopt notes and log a review (29-second demo)</summary>
+
+<img src="https://raw.githubusercontent.com/Kuldeep2822k/PALEE/1643408f42b48fe91499c46c9360df3a9e06858a/assets/demo.gif" width="738" alt="PALEE adopts course notes, recommends a topic, records a review and an assessment, then shows the dashboard.">
+
+Recorded with v1.2.0 using 33 course notes ([#633](https://github.com/Kuldeep2822k/PALEE/pull/633)).
+
+</details>
 
 ## Quick start
 
@@ -23,7 +34,7 @@ Install the CLI with npm (Node.js **22.12.0 or newer**):
 npm install -g @kuldeep2822k/palee
 ```
 
-In a new folder, create a Markdown note named `Containers.md` with the heading `# Containers` and a sentence you want to remember. Open a terminal **in that folder**. If you already use PALEE, first run `palee config show` and save the current vault path. The first command below changes your active vault. Restore your original vault afterward with `palee config set-vault "<original path>"`.
+In a new, empty folder (it doesn't need to be open in Obsidian), create a Markdown note named `Containers.md` with the heading `# Containers` and a sentence you want to remember. Open a terminal **in that folder**. If you already use PALEE, first run `palee config show` and save the current vault path. The first command below changes your active vault. Restore your original vault afterward with `palee config set-vault "<original path>"`.
 
 ```sh
 palee config set-vault .
@@ -48,14 +59,7 @@ palee review Containers 4
 palee assess Containers --conceptual 0.8
 ```
 
-On this fresh note, `review` schedules the next review one day later; it does **not** change mastery. The manual `assess` example sets one of the four scores and moves mastery from 0 to 0.16. Reopen `Containers.md` to see both changes in its YAML frontmatter. Your note text is still there.
-
-<details>
-<summary>Watch a study session on a larger vault</summary>
-
-<img src="https://raw.githubusercontent.com/Kuldeep2822k/PALEE/main/assets/demo.gif" width="738" alt="PALEE adopts course notes, recommends a topic, records a review and an assessment, then shows the dashboard.">
-
-</details>
+In this example, a first review rated 4 puts Containers on tomorrow's review list. It changes the review date, not mastery. The assessment sets the conceptual score to 0.8; with only that score entered, overall mastery is 0.16. Reopen `Containers.md` to see both changes in its YAML frontmatter. The original Markdown body is unchanged.
 
 ## Commands
 
@@ -96,7 +100,7 @@ Sessions are separate Markdown files under `.palee/` in the vault. The [storage 
 
 ## Optional provider connection
 
-In v2.0.0, `palee config test-connection` sends a diagnostic prompt to your configured OpenAI-compatible provider, not your notes, vault paths or session history. It doesn't grade notes or start a tutoring session. Feynman testing, interactive tutoring and AI-generated roadmaps are [planned work](https://github.com/Kuldeep2822k/PALEE/issues/717).
+`palee config test-connection` sends a diagnostic prompt to your configured OpenAI-compatible provider, not your notes, vault paths or session history. It doesn't grade notes or start a tutoring session. Feynman testing, interactive tutoring and AI-generated roadmaps are [planned work](https://github.com/Kuldeep2822k/PALEE/issues/717).
 
 Use your provider's base URL and model ID with `palee config set-base-url` and `palee config set-model`. Supply the key at runtime through `PALEE_API_KEY` to avoid saving it. To store it instead, run `palee config set-api-key` at a prompt (never pass the key as an argument). See [configuration](https://kuldeep2822k.github.io/PALEE/05-2-configuration-and-cli-option-types) for endpoint and credential options.
 
