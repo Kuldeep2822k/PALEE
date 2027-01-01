@@ -32,11 +32,12 @@ const HANDLERS = [
   'update',
 ] as const;
 
-/** Always-needed modules: parsing, version, exit codes, fatal JSON, notice. */
+/** Always-needed modules: parsing, flag spelling, version, exit codes, fatal JSON, notice. */
 const STATIC_ALLOWLIST = [
   'commander',
   '../package.json',
   '../src/cli/exit-code-values',
+  '../src/cli/flag-spelling',
   '../src/cli/onboarding',
   '../src/cli/display-safety',
   '../src/cli/program-name',
