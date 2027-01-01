@@ -6,8 +6,12 @@
 
 PALEE (Personal Active Learning & Evaluation Engine) tells you **which note to study next** in your Obsidian vault. It schedules reviews from your recall ratings and checks topic prerequisites. Your notes and study history stay in Markdown. No API key is needed to study.
 
-[![npm version](https://img.shields.io/npm/v/@kuldeep2822k/palee)](https://www.npmjs.com/package/@kuldeep2822k/palee)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+<p align="center">
+  <a href="https://kuldeep2822k.github.io/PALEE/"><img src="https://img.shields.io/badge/docs-kuldeep2822k.github.io%2FPALEE-blue?style=flat-square&logo=gitbook&logoColor=white" alt="Documentation" /></a>
+  <a href="https://www.npmjs.com/package/@kuldeep2822k/palee"><img src="https://img.shields.io/npm/v/@kuldeep2822k/palee?style=flat-square&color=blue" alt="npm version" /></a>
+  <a href="https://www.npmjs.com/package/@kuldeep2822k/palee"><img src="https://img.shields.io/npm/dm/@kuldeep2822k/palee?style=flat-square&color=blue" alt="npm monthly downloads" /></a>
+  <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square&color=yellow" alt="License: MIT" /></a>
+</p>
 
 [Quick start](#quick-start) · [Commands](#commands) · [Documentation](https://kuldeep2822k.github.io/PALEE/) · [AI roadmap](https://github.com/Kuldeep2822k/PALEE/issues/717)
 
