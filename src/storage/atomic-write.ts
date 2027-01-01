@@ -25,7 +25,7 @@ import crypto from 'crypto';
 import { computeFingerprint } from './frontmatter';
 import { Lock } from './lock';
 import { assertContainedInVault, resolveVaultRoot } from './containment';
-import { NodeError } from '../types';
+import { NodeError } from '../types/errors';
 import { WINDOWS_RETRY_ATTEMPTS, windowsRetryDelay } from './retry-policy';
 
 /**

@@ -13,7 +13,8 @@ import { formatLocalDateOnly } from '../engine/sm2';
 import { summarizeMastery } from '../application/mastery-summary';
 import { normalizeScore } from '../scoring';
 import { errorEnvelope, masteryFields } from './json-contract';
-import { Difficulty, ProgressOptions } from '../types';
+import { Difficulty } from '../types/topic';
+import { ProgressOptions } from '../types/cli';
 import { normalizeTopicOption, resolveTopicQuery } from './topic-query';
 
 

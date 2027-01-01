@@ -16,7 +16,7 @@ import fs from 'fs';
 import { parseFrontmatter } from '../storage';
 import { noteExceedsReadCap, oversizedNoteDiagnostic } from '../storage/source-cap';
 import { buildTopicScaffold } from '../engine/topic-scaffold';
-import { ResolvedTopicUpdates } from '../types';
+import { ResolvedTopicUpdates } from '../types/roadmap';
 
 /**
  * Effective-input bundle for one roadmap topic, used by `resolveTopicUpdates`.

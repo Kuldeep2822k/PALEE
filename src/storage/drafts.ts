@@ -38,7 +38,7 @@ import {
   readHotMemory,
   resolveActiveTopic,
 } from './hot-index';
-import { DraftRecoveryAction } from '../types';
+import { DraftRecoveryAction } from '../types/session';
 
 /**
  * Generates a unique checkpoint identifier for in-progress draft sessions.

@@ -11,7 +11,7 @@
  * changed providers that a *different* endpoint is now receiving their notes.
  */
 
-import type { PaleeConfig } from '../types';
+import type { PaleeConfig } from '../types/config';
 
 /** Why the notice is being shown, or that it is not. */
 export type PrivacyNoticeDecision =

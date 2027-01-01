@@ -5,8 +5,8 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { saveConfig, withConfigLock, getConfigPath } from '../src/cli/config';
-import type { NodeError } from '../src/types';
-import type { PaleeConfig } from '../src/types';
+import type { NodeError } from '../src/types/errors';
+import type { PaleeConfig } from '../src/types/config';
 
 /**
  * Configuration write integrity and operation-scoped lock failures (#620 follow-up).

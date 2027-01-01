@@ -17,7 +17,7 @@ import type {
   MemoryReadError,
 } from '../storage/sessions';
 import type { HotMemoryRead } from '../storage/memory';
-import type { ScannedNote } from '../types';
+import type { ScannedNote } from '../types/storage';
 
 export type { MemoryReadError };
 

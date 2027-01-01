@@ -59,6 +59,7 @@ types:
   - changed-files:
       - any-glob-to-any-file:
           - 'src/types.ts'
+          - 'src/types/**/*'
           - 'src/index.ts'
 
 # --- Tests ---

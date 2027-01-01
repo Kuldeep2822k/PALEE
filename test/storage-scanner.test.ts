@@ -15,7 +15,7 @@ import path from 'path';
 import os from 'os';
 import { scanNotes } from '../src/storage/scanner';
 import { MAX_NOTE_SOURCE_BYTES } from '../src/storage/source-cap';
-import type { ScannedNote } from '../src/types';
+import type { ScannedNote } from '../src/types/storage';
 
 /**
  * Counts `fs.readFileSync` calls for one path while `body` runs.

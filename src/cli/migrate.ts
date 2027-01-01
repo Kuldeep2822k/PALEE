@@ -13,7 +13,7 @@ import {
 import { tiedByName, compareLessonOrderTier0 } from '../engine/auto-chain';
 import { programName } from './program-name';
 import { classifyNoteForLegacyTie } from '../engine/tier0-hygiene';
-import { MigrateOptions } from '../types';
+import { MigrateOptions } from '../types/cli';
 
 /** A note whose stored `depends_on` was ordered by its filename, not its number. */
 export interface StoredTie {

@@ -31,7 +31,7 @@
 import type { ValidationRule } from '../types';
 import { findMissingDependencies } from '../../engine/dependency';
 import { compareCodeUnits } from '../order';
-import type { TopicNode } from '../../types';
+import type { TopicNode } from '../../types/dependency';
 
 /** Reports dependencies that reference non-existent topic IDs. */
 export const noMissingDependencyRule: ValidationRule = {

@@ -8,7 +8,7 @@ import { foldIdentity } from '../src/storage/vault-walker';
 import { isConflictError } from '../src/storage/atomic-write';
 import { WINDOWS_RETRY_ATTEMPTS } from '../src/storage/retry-policy';
 import { exitCodeFor, ExitCode } from '../src/cli/exit-codes';
-import { NodeError } from '../src/types';
+import { NodeError } from '../src/types/errors';
 
 /** Symlink type that works on both POSIX and Windows without elevated rights. */
 const LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';

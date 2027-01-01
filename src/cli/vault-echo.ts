@@ -12,7 +12,7 @@
  * instead of being re-typed in every command file.
  */
 
-import { PaleeConfig } from '../types';
+import { PaleeConfig } from '../types/config';
 import { getConfigPath } from './config-path';
 import { escapeForDisplay } from './display-safety';
 import { validateVaultPath } from './onboarding';

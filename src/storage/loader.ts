@@ -19,7 +19,9 @@ import { assertContainedInVault, isContainmentError, resolveVaultRoot } from './
 // can never silently drift from them again.
 import { isValidPaleeId } from '../engine/tier0-hygiene';
 import { normalizeScoreOr } from '../scoring';
-import { NodeError, TopicNode, normalizeDifficulty, normalizeAssessedAt, normalizeDependsOnSource } from '../types';
+import { normalizeDifficulty, normalizeAssessedAt } from '../types/topic';
+import { TopicNode, normalizeDependsOnSource } from '../types/dependency';
+import { NodeError } from '../types/errors';
 
 /** Module-level topic file cache */
 const topicCache = new FileCache<LoadedTopic>();

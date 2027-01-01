@@ -14,7 +14,7 @@
  * and passes it in, so the AI layer stays independent of the CLI layer.
  */
 
-import type { PaleeConfig } from '../types';
+import type { PaleeConfig } from '../types/config';
 import {
   OpenAICompatibleProvider,
   type ProviderOptions,

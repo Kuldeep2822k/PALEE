@@ -14,7 +14,8 @@ import { loadConfig } from './config';
 import { emitError, isJsonOutput, printEmptyVaultOnboarding, validateVaultPath } from './onboarding';
 import {  sanitizeForDisplay , stringifyMachineOutput } from './display-safety';
 import { exitCodeFor } from './exit-codes';
-import { Difficulty, DashboardOptions } from '../types';
+import { Difficulty } from '../types/topic';
+import { DashboardOptions } from '../types/cli';
 
 
 interface DashboardTopic {

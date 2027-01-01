@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { PALEE_ARGV, CLI_SPAWN_TIMEOUT_MS } from './palee-cli';
 import configCommand, { withConfigLock } from '../src/cli/config';
 import { exitCodeFor, ExitCode } from '../src/cli/exit-codes';
-import { NodeError } from '../src/types';
+import { NodeError } from '../src/types/errors';
 
 /**
  * Serializes the config read-modify-write (#565 P3-01).

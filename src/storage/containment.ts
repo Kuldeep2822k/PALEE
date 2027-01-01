@@ -33,7 +33,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import { NodeError } from '../types';
+import { NodeError } from '../types/errors';
 import { isWithinVault } from './wikilink';
 
 /** Error `code` carried by a containment refusal. */

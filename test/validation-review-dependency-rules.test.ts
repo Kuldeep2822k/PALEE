@@ -25,7 +25,7 @@ import { validDependencyListRule } from '../src/validation/rules/valid-dependenc
 import { isValidReviewDate, parseDateOnly } from '../src/validation/rules/review-dates';
 import type { ValidationContext } from '../src/validation/types';
 import type { LoadedTopic } from '../src/storage/loader';
-import type { ScannedNote } from '../src/types';
+import type { ScannedNote } from '../src/types/storage';
 
 /** Minimal topic builder; frontmatter carries the RAW on-disk values. */
 function makeTopic(overrides: Partial<LoadedTopic> = {}): LoadedTopic {

@@ -15,7 +15,7 @@ import fs from 'fs';
 import { walkVault, relativeVaultPath } from './vault-walker';
 import { parseFrontmatter } from './frontmatter';
 import { MAX_NOTE_SOURCE_BYTES, oversizedNoteDiagnostic } from './source-cap';
-import { ScannedNote } from '../types';
+import { ScannedNote } from '../types/storage';
 
 /**
  * Options for {@link scanNotes}.

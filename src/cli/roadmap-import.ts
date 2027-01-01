@@ -31,7 +31,8 @@ import { detectCyclesBounded } from '../engine/dependency';
 import { ExitCode } from './exit-codes';
 import { canonicalDeclaredPath, readBoundNote } from './roadmap-note';
 import { resolveTopicUpdates } from './roadmap-resolve';
-import { RoadmapTopic, TopicNode } from '../types';
+import { TopicNode } from '../types/dependency';
+import { RoadmapTopic } from '../types/roadmap';
 import { sanitizeForDisplay, sanitizePathForDisplay } from './display-safety';
 
 /**

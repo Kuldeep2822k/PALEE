@@ -9,7 +9,7 @@
  *
  * Contract (what `writeSessionNote` / `writeDraftCheckpoint`
  * persist, `BaseSessionRecord`/`CompletedSessionRecord`/
- * `DraftSessionRecord` in `src/types.ts`):
+ * `DraftSessionRecord` in `src/types/session.ts`):
  * - Parseable frontmatter (YAML failure = one error, the note is
  *   never silently skipped).
  * - Required fields: `palee_schema: 1`, `session_id`, `topic_id`,

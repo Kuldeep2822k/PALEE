@@ -12,7 +12,7 @@ import {
   PILLAR_KEYS,
 } from '../engine/mastery';
 import { getReadyTopics, quarantineCyclicTopics } from '../engine/dependency';
-import { TopicNode } from '../types';
+import { TopicNode } from '../types/dependency';
 
 /**
  * The four pillar flags, in the order they are printed and validated — the

@@ -18,7 +18,7 @@ import os from 'os';
 import { parseFrontmatter, updateFrontmatter } from '../src/storage/frontmatter';
 import { loadTopics } from '../src/storage/loader';
 import { isValidAssessedAt } from '../src/validation/rules/assessed-at';
-import { normalizeAssessedAt } from '../src/types';
+import { normalizeAssessedAt } from '../src/types/topic';
 
 describe('assessed_at epoch round-trip (#171 finding 4 / #179)', () => {
   const epochMs = 1771075200000;

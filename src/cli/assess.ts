@@ -19,7 +19,8 @@ import {
   assessmentAvailabilityDiff,
   replaceAssessedNode,
 } from '../application/record-assessment';
-import { AssessOptions, NodeError } from '../types';
+import { AssessOptions } from '../types/cli';
+import { NodeError } from '../types/errors';
 
 /**
  * Parses and range-checks one `--pillar` argument.

@@ -16,7 +16,7 @@ import {
   type ProviderSettings,
   resolveProviderSettings,
 } from '../ai/provider';
-import type { PaleeConfig } from '../types';
+import type { PaleeConfig } from '../types/config';
 import { requestAbortScope, type RequestAbortScope } from './request-abort';
 
 /** The result of one probe call. */

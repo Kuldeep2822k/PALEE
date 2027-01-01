@@ -30,8 +30,9 @@ const root = path.resolve(__dirname, '..');
 
 /**
  * Shared, layer-free modules at the top of `src/` that the engine (and every
- * layer above it) may import. The shared contract `types.ts` and the neutral
- * diagnostic renderer P3-12 relocated here.
+ * layer above it) may import. The shared contract lives in `src/types.ts` and
+ * its focused `src/types/*` modules; the neutral diagnostic renderer was
+ * relocated here by P3-12.
  */
 const NEUTRAL_MODULES: readonly string[] = [
   'src/types',
@@ -40,6 +41,11 @@ const NEUTRAL_MODULES: readonly string[] = [
   'src/calendar-day',
   'src/utc-stamp',
 ];
+
+/** The shared-contract barrel and any focused `src/types/*` domain module. */
+function isSharedTypeModule(resolved: string): boolean {
+  return resolved === 'src/types' || resolved.startsWith('src/types/');
+}
 
 /**
  * What the neutral diagnostic module itself may import: the *other* neutral
@@ -72,11 +78,12 @@ type AllowedResolution = (resolved: string) => boolean;
 const ENGINE_ALLOWED: AllowedResolution = (resolved): boolean =>
   resolved === 'src/engine' ||
   resolved.startsWith('src/engine/') ||
-  NEUTRAL_MODULES.includes(resolved);
+  NEUTRAL_MODULES.includes(resolved) ||
+  isSharedTypeModule(resolved);
 
 /** The neutral diagnostic module: the other neutral modules only — no engine exemption. */
 const NEUTRAL_ALLOWED: AllowedResolution = (resolved): boolean =>
-  OTHER_NEUTRAL_MODULES.includes(resolved);
+  OTHER_NEUTRAL_MODULES.includes(resolved) || isSharedTypeModule(resolved);
 
 function engineFiles(): SourceFile[] {
   const dir = path.join(root, 'src', 'engine');
@@ -383,6 +390,7 @@ describe('engine import boundary (P3-12, #565)', () => {
   test('the guard does not cry wolf on legal engine imports', () => {
     const legal: SourceFile[] = [
       { rel: 'src/engine/mastery.ts', text: "import { Review } from '../types';" },
+      { rel: 'src/engine/mastery.ts', text: "import { Review } from '../types/topic';" },
       { rel: 'src/engine/sm2.ts', text: "import { formatDiagnosticValue } from '../diagnostic-value';" },
       { rel: 'src/engine/dependency.ts', text: "import { computeSccs } from './scc';" },
       { rel: 'src/engine/topic-id.ts', text: "import crypto from 'crypto';" },

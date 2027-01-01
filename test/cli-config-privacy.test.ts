@@ -25,7 +25,7 @@ import type { AddressInfo } from 'node:net';
 
 import { PALEE_ARGV } from './palee-cli';
 import configCommand, { shouldSkipNoticeStamp } from '../src/cli/config';
-import type { NodeError } from '../src/types';
+import type { NodeError } from '../src/types/errors';
 
 function run(
   args: string[],

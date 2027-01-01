@@ -59,7 +59,7 @@
 
 import type { ValidationRule, ValidationIssue } from '../types';
 import type { LoadedTopic } from '../../storage/loader';
-import { normalizeDependsOnSource } from '../../types';
+import { normalizeDependsOnSource } from '../../types/dependency';
 import { displayValue } from '../../diagnostic-value';
 
 /**

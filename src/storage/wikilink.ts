@@ -28,7 +28,7 @@ import { loadTopics } from './loader';
 import { parseFrontmatter } from './frontmatter';
 import { resolveNoteTitle } from './note-title';
 import { noteExceedsReadCap, oversizedNoteDiagnostic } from './source-cap';
-import type { RoadmapFile, RoadmapTopic } from '../types';
+import type { RoadmapFile, RoadmapTopic } from '../types/roadmap';
 
 /**
  * A section is declared once, in `src/storage/roadmap-parser.ts` — the module

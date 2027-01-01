@@ -11,7 +11,7 @@
 
 import type { ValidationRule, ValidationIssue } from '../types';
 import { detectCyclesBounded } from '../../engine/dependency';
-import type { TopicNode } from '../../types';
+import type { TopicNode } from '../../types/dependency';
 
 /**
  * Reports every dependency cycle in the topic graph as a distinct finding.

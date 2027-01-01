@@ -2,7 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert';
 import { computeTopicMastery, normalizeScore, MASTERY_THRESHOLD, resolveTopicMastery } from '../src/engine/mastery';
 import { getReadyTopics } from '../src/engine/dependency';
-import { TopicNode } from '../src/types';
+import { TopicNode } from '../src/types/dependency';
 
 describe('Mastery Engine & Threshold', () => {
   test('exports canonical MASTERY_THRESHOLD of 0.70 (70%)', () => {

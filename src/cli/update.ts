@@ -12,7 +12,7 @@
  */
 
 import packageJson from '../../package.json';
-import { UpdateOptions } from '../types';
+import { UpdateOptions } from '../types/cli';
 import { exitCodeFor, ExitCode } from './exit-codes';
 import { programName } from './program-name';
 import {

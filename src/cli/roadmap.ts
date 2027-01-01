@@ -29,7 +29,9 @@ import { isResolvableNotePath } from '../storage/vault-walker';
 import { noteExceedsReadCap, oversizedNoteDiagnostic } from '../storage/source-cap';
 import { detectCyclesBounded } from '../engine/dependency';
 import { isValidTopicId } from '../engine/topic-id';
-import { RoadmapOptions, RoadmapFile, TopicNode } from '../types';
+import { TopicNode } from '../types/dependency';
+import { RoadmapFile } from '../types/roadmap';
+import { RoadmapOptions } from '../types/cli';
 // P3-14 (#565): the roadmap phases, extracted from this handler.
 import { applyRoadmapAutoChain, type RoadmapChainResult } from './roadmap-chain';
 import { declaredIdOfNote, resolveTopicUpdates } from './roadmap-resolve';

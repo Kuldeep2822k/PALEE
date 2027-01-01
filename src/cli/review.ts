@@ -13,7 +13,8 @@ import {
 } from '../storage';
 import { formatLocalDateOnly } from '../engine/sm2';
 import { buildReviewUpdate } from '../application/record-review';
-import { NodeError, ReviewOptions } from '../types';
+import { ReviewOptions } from '../types/cli';
+import { NodeError } from '../types/errors';
 
 /**
  * CLI command handler for recording a spaced repetition (SM-2) review for a topic.
