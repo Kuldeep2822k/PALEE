@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Flag spellings are lenient: long flags work with one dash (`-json`, `-help`, `-dry-run`) and single-letter flags accept either case, standalone or grouped (`-v`/`-V` and `-Vh` for version, `-h`/`-H` for help, `-y`/`-Y`, `-i`/`-I`). Help now lists `-v, --version`; the two-dash spellings and every existing invocation are unchanged, and values after a flag or `--` are never rewritten.
+- `palee plan --json --summary` returns only the overall/active/archived totals, `quarantined_cycles_truncated` and the seven existing `counts` properties, omitting the detail arrays; it reuses the full plan's scan, cycle quarantine, prerequisite gate and mastery counts. `--summary` requires JSON mode (`--json` or `PALEE_JSON=1`) and exits `2` without it, while unflagged `plan --json`, `PALEE_JSON=1` and human output stay unchanged. ([#722](https://github.com/Kuldeep2822k/PALEE/pull/722))
 
 ### Fixed
 

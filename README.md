@@ -66,7 +66,7 @@ In this example, a first review rated 4 puts Containers on tomorrow's review lis
 | Command | Use it to |
 | --- | --- |
 | `palee next` | Pick a topic. Eligible never-reviewed notes come first, then the oldest due review. Advisory links don't block a topic. |
-| `palee plan` | See reviews, topics ready to learn, and unmet prerequisites. |
+| `palee plan` | See reviews, topics ready to learn, and unmet prerequisites. Add `--json` for the full machine-readable plan, or `--json --summary` for totals and counts only. |
 | `palee progress` | Inspect mastery across the vault. |
 | `palee dashboard` | See review and mastery totals together. |
 | `palee review <topic> <quality>` | Record recall from 0 to 5 and update the SM-2 schedule. |
@@ -118,7 +118,10 @@ Output stays human-readable when piped. On commands that support it, request JSO
 
 ```sh
 palee next --json | jq -r '.next.path // empty'
+palee plan --json --summary | jq '.counts.due'
 ```
+
+`palee plan --json --summary` is an opt-in counts view that omits the detail arrays while keeping the same totals, seven `counts` properties and `quarantined_cycles_truncated`; it requires JSON mode (`--json` or `PALEE_JSON=1`), and `PALEE_JSON=1` alone still emits the full plan.
 
 The example uses [jq](https://jqlang.org/); an empty queue prints no path. In v2, use `mastery` in topic JSON (`topic_mastery` remains an alias); vault frontmatter still uses `topic_mastery`. Fatal JSON errors go to stderr, but validation findings remain a report on stdout and argument parsing errors are plain text on stderr.
 

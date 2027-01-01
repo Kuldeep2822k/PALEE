@@ -281,6 +281,7 @@ palee plan [flags]
 | Flag | Type | Default | Description | Example |
 | :--- | :--- | :--- | :--- | :--- |
 | `--json` | `boolean` | `false` | Output complete topological learning plan as JSON (`PALEE_JSON=1` also works). | `palee plan --json` |
+| `--summary` | `boolean` | `false` | With `--json` or `PALEE_JSON=1`, output only `total_topics`, `active_topic_count`, `archived_topic_count`, `quarantined_cycles_truncated` and `counts`, omitting the detail arrays. Requires JSON mode; without it the command exits `2`. | `palee plan --json --summary` |
 
 ---
 
@@ -326,6 +327,8 @@ Progress Summary:
 ```
 
 In `--json`, `reviews_due` and `counts.due` carry that same gated-in list, so `counts.due + counts.blocked` can no longer exceed the number of due notes; `blocked` keeps its `{ id, title, waiting_on }` item shape and its top-level key set is identical for an empty and a populated vault (INV-30).
+
+`palee plan --json --summary` emits only the totals/counts projection — `{ total_topics, active_topic_count, archived_topic_count, quarantined_cycles_truncated, counts }` — deliberately omitting `reviews_due`, `ready_to_learn`, `quarantined_cycles` and `blocked` rather than returning fake empty arrays. The counts come from the same scan, cycle quarantine, prerequisite gate, due partition and mastery summary as the full document, and `quarantined_cycles_truncated` keeps its cap semantics even though the cycle list is absent. `--summary` requires JSON mode (`--json` or `PALEE_JSON=1`); alone it is a usage error (exit `2`), and `PALEE_JSON=1` without the flag still emits the full schema.
 
 ---
 

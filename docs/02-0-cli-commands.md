@@ -111,7 +111,7 @@ Only exits a command can produce are listed; codes it never returns are omitted.
 | `palee next` | 2 | Unconfigured or non-existent vault path. |
 | `palee next` | 5 | Unexpected runtime exception or file read failure. |
 | `palee plan` | 0 | Successfully rendered topological daily study plan or empty vault onboarding. |
-| `palee plan` | 2 | Unconfigured or non-existent vault path. |
+| `palee plan` | 2 | Unconfigured or non-existent vault path, or `--summary` without JSON mode. |
 | `palee plan` | 5 | Unexpected runtime exception or graph calculation failure. |
 | `palee progress` | 0 | Successfully displayed vault progress metrics, topic detail (`--topic`), or empty vault state. |
 | `palee progress` | 2 | Unconfigured vault, a topic ID/title query not found for `--topic`, or an ambiguous one (every match is listed; an exact `palee_id` wins outright). |
@@ -190,7 +190,8 @@ export function isJsonOutput(options?: { json?: boolean }): boolean {
 | Command | JSON Root Key(s) | Description | Key Fields |
 | :--- | :--- | :--- | :--- |
 | `palee next` | `next`, `due_count`, `total_topics` (single)<br>`due_topics[]`, `next`, `total_topics` (`--all`) | Single next topic or array of all overdue topics. | `id`, `title`, `path`, `due_at` (ISO string or `null`), `mastery`, `topic_mastery` (deprecated alias), `repetition` |
-| `palee plan` | `reviews_due[]`, `ready_to_learn[]`, `quarantined_cycles[]`, `quarantined_cycles_truncated`, `counts`, `total_topics` | Topological daily study plan; dependency cycles are quarantined out of `ready_to_learn` with their exact cycle paths. | `quarantined_cycles_truncated: boolean` (true when more cycles exist than the 1000-cycle reporting cap), `counts: { due, ready, quarantined, mastered, learning, new }` |
+| `palee plan` | `total_topics`, `active_topic_count`, `archived_topic_count`, `reviews_due[]`, `ready_to_learn[]`, `quarantined_cycles[]`, `quarantined_cycles_truncated`, `blocked[]`, `counts` | Topological daily study plan; dependency cycles are quarantined out of `ready_to_learn` with their exact cycle paths. | `quarantined_cycles_truncated: boolean` (true when more cycles exist than the 1000-cycle reporting cap), `counts: { due, ready, blocked, quarantined, mastered, learning, new }` |
+| `palee plan --json --summary` | `total_topics`, `active_topic_count`, `archived_topic_count`, `quarantined_cycles_truncated`, `counts` | Opt-in count-only projection of the plan; omits the detail arrays and reuses the full plan's totals and counts. Requires JSON mode (`--json` or `PALEE_JSON=1`), otherwise exit `2`. | `counts: { due, ready, blocked, quarantined, mastered, learning, new }` |
 | `palee progress` | `active_topic_count`, `archived_topic_count`, `global_mastery`, `mastery_status`, `by_difficulty`, `total_reviews`, `total_repetitions`, `total_lapses` | Vault-wide learning mastery and SRS metrics. `total_repetitions` is Σ `repetition` (a failed review resets `repetition` to 0 and is not a separate review-event count); `total_reviews` is retained as a deprecated alias of the same value. | `global_mastery: 0.0..1.0`, `by_difficulty: { beginner, intermediate, advanced }` |
 | `palee progress --topic <id>` | `id`, `title`, `path`, `mastery`, `topic_mastery`, `difficulty`, `repetition`, `lapses`, `assessed_at`, `last_reviewed_at` | Detailed progress breakdown for a single topic. `topic_mastery` is the deprecated alias of `mastery`. | `mastery: 0.0..1.0`, `repetition: number`, `lapses: number` |
 | `palee dashboard` | `total_topics`, `mastered`, `learning`, `new`, `mastered_pct`, `reviews_due`, `by_difficulty`, `next_review` | High-level vault dashboard metrics. | `mastered_pct: number`, `next_review: { id, title, mastery, topic_mastery, repetition, due_at }` |
@@ -222,7 +223,8 @@ palee plan
 palee plan --json | jq '.ready_to_learn[] | {id: .id, title: .title, difficulty: .difficulty}'
 
 # 4. Extract total count of reviews due today for terminal prompt/status bar
-DUE_COUNT=$(palee plan --json | jq '.counts.due')
+#    (`--summary` skips the detail arrays and returns only the totals and counts)
+DUE_COUNT=$(palee plan --json --summary | jq '.counts.due')
 echo "Reviews due today: ${DUE_COUNT}"
 ```
 

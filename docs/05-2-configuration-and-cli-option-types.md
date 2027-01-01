@@ -86,7 +86,7 @@ Each CLI command has a corresponding TypeScript interface that defines its accep
 | --- | --- | --- |
 | `AdoptOptions` | `palee adopt` | `difficulty` (Difficulty), `dependsOn` (string) [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts) |
 | `NextOptions` | `palee next` | `all` (boolean), `json` (boolean) [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts) |
-| `PlanOptions` | `palee plan` | `json` (boolean) [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts) |
+| `PlanOptions` | `palee plan` | `json` (boolean), `summary` (boolean) [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts) |
 | `DashboardOptions` | `palee dashboard` | `json` (boolean) [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts) |
 | `ProgressOptions` | `palee progress` | `topic` (string), `json` (boolean) [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts) |
 | `ValidateOptions` | `palee validate` | `fix` (boolean), `json` (boolean), `strict` (boolean) [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts) |

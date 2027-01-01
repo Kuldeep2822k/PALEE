@@ -784,6 +784,12 @@ export interface NextOptions {
 export interface PlanOptions {
   /** Output topological study plan as JSON */
   json?: boolean;
+  /**
+   * With `--json` or `PALEE_JSON`, emit only the overall totals, the seven
+   * `counts` properties and `quarantined_cycles_truncated` — omitting the
+   * detail arrays. Requires JSON mode; without it the command exits `2`.
+   */
+  summary?: boolean;
 }
 
 /**

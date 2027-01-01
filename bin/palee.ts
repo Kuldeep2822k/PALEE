@@ -215,6 +215,7 @@ program
   .command('plan')
   .description('Show learning plan for the day')
   .option('--json', 'Output in JSON format')
+  .option('--summary', 'With --json or PALEE_JSON=1, output only total and count fields, not detail arrays')
   .action(lazyHandler(() => import('../src/cli/plan')));
 
 // palee progress
