@@ -14,7 +14,7 @@ import { yamlRuntime } from './yaml-runtime';
 import { normalizeDependencies } from './dependencies';
 import { parseFrontmatter } from './frontmatter';
 import { extractWikilinks, stripFencedCodeBlocks, type ParsedWikilink } from '../engine/auto-chain';
-import { RoadmapFile, RoadmapTopic } from '../types';
+import { RoadmapFile, RoadmapTopic } from '../types/roadmap';
 
 /**
  * One `## Track` section of a wikilink roadmap: an ordered chain of links.

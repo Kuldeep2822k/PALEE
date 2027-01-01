@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import fs from 'fs';
 import path from 'path';
 import { findPrerequisiteBlocked } from '../src/application/get-next-topics';
-import type { TopicNode } from '../src/types';
+import type { TopicNode } from '../src/types/dependency';
 
 /**
  * `plan` used to quarantine the dependency graph twice: `findPrerequisiteBlocked`

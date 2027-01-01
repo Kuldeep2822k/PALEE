@@ -245,7 +245,7 @@ due_at: '2026-09-12'
 
   // Pins INV-47's other half, reported by the reviewer as a live defect: "an
   // unordered topic must be slotted after ALL ordered ones" (docs/02-1 options
-  // table; `RoadmapOptions.autoChain` in src/types.ts).
+  // table; `RoadmapOptions.autoChain` in src/types/cli.ts).
   //
   // The discriminator is multi-digit `order`: a lexicographic sort of the
   // stringified order would give '10' < '2' < 'zzz' -> T-e10, T-e2, T-eu, so

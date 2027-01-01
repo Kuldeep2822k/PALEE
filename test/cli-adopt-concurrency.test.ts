@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import adoptCommand, { formatDiagnosticPath } from '../src/cli/adopt';
-import type { AdoptOptions } from '../src/types';
+import type { AdoptOptions } from '../src/types/cli';
 
 /**
  * #538: batch `palee adopt --all` judged a note only by the bytes its scan read.

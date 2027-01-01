@@ -6,7 +6,7 @@
 import { loadConfig } from './config';
 import { emitError, isJsonOutput, validateVaultPath } from './onboarding';
 import { ExitCode, exitCodeFor } from './exit-codes';
-import { ValidateOptions } from '../types';
+import { ValidateOptions } from '../types/cli';
 import { collectVault, recollectAfterRepairs } from '../validation/collect-vault';
 import { runRules } from '../validation/run-rules';
 import { formatHuman, formatJson } from '../validation/format';

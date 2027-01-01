@@ -14,7 +14,7 @@
 import { TopicMetadata } from '../storage';
 import { areDependenciesSatisfied, getTopicDependencies, quarantineCyclicTopics } from '../engine/dependency';
 import { MASTERY_THRESHOLD } from '../engine/mastery';
-import { TopicNode } from '../types';
+import { TopicNode } from '../types/dependency';
 import { compareDue, normalizeDueDate, partitionDue } from './due-topics';
 
 /**

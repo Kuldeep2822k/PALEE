@@ -21,7 +21,7 @@ import { validTopicIdFormatRule } from '../src/validation/rules/valid-topic-id-f
 import { validTopicStatusRule } from '../src/validation/rules/valid-topic-status';
 import type { ValidationContext } from '../src/validation/types';
 import type { LoadedTopic } from '../src/storage/loader';
-import type { ScannedNote } from '../src/types';
+import type { ScannedNote } from '../src/types/storage';
 
 /** Minimal valid topic builder. */
 function makeTopic(overrides: Partial<LoadedTopic> = {}): LoadedTopic {

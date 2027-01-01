@@ -11,7 +11,7 @@
 
 import fs from 'fs';
 import { computeFingerprint } from './frontmatter';
-import { CacheEntry } from '../types';
+import { CacheEntry } from '../types/storage';
 
 /**
  * Window in milliseconds (2,000 ms) after a file's last modification during

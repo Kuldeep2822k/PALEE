@@ -112,6 +112,22 @@ describe('package exports map (WS4-006)', () => {
       const cliModule = req(`${manifest.name}/dist/src/cli/config.js`) as Record<string, unknown>;
       assert.strictEqual(typeof cliModule.loadConfig, 'function', 'CLI modules stay importable for v1.x consumers');
 
+      const typesWithExtension = req(`${manifest.name}/dist/src/types.js`) as Record<string, unknown>;
+      const typesWithoutExtension = req(`${manifest.name}/dist/src/types`) as Record<string, unknown>;
+      assert.strictEqual(
+        typesWithoutExtension,
+        typesWithExtension,
+        'the legacy types deep import must resolve to the compatibility barrel',
+      );
+      assert.strictEqual(
+        typesWithExtension.normalizeDifficulty,
+        root.normalizeDifficulty,
+        'the compatibility barrel must re-export the same runtime helpers as the root',
+      );
+      assert.strictEqual(typeof typesWithExtension.normalizeAssessedAt, 'function');
+      assert.strictEqual(typeof typesWithExtension.normalizeDependsOnSource, 'function');
+      assert.strictEqual(typeof typesWithExtension.isAdvisoryDependsOnSource, 'function');
+
       const directoryRoot = req(`${manifest.name}/dist/src`) as Record<string, unknown>;
       assert.strictEqual(
         directoryRoot.version,

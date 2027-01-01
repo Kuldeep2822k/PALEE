@@ -38,7 +38,9 @@ import {
   type TieredChainPlan,
 } from '../engine/toc-chain';
 import { detectCyclesBounded } from '../engine/dependency';
-import { AdoptOptions, Difficulty, normalizeDifficulty, normalizeAssessedAt, type TopicNode } from '../types';
+import { Difficulty, normalizeDifficulty, normalizeAssessedAt } from '../types/topic';
+import type { TopicNode } from '../types/dependency';
+import { AdoptOptions } from '../types/cli';
 import { resolveNoteTitle } from '../storage/note-title';
 import { ExitCode } from './exit-codes';
 import { type BatchScanResult, type StagedNote } from './adopt-scan';

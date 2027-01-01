@@ -23,7 +23,7 @@ import { displayValue, formatDiagnosticValue, toJsonSafeValue } from '../src/dia
 import type { ValidationContext } from '../src/validation/types';
 import type { LoadedTopic } from '../src/storage/loader';
 import type { LoadedSession } from '../src/storage/sessions';
-import type { ScannedNote } from '../src/types';
+import type { ScannedNote } from '../src/types/storage';
 
 /** Canonical hot-memory frontmatter builder. */
 function hotFrontmatter(overrides: Record<string, unknown> = {}): Record<string, unknown> {

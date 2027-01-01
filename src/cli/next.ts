@@ -10,7 +10,7 @@ import { exitCodeFor } from './exit-codes';
 
 import { loadTopicMetadata } from '../storage';
 import { getNextTopics } from '../application/get-next-topics';
-import { NextOptions } from '../types';
+import { NextOptions } from '../types/cli';
 
 /**
  * Machine-readable gating state for `next --json` (#305).

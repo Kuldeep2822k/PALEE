@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { walkVault, ensureVaultDirectory } from '../src/storage/vault-walker';
-import { NodeError } from '../src/types';
+import { NodeError } from '../src/types/errors';
 
 describe('Vault Walker', () => {
   let testVaultPath: string;

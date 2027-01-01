@@ -8,7 +8,8 @@ import net from 'node:net';
 import tls from 'node:tls';
 import dns from 'node:dns';
 import { saveConfig, withConfigLock, getConfigPath } from '../src/cli/config';
-import type { NodeError, PaleeConfig } from '../src/types';
+import type { PaleeConfig } from '../src/types/config';
+import type { NodeError } from '../src/types/errors';
 
 /**
  * Approved DESIGN-V3 acceptance matrix (#620 follow-up).

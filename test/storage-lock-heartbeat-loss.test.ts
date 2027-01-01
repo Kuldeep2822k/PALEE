@@ -30,7 +30,7 @@ import os from 'os';
 import { Lock, HEARTBEAT_INTERVAL, STALE_TIMEOUT } from '../src/storage/lock';
 import { atomicWrite } from '../src/storage/atomic-write';
 import { computeFingerprint } from '../src/storage/frontmatter';
-import { NodeError } from '../src/types';
+import { NodeError } from '../src/types/errors';
 
 /** The single `*.json` record a lock directory holds, or null when it holds none. */
 function readRecord(lockDir: string): { lock_id: string; pid: number } | null {

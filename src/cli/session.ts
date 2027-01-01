@@ -51,7 +51,8 @@ import type { DerivedHotState, TopicMetadata } from '../storage';
 // for a caller that has no use for it (ADR-0040).
 import { ensureYamlRuntime } from '../storage/frontmatter';
 import { normalizeTopicOption, resolveTopicQuery, normalizeTopicPath } from './topic-query';
-import { DraftRecoveryAction, SessionOptions } from '../types';
+import { DraftRecoveryAction } from '../types/session';
+import { SessionOptions } from '../types/cli';
 
 /**
  * The outcome of deciding which topic a session action belongs to.

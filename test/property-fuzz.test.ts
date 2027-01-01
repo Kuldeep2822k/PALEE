@@ -1,10 +1,10 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
 import { globValidationRegex, matchesPattern, matchesTags } from '../src/storage/pattern-matcher';
-import { normalizeDifficulty } from '../src/types';
+import { normalizeDifficulty } from '../src/types/topic';
 import { calculateEaseFactorDelta, processReview } from '../src/engine/sm2';
 import { detectCycle } from '../src/engine/dependency';
-import { TopicNode } from '../src/types';
+import { TopicNode } from '../src/types/dependency';
 
 describe('Property-Based & Fuzz Testing Suite', () => {
   describe('Glob Pattern Fuzzing & ReDoS Safety', () => {

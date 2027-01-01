@@ -14,7 +14,7 @@
  * tool or function definition (INV-37).
  */
 
-import { PaleeConfig } from '../types';
+import { PaleeConfig } from '../types/config';
 import { TERMINAL_ACTIVE_CHARACTERS } from '../text-safety';
 
 /** Why a provider call failed, so the CLI maps it through `exitCodeFor()` exactly once. */

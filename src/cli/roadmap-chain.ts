@@ -11,7 +11,7 @@
  * lives in `./roadmap-resolve`.
  */
 
-import { RoadmapTopic } from '../types';
+import { RoadmapTopic } from '../types/roadmap';
 
 /** Outcome of {@link applyRoadmapAutoChain}, used for deferred logging and cycle labels. */
 export interface RoadmapChainResult {

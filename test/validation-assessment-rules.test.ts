@@ -17,7 +17,7 @@ import { validAssessmentFieldsRule } from '../src/validation/rules/valid-assessm
 import { validTopicMasteryRule } from '../src/validation/rules/valid-topic-mastery';
 import type { ValidationContext } from '../src/validation/types';
 import type { LoadedTopic } from '../src/storage/loader';
-import type { ScannedNote } from '../src/types';
+import type { ScannedNote } from '../src/types/storage';
 
 /** Minimal topic builder; frontmatter carries the RAW on-disk values. */
 function makeTopic(overrides: Partial<LoadedTopic> = {}): LoadedTopic {

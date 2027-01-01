@@ -18,7 +18,7 @@ import { MAX_NOTE_SOURCE_BYTES } from '../src/storage/source-cap';
 import * as frontmatterModule from '../src/storage/frontmatter';
 import { exitCodeFor } from '../src/cli/exit-codes';
 import type { LoadedTopic } from '../src/storage/loader';
-import type { TopicNode } from '../src/types';
+import type { TopicNode } from '../src/types/dependency';
 
 /**
  * Counts the reads of the listed paths while `body` runs — whole-file reads and

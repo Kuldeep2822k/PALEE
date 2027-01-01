@@ -10,7 +10,7 @@ import {
   quarantineCyclicTopics,
   validateDependencyGraph,
 } from '../src/engine/dependency';
-import { TopicNode } from '../src/types';
+import { TopicNode } from '../src/types/dependency';
 
 describe('Dependency Graph', () => {
 

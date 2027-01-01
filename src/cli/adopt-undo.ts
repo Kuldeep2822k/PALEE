@@ -41,7 +41,7 @@ import { PALEE_OWNED_KEYS } from '../engine/topic-scaffold';
 // the same one `loadTopics` and the adopt scans apply — so reversal cannot drift
 // from them, and its reports name the one repair path they all print.
 import { INVALID_PALEE_ID_UNDO_REPAIR, isValidPaleeId } from '../engine/tier0-hygiene';
-import { AdoptOptions } from '../types';
+import { AdoptOptions } from '../types/cli';
 
 /** The display title `adopt` minted but does not own; removed only on request. */
 const TITLE_KEY = 'title';

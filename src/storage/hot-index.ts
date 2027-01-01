@@ -29,7 +29,9 @@ import { Lock } from './lock';
 import { getPaleeDir, getSessionsDir } from './palee-dirs';
 import { SUPPORTED_SCHEMA_VERSION } from '../engine/topic-id';
 import { formatLocalDateOnly } from '../calendar-day';
-import { HotMemoryData, ActiveSessionData, SessionRecord, NodeError } from '../types';
+import { SessionRecord } from '../types/session';
+import { HotMemoryData, ActiveSessionData } from '../types/memory';
+import { NodeError } from '../types/errors';
 
 /**
  * Maximum number of words retained in the active working memory (`hot.md`) summary body.

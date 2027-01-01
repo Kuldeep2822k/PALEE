@@ -34,7 +34,7 @@ import {
   type Tier0SkipReason,
 } from '../engine/tier0-hygiene';
 import { extractDeclaredPrerequisites, type DeclaredPrereqRef } from '../engine/prereq-text';
-import { AdoptOptions } from '../types';
+import { AdoptOptions } from '../types/cli';
 
 /**
  * Minimum body words for a README/SUMMARY note to be read as lesson content

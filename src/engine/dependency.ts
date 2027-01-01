@@ -8,7 +8,8 @@
  * prerequisite-satisfaction thresholds, and the readiness frontier.
  */
 
-import { TopicNode, ValidationError, MissingDependencyValidationError, ValidationResult, isAdvisoryDependsOnSource } from '../types';
+import { TopicNode, isAdvisoryDependsOnSource } from '../types/dependency';
+import { ValidationError, MissingDependencyValidationError, ValidationResult } from '../types/validation';
 import { MASTERY_THRESHOLD } from './mastery';
 
 /**

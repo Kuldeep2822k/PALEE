@@ -9,7 +9,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import { WalkOptions } from '../types';
+import { WalkOptions } from '../types/storage';
 import { assertContainedInVault } from './containment';
 
 /** Specific top-level directory names permanently excluded from scanning */

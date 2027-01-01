@@ -12,7 +12,7 @@ import planCommand from '../src/cli/plan';
 import progressCommand from '../src/cli/progress';
 import validateCommand from '../src/cli/validate';
 import { parseFrontmatter } from '../src/storage/frontmatter';
-import { RoadmapOptions } from '../src/types';
+import { RoadmapOptions } from '../src/types/cli';
 import { exitCodeFor, ExitCode } from '../src/cli/exit-codes';
 import { ProviderError } from '../src/ai';
 

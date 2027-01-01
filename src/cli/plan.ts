@@ -14,7 +14,9 @@ import { compareDue, normalizeDueDate, partitionDue } from '../application/due-t
 import { findPrerequisiteBlocked } from '../application/get-next-topics';
 import { summarizeMastery } from '../application/mastery-summary';
 import { dueAtIso, masteryFields } from './json-contract';
-import { Difficulty, PlanOptions, TopicNode } from '../types';
+import { Difficulty } from '../types/topic';
+import { TopicNode } from '../types/dependency';
+import { PlanOptions } from '../types/cli';
 
 
 

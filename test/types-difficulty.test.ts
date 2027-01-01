@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
-import { Difficulty, Topic, normalizeDifficulty } from '../src/types';
+import { Difficulty, Topic, normalizeDifficulty } from '../src/types/topic';
 
 describe('Difficulty Enum & Types', () => {
   test('Difficulty type accommodates beginner, intermediate, and advanced', () => {
@@ -136,7 +136,7 @@ describe('Difficulty Enum & Types', () => {
     // TopicNode with only the canonical depends_on field (#140: the legacy
     // `dependencies` alias is no longer part of the TopicNode type — engine
     // functions read `depends_on` only).
-    const nodeWithDependsOn: import('../src/types').TopicNode = {
+    const nodeWithDependsOn: import('../src/types/dependency').TopicNode = {
       palee_id: 'T-node-depends',
       depends_on: ['T-parent'],
       topic_mastery: 0.5,
@@ -145,7 +145,7 @@ describe('Difficulty Enum & Types', () => {
 
     // Pin the contract: constructing a TopicNode with the legacy `dependencies`
     // alias must FAIL typecheck (dependencies?: never prevents construction-time alias passing).
-    const bad: import('../src/types').TopicNode = {
+    const bad: import('../src/types/dependency').TopicNode = {
       palee_id: 'T-forbidden',
       topic_mastery: 0.5,
       // @ts-expect-error - `dependencies` is forbidden on TopicNode (#140)
@@ -155,7 +155,7 @@ describe('Difficulty Enum & Types', () => {
   });
 
   test('Session and SessionRecord enforce discriminated union invariants', () => {
-    const completedSession: import('../src/types').CompletedSession = {
+    const completedSession: import('../src/types/session').CompletedSession = {
       palee_schema: 1,
       session_id: 'S-20260824T000000-abcd',
       topic_id: 'T-math',
@@ -166,7 +166,7 @@ describe('Difficulty Enum & Types', () => {
     assert.strictEqual(completedSession.status, 'completed');
     assert.strictEqual(typeof completedSession.ended_at, 'string');
 
-    const draftSession: import('../src/types').DraftSession = {
+    const draftSession: import('../src/types/session').DraftSession = {
       palee_schema: 1,
       session_id: 'DRAFT-S-12345678',
       topic_id: 'T-math',

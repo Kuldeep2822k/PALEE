@@ -35,7 +35,8 @@ import { generateTopicId, isValidTopicId } from '../engine/topic-id';
 import { INVALID_PALEE_ID_REPAIR, isValidPaleeId, type Tier0SkipReason } from '../engine/tier0-hygiene';
 import { parseAutoChainTier, type AutoChainTier } from '../engine/toc-chain';
 import { normalizeDependencies } from '../storage/dependencies';
-import { AdoptOptions, Difficulty, normalizeDifficulty, normalizeAssessedAt } from '../types';
+import { Difficulty, normalizeDifficulty, normalizeAssessedAt } from '../types/topic';
+import { AdoptOptions } from '../types/cli';
 import { formatDiagnosticValue } from '../diagnostic-value';
 
 import { resolveNoteTitle } from '../storage/note-title';

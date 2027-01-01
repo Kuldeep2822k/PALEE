@@ -3,8 +3,8 @@
  *
  * @remarks
  * This module belongs to no layer: it sits beside the shared contract in
- * `types.ts`, imports nothing from the layers, and is imported downward by
- * the engine (`sm2.ts` renders offending values in its precondition errors)
+ * `src/types/` (re-exported by `src/types.ts`), imports nothing from the layers,
+ * and is imported downward by the engine (`sm2.ts` renders offending values in its precondition errors)
  * and the validation rules (finding messages and `details` payloads) alike.
  * It previously lived in `src/validation/rules/`, which made the engine
  * import the validation layer while `valid-topic-mastery` imported the

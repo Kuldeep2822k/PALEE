@@ -35,7 +35,8 @@ import { assertWithinDirectory, assertContainedInVault, containmentError } from 
 import { getSessionsDir } from './palee-dirs';
 import { readNoteSnapshotResult, MAX_SESSION_NOTE_BYTES, MAX_SESSION_FRONTMATTER_BYTES, sessionFrontmatterExceedsCap } from './note-snapshot';
 import { isConfirmedSession, readHotMemory } from './hot-index';
-import { CompletedSessionRecord, FrontmatterResult } from '../types';
+import { CompletedSessionRecord } from '../types/session';
+import { FrontmatterResult } from '../types/storage';
 
 /**
  * A memory-subsystem component that could not be read during a scan.

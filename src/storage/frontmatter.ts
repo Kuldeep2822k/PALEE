@@ -14,7 +14,8 @@
 
 import { yamlRuntime } from './yaml-runtime';
 import crypto from 'crypto';
-import { FrontmatterResult, NodeError } from '../types';
+import { FrontmatterResult } from '../types/storage';
+import { NodeError } from '../types/errors';
 
 /**
  * Parses frontmatter YAML and body content from Markdown text.

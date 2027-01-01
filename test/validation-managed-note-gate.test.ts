@@ -22,7 +22,7 @@ import { validManagedNoteKindRule } from '../src/validation/rules/valid-managed-
 import { validPaleeSchemaRule } from '../src/validation/rules/valid-palee-schema';
 import { validTopicIdFormatRule } from '../src/validation/rules/valid-topic-id-format';
 import type { ValidationContext } from '../src/validation/types';
-import type { ScannedNote } from '../src/types';
+import type { ScannedNote } from '../src/types/storage';
 
 /**
  * The three managed-note gates in catalog order (kind -> schema -> id-format).

@@ -31,12 +31,12 @@ import {
   parseNumericPrefix,
   type HygieneChainPlan,
 } from './auto-chain';
-import type { DependsOnSource } from '../types';
+import type { DependsOnSource } from '../types/dependency';
 
 /** Accepted values of `--chain-tier` (default `strict`, set in `src/cli/adopt.ts`). */
 export type AutoChainTier = 'strict' | 'full';
 
-/** Which tier authored a note's `depends_on` (persisted as `depends_on_source`). Declared in `src/types.ts`, re-exported here for engine consumers. */
+/** Which tier authored a note's `depends_on` (persisted as `depends_on_source`). Declared in `src/types/dependency.ts`, re-exported here for engine consumers. */
 export type { DependsOnSource };
 
 // P3-14 (#565): the parse phases of this module — link extraction from a TOC

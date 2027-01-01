@@ -6,7 +6,7 @@ import {
   replaceAssessedNode,
   Pillar,
 } from '../src/application/record-assessment';
-import type { TopicNode } from '../src/types';
+import type { TopicNode } from '../src/types/dependency';
 
 const assessedAt = new Date('2026-05-01T12:00:00.000Z');
 const parsed = (entries: Partial<Record<Pillar, number>>) =>

@@ -9,7 +9,7 @@
 
 import { processReview, computeDueDate, formatLocalDateOnly } from '../engine/sm2';
 import { resolveTopicMastery, carriedPillarScores } from '../engine/mastery';
-import { Review } from '../types';
+import { Review } from '../types/topic';
 
 export interface ReviewOutcome {
   /** Frontmatter fields to write back. */

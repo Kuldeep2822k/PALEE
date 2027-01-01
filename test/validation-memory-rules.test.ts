@@ -28,7 +28,7 @@ import type { ValidationContext } from '../src/validation/types';
 import type { LoadedTopic } from '../src/storage/loader';
 import type { LoadedSession, SessionIndexRead } from '../src/storage/sessions';
 import type { HotMemoryRead } from '../src/storage/memory';
-import type { ScannedNote } from '../src/types';
+import type { ScannedNote } from '../src/types/storage';
 
 /** Minimal topic builder (kept for the unknown-topic rule). */
 function makeTopic(overrides: Partial<LoadedTopic> = {}): LoadedTopic {

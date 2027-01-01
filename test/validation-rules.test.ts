@@ -20,7 +20,7 @@ import { validTopicStatusRule } from '../src/validation/rules/valid-topic-status
 import { compareCodeUnits } from '../src/validation/order';
 import type { ValidationContext } from '../src/validation/types';
 import type { LoadedTopic } from '../src/storage/loader';
-import type { ScannedNote } from '../src/types';
+import type { ScannedNote } from '../src/types/storage';
 
 /** Minimal valid topic builder for hand-built contexts. */
 function makeTopic(overrides: Partial<LoadedTopic> = {}): LoadedTopic {

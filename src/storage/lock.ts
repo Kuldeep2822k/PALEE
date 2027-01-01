@@ -18,7 +18,8 @@ import crypto from 'crypto';
 import { utcStamp } from '../utc-stamp';
 import { assertContainedInVault } from './containment';
 import { foldIdentity } from './vault-walker';
-import { LockData, NodeError } from '../types';
+import { LockData } from '../types/storage';
+import { NodeError } from '../types/errors';
 import { WINDOWS_RETRY_ATTEMPTS, windowsRetryDelay } from './retry-policy';
 
 /**

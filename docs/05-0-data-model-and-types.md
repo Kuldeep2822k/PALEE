@@ -1,5 +1,5 @@
 ---
-description: "This section serves as a technical reference for the TypeScript interfaces and type definitions that form the backbone of the PALEE system. All core types are defined in src/types.ts."
+description: "This section serves as a technical reference for the TypeScript interfaces and type definitions that form the backbone of the PALEE system. Domain types live under src/types/ and are re-exported by src/types.ts."
 ---
 
 
@@ -13,9 +13,28 @@ description: "This section serves as a technical reference for the TypeScript in
 
 :::
 
-This section serves as a technical reference for the TypeScript interfaces and type definitions that form the backbone of the PALEE system. All core types are defined in [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts).
+This section serves as a technical reference for the TypeScript interfaces and type definitions that form the backbone of the PALEE system. Shared domain types live in focused modules under [src/types/](https://github.com/Kuldeep2822k/cli/tree/main/src/types) and are re-exported through [src/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/types.ts).
 
 The data model is designed to be serialized into Markdown frontmatter or JSON files, providing a bridge between the "Natural Language Space" (Markdown notes) and the "Code Entity Space" (the Engine Core).
+
+## Type module layout
+
+Add a new shared type to the module that owns the code producing or consuming it. `src/types.ts` is a compatibility re-export barrel only: it keeps the published root exports and the `@kuldeep2822k/palee/dist/src/types` deep import unchanged, and must not define new types.
+
+| Module | Owns |
+| --- | --- |
+| `src/types/topic.ts` | `Topic`, `Assessment`, `Review`, `Difficulty`, `normalizeDifficulty`, `Progress`, `normalizeAssessedAt` |
+| `src/types/session.ts` | Runtime and stored session types, `DraftRecoveryAction` |
+| `src/types/memory.ts` | `HotMemoryData`, `ActiveSessionData` |
+| `src/types/storage.ts` | `LockData`, `CacheEntry`, `FrontmatterResult`, `WalkOptions`, `ScannedNote` |
+| `src/types/dependency.ts` | `TopicNode`, `DependsOnSource`, provenance helpers |
+| `src/types/validation.ts` | Dependency-graph `ValidationError` and `ValidationResult` |
+| `src/types/roadmap.ts` | `RoadmapTopic`, `RoadmapFile`, `ResolvedTopicUpdates` |
+| `src/types/config.ts` | `PaleeConfig` |
+| `src/types/cli.ts` | Per-command option interfaces |
+| `src/types/errors.ts` | `NodeError` |
+
+Rule-framework contracts (`ValidationRule`, `ValidationIssue`, `ValidationContext`) live in [src/validation/types.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/validation/types.ts).
 
 ## Overview
 

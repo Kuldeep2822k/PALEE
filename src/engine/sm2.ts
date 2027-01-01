@@ -8,7 +8,7 @@
  * @see {@link https://www.supermemo.com/en/archives1990-2015/english/ol/sm2} SuperMemo SM-2 Specification
  */
 
-import { Review } from '../types';
+import { Review } from '../types/topic';
 // The neutral diagnostic module below both layers (P3-12): the engine must
 // not import the validation layer while validation rules import the engine.
 import { formatDiagnosticValue } from '../diagnostic-value';
