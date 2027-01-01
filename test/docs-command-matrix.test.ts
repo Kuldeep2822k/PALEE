@@ -2,6 +2,8 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { parseFrontmatter } from '../src/storage/frontmatter';
 import { spawnSync } from 'node:child_process';
 import { ExitCode } from '../src/cli/exit-codes';
 import { PALEE_DIST_ARGV, withoutCoverage, CLI_SPAWN_TIMEOUT_MS } from './palee-cli';
@@ -388,4 +390,72 @@ describe('README command table matches the built CLI (#565 P1-12)', () => {
       assert.ok(row.includes(subject), `the validate --fix row omits ${subject}`);
     }
   });
+});
+
+// Exercise the instructions a new reader copies, not a second version of the
+// walkthrough. The example deliberately uses plain arguments (no shell syntax).
+test('README quick start takes a plain note through its first review without an API key', (t) => {
+  const quickStart = readme.replace(/\r\n/g, '\n').split(/^## Quick start$/m)[1]?.split(/^## /m)[0];
+  assert.ok(quickStart, 'missing Quick start section');
+  const commands = [...quickStart.matchAll(/^```sh\n([\s\S]*?)\n```$/gm)]
+    .flatMap((block) => (block[1] ?? '').split('\n'));
+  assert.strictEqual(commands.shift(), 'npm install -g @kuldeep2822k/palee');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-readme-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const vault = path.join(dir, 'vault');
+  fs.mkdirSync(vault);
+  const note = path.join(vault, 'Containers.md');
+  const body = '# Containers\n\nA container packages an application with its dependencies.\n';
+  fs.writeFileSync(note, body);
+  const env = withoutCoverage();
+  for (const name of Object.keys(env)) if (name.toUpperCase().startsWith('PALEE_')) delete env[name];
+  env.PALEE_CONFIG_DIR = path.join(dir, 'config');
+  env.PALEE_NO_UPDATE_CHECK = '1';
+
+  let previewed = false;
+  let reviewed = false;
+  const output = new Map<string, string>();
+  for (const line of commands) {
+    // Restrict the walkthrough to this vault and local study commands. No shell,
+    // network-capable subcommands, global installs or developer credentials.
+    assert.match(line, /^palee (?:config set-vault \.$|(?:adopt|next|plan|review|assess)\b[\w .-]*$)/);
+    const args = line.split(/\s+/).slice(1);
+    const result = spawnSync(process.execPath, [...PALEE_DIST_ARGV, ...args], {
+      cwd: vault, env, encoding: 'utf8', timeout: CLI_SPAWN_TIMEOUT_MS,
+    });
+    assert.ifError(result.error);
+    assert.strictEqual(result.status, 0, `${line}: ${result.stderr}`);
+    output.set(args[0] ?? '', result.stdout);
+    if (args[0] === 'adopt' && args.includes('--dry-run')) {
+      assert.strictEqual(fs.readFileSync(note, 'utf8'), body);
+      previewed = true;
+    }
+    if (args[0] === 'review') {
+      const review = parseFrontmatter(fs.readFileSync(note, 'utf8')).frontmatter;
+      assert.strictEqual(review?.topic_mastery, 0, 'recall rating is separate from mastery');
+      assert.strictEqual(review?.last_quality, 4);
+      assert.strictEqual(review?.interval_days, 1);
+      const lastReviewed = review?.last_reviewed_at;
+      assert.ok(typeof lastReviewed === 'string');
+      assert.match(lastReviewed, /^\d{4}-\d{2}-\d{2}$/);
+      // Compare calendar dates, without depending on when or where the test runs.
+      const due = new Date(lastReviewed + 'T00:00:00Z');
+      due.setUTCDate(due.getUTCDate() + 1);
+      assert.strictEqual(review?.due_at, due.toISOString().slice(0, 10));
+      reviewed = true;
+    }
+  }
+  assert.ok(reviewed, 'the example records a review');
+  assert.ok(previewed, 'the example previews the adoption before writing');
+  const transcript = /^```text\n([\s\S]*?)\n```$/m.exec(quickStart)?.[1];
+  assert.ok(transcript && transcript.includes('Containers'), 'the shown recommendation names the example note');
+  assert.ok(output.get('next')?.includes(transcript), 'the README transcript matches the built CLI');
+  assert.match(output.get('plan') ?? '', /Containers/);
+  const parsed = parseFrontmatter(fs.readFileSync(note, 'utf8'));
+  assert.strictEqual(parsed.body, body, 'adoption, review and assessment keep the note body');
+  const data = parsed.frontmatter;
+  assert.strictEqual(data?.last_quality, 4);
+  assert.strictEqual(data?.interval_days, 1);
+  assert.strictEqual(data?.topic_mastery, 0.16);
 });

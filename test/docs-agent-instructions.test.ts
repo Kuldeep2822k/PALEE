@@ -242,8 +242,8 @@ describe('contributor guidance is discoverable and mechanically true', () => {
 
   it('links to the canonical guidance without duplicating the full workflow', () => {
     const readme = read(README_FILE);
-    assert.match(readme, /\[CONTRIBUTING\.md\]\(CONTRIBUTING\.md\)/);
-    assert.match(readme, /\[AGENTS\.md\]\(AGENTS\.md\)/);
+    assert.match(readme, /\[CONTRIBUTING\.md\]\(https:\/\/github\.com\/Kuldeep2822k\/PALEE\/blob\/main\/CONTRIBUTING\.md\)/);
+    assert.match(readme, /\[AGENTS\.md\]\(https:\/\/github\.com\/Kuldeep2822k\/PALEE\/blob\/main\/AGENTS\.md\)/);
     assert.doesNotMatch(readme, /git clone https:\/\/github\.com\/Kuldeep2822k\/cli\.git/);
   });
 
