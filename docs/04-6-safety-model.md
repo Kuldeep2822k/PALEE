@@ -87,7 +87,10 @@ by a grace window rather than an unsafe immediate reclaim. See
   before parsing, so a large Save body cannot carry a multi-megabyte parsed
   frontmatter mapping into validation; `loadSessions` records a read error for
   frontmatter past that fence cap, and recovery treats such candidates as
-  uncheckable evidence.
+  uncheckable evidence. Fence detection mirrors `parseFrontmatter`: a leading BOM
+  is normalized, CRLF counts both bytes, and a closing line beginning with `---`
+  (including trailing whitespace or body text on that line) ends the counted
+  header at the three fence bytes.
 - `hot.md` is bounded to **250 words** (`MAX_HOT_WORDS`) and an 8 KiB UTF-8 byte
   ceiling (`MAX_HOT_BYTES`) for its body; it is a derived view,
   rebuilt from canonical sessions, never a second source of truth.

@@ -81,18 +81,27 @@ export function sessionFrontmatterExceedsCap(
   content: string,
   maxBytes: number = MAX_SESSION_FRONTMATTER_BYTES
 ): boolean {
-  const opener = /^---\r?\n/.exec(content);
+  // parseFrontmatter strips one leading BOM before anchoring its fence regex;
+  // mirror that normalization so BOM-prefixed headers cannot bypass the cap.
+  const normalized = content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
+  const opener = /^---\r?\n/.exec(normalized);
   if (!opener) return false;
   let bytes = Buffer.byteLength(opener[0], 'utf8');
+  if (bytes > maxBytes) return true;
   let pos = opener[0].length;
-  while (pos <= content.length) {
-    const newline = content.indexOf('\n', pos);
-    const end = newline === -1 ? content.length : newline;
-    let line = content.slice(pos, end);
-    if (line.endsWith('\r')) line = line.slice(0, -1);
-    bytes += Buffer.byteLength(line, 'utf8') + (newline === -1 ? 0 : 1);
+  while (pos <= normalized.length) {
+    const newline = normalized.indexOf('\n', pos);
+    const end = newline === -1 ? normalized.length : newline;
+    const rawLine = normalized.slice(pos, end);
+    // parseFrontmatter closes at the first `\n---` prefix, so a closing fence
+    // with trailing whitespace/text (`--- `, `----`, `---x`) still ends the
+    // header; those trailing characters are body bytes, not frontmatter. Count
+    // only the three fence bytes on that line (and never count a CR/LF there).
+    if (rawLine.startsWith('---')) return bytes + 3 > maxBytes;
+    // Count raw line bytes including CR plus the LF separator: CRLF is two
+    // bytes, not one. Body bytes after the closing fence never contribute.
+    bytes += Buffer.byteLength(rawLine, 'utf8') + (newline === -1 ? 0 : 1);
     if (bytes > maxBytes) return true;
-    if (line === '---') return false;
     if (newline === -1) break;
     pos = newline + 1;
   }

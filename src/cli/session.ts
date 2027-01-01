@@ -1712,14 +1712,17 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
 
       // #442 (bug 2): an `end` with no active session must refuse rather than mint a
       // phantom `S-*` note (started_at == ended_at) on every repeated call. Active
-      // session evidence is a topic draft (Tier 1 — its presence alone counts) or hot.md
-      // naming this topic active (Tier 2). When neither holds there is no session in
-      // progress, so refuse. When active but no usable start was found, fall back to an
-      // instantaneous start. The active signal is cleared after a successful end (below)
-      // so a second `end` fails this check too.
+      // session evidence is an unconsumed topic draft (Tier 1 — its presence alone
+      // counts) or hot.md naming this topic active (Tier 2). Consumed checkpoints
+      // are handled above; uncertain legacy-marker drafts are neither fresh evidence
+      // nor confirmed consumed, so they cannot authorize a phantom completion. When
+      // neither signal holds there is no session in progress, so refuse. When active
+      // but no usable start was found, fall back to an instantaneous start. The
+      // active signal is cleared after a successful end (below) so a second `end`
+      // fails this check too.
       const endedAt = nowIso;
       if (!startedAt || Number.isNaN(new Date(startedAt).getTime())) {
-        if (topicDrafts.length === 0 && !hotActiveSameTopic) {
+        if (unconsumedDrafts.length === 0 && !hotActiveSameTopic) {
           reportNoActiveSession(jsonMode);
           return;
         }

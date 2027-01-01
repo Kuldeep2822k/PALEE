@@ -12,7 +12,7 @@ import { saveConfig } from '../src/cli/config';
 import { deleteSessionNote, deleteTopicDrafts, getConsumedDraftPaths, getTopicDrafts, loadSessions, recoverDraft, updateHotMemory, writeActiveSession, writeDraftCheckpoint, Lock } from '../src/storage';
 import { getConsumedDraftPathsState } from '../src/storage/drafts';
 import { parseFrontmatter, computeFingerprint } from '../src/storage/frontmatter';
-import { readNoteSnapshotResult, MAX_SESSION_NOTE_BYTES } from '../src/storage/note-snapshot';
+import { readNoteSnapshotResult, MAX_SESSION_NOTE_BYTES, MAX_SESSION_FRONTMATTER_BYTES, sessionFrontmatterExceedsCap } from '../src/storage/note-snapshot';
 
 /**
  * #565 (P3-02) — draft cleanup is session-scoped and lock-aware.
@@ -1613,6 +1613,133 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     );
   });
 
+  test('session end with only an uncertain draft refuses instead of creating fake sessions (#655 review)', async () => {
+    const oldStart = minutesAgo(30);
+    const uncertainDraft = writeDraft('DRAFT-S-fake0001', 'T-scoped', oldStart);
+    writeCompletedNote(
+      'S-fakemarker01.md',
+      'S-fakemarker01',
+      'Draft checkpoint: DRAFT-S-fake0001.md',
+      oldStart
+    );
+    const unrelated = path.join(vaultDir, '.palee', 'sessions', 'S-20260101T000000-00000099.md');
+    fs.writeFileSync(
+      unrelated,
+      '---\npalee_schema: 1\nsession_id: S-20260101T000000-00000099\ntopic_id: T-scoped\nstarted_at: "2026-01-01T00:00:00.000Z"\nended_at: "2026-01-01T00:01:00.000Z"\nstatus: completed\n---\n' +
+        'u'.repeat(600 * 1024),
+      'utf8'
+    );
+    const before = fs.readdirSync(path.join(vaultDir, '.palee', 'sessions')).sort();
+    await sessionCommand('end', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, 2, 'refusing a phantom end uses the usage exit code');
+    assert.strictEqual(
+      fs.readdirSync(path.join(vaultDir, '.palee', 'sessions')).sort().join('\n'),
+      before.join('\n'),
+      'no new completed session is written when the only draft evidence is uncertain'
+    );
+    assert.strictEqual(fs.existsSync(uncertainDraft), true);
+    process.exitCode = undefined;
+    await sessionCommand('end', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, 2, 'repeated refusal keeps the usage exit code');
+    assert.strictEqual(
+      fs.readdirSync(path.join(vaultDir, '.palee', 'sessions')).sort().join('\n'),
+      before.join('\n'),
+      'repeated end calls do not mint phantom sessions'
+    );
+  });
+
+  test('session end with uncertain draft and markerless hot active ends legacy work but keeps the draft (#655 review)', async () => {
+    const oldStart = minutesAgo(30);
+    const uncertainDraft = writeDraft('DRAFT-S-hot00001', 'T-scoped', oldStart);
+    writeCompletedNote(
+      'S-hotmarker01.md',
+      'S-hotmarker01',
+      'Draft checkpoint: DRAFT-S-hot00001.md',
+      oldStart
+    );
+    const unrelated = path.join(vaultDir, '.palee', 'sessions', 'S-20260101T000000-00000100.md');
+    fs.writeFileSync(
+      unrelated,
+      '---\npalee_schema: 1\nsession_id: S-20260101T000000-00000100\ntopic_id: T-scoped\nstarted_at: "2026-01-01T00:00:00.000Z"\nended_at: "2026-01-01T00:01:00.000Z"\nstatus: completed\n---\n' +
+        'v'.repeat(600 * 1024),
+      'utf8'
+    );
+    await updateHotMemory(vaultDir, null, 'T-scoped', '', oldStart);
+    await sessionCommand('end', { topic: 'T-scoped' });
+    assert.strictEqual(process.exitCode, undefined, 'markerless hot active work still ends normally');
+    assert.strictEqual(fs.existsSync(uncertainDraft), true, 'the uncertain draft survives');
+    const ended = loadSessions(vaultDir).find(
+      (session) =>
+        !session.isDraft &&
+        session.frontmatter?.started_at === oldStart &&
+        session.sessionId !== 'S-hotmarker01'
+    );
+    assert.ok(ended !== undefined, 'the legacy active session was recorded');
+    assert.strictEqual(
+      fs.readFileSync(ended?.filePath as string, 'utf8').includes('DRAFT-S-hot00001'),
+      false,
+      'the uncertain draft is not recorded as consumed'
+    );
+  });
+
+  test('recoverDraft save accepts a trailing-whitespace closing fence with a large body (#655 review)', async () => {
+    const startedAt = minutesAgo(10);
+    const draft = draftPath('DRAFT-S-fence0001');
+    fs.mkdirSync(path.dirname(draft), { recursive: true });
+    fs.writeFileSync(
+      draft,
+      `---\npalee_schema: 1\nsession_id: DRAFT-S-fence0001\ntopic_id: T-scoped\nstarted_at: "${startedAt}"\nended_at: null\nstatus: draft\n--- \n` +
+        'f'.repeat(20 * 1024),
+      'utf8'
+    );
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(fs.existsSync(draft), false);
+    assert.strictEqual(completedSessionPaths().length, 1);
+  });
+
+  test('sessionFrontmatterExceedsCap matches parser closing fences, BOM and CRLF boundaries (#655 review)', () => {
+    // Exact byte boundary through the three-byte closing fence prefix.
+    assert.strictEqual(sessionFrontmatterExceedsCap('---\na: 1\n---\nbody', 12), false);
+    assert.strictEqual(sessionFrontmatterExceedsCap('---\na: 1\n---\nbody', 11), true);
+    // Closing fence trailing whitespace/text is body bytes, not header bytes.
+    assert.strictEqual(
+      sessionFrontmatterExceedsCap('---\na: 1\n--- \n' + 'b'.repeat(100 * 1024)),
+      false
+    );
+    assert.strictEqual(
+      sessionFrontmatterExceedsCap('---\na: 1\n---' + 'b'.repeat(100 * 1024)),
+      false
+    );
+    assert.strictEqual(
+      sessionFrontmatterExceedsCap('---\na: 1\n----\n' + 'b'.repeat(100 * 1024)),
+      false
+    );
+    // BOM-prefixed headers use the same fence rules as parseFrontmatter.
+    assert.strictEqual(
+      sessionFrontmatterExceedsCap(
+        '\uFEFF---\n' + 'key: 1\n'.repeat(3000) + '---\nbody'
+      ),
+      true
+    );
+    assert.strictEqual(sessionFrontmatterExceedsCap('\uFEFF---\na: 1\n---\nbody'), false);
+    // CRLF counts both bytes per line ending; exact boundary and a fixture
+    // that exceeds the cap only when the CR bytes are counted.
+    const crlfExact = '---\r\nk: 1\r\n---\r\nbody';
+    assert.strictEqual(sessionFrontmatterExceedsCap(crlfExact, 14), false);
+    assert.strictEqual(sessionFrontmatterExceedsCap(crlfExact, 13), true);
+    const manyCrlfLines = Array.from({ length: 1900 }, (_, index) => `k${index}: 1`).join('\r\n');
+    assert.strictEqual(
+      sessionFrontmatterExceedsCap('---\r\n' + manyCrlfLines + '\r\n---\r\nbody'),
+      true
+    );
+    const shortCrlfLines = Array.from({ length: 1400 }, (_, index) => `k${index}: 1`).join('\r\n');
+    assert.strictEqual(
+      sessionFrontmatterExceedsCap('---\r\n' + shortCrlfLines + '\r\n---\r\nbody'),
+      false
+    );
+    assert.ok(MAX_SESSION_FRONTMATTER_BYTES > 0);
+  });
+
   test('recoverDraft save vetoes legacy reuse for a truncated candidate session (#655 review)', async () => {
     const draft = writeDraft('DRAFT-S-veto0003', 'T-scoped', minutesAgo(10));
     const draftParsed = parseFrontmatter(fs.readFileSync(draft, 'utf8'));
@@ -1677,6 +1804,13 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
         '---\nBody\n',
       'utf8'
     );
+    const trailingFencePath = path.join(sessionsDir, 'S-20260101T000000-00000098.md');
+    fs.writeFileSync(
+      trailingFencePath,
+      '---\npalee_schema: 1\nsession_id: S-20260101T000000-00000098\ntopic_id: T-scoped\nstarted_at: "2026-01-01T00:00:00.000Z"\nended_at: "2026-01-01T00:01:00.000Z"\nstatus: completed\n--- \n' +
+        'b'.repeat(20 * 1024),
+      'utf8'
+    );
     const linkPath = path.join(sessionsDir, 'S-20260101T000000-00000083.md');
     try {
       fs.symlinkSync(realPath, linkPath);
@@ -1691,9 +1825,13 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     const linked = loaded.find((s) => s.filePath === linkPath);
     const recovered = loaded.find((s) => s.filePath === recoveredPath);
     const hugeFrontmatter = loaded.find((s) => s.filePath === hugeFrontmatterPath);
+    const trailingFence = loaded.find((s) => s.filePath === trailingFencePath);
     assert.ok(recovered !== undefined, 'a 600 KiB Save output is within the session loader ceiling');
     assert.strictEqual(recovered?.readError, undefined);
     assert.strictEqual(recovered?.frontmatter?.topic_id, 'T-scoped');
+    assert.ok(trailingFence !== undefined, 'a closing fence with trailing whitespace still closes the header');
+    assert.strictEqual(trailingFence?.readError, undefined);
+    assert.strictEqual(trailingFence?.frontmatter?.topic_id, 'T-scoped');
     assert.ok(hugeFrontmatter?.readError !== undefined, 'frontmatter past the small fence cap is refused before YAML parse');
     assert.match(String(hugeFrontmatter?.readError), /frontmatter cap/);
     assert.strictEqual(hugeFrontmatter?.frontmatter ?? null, null);
