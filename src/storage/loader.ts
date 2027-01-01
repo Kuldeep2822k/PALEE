@@ -404,6 +404,125 @@ const FENCE_CARRY_BYTES = 8;
  */
 const HEAD_DECISION_BYTES = 16;
 
+/** UTF-8 byte values of the ASCII characters the fence probes match. */
+const BYTE_CR = 0x0d;
+const BYTE_LF = 0x0a;
+const BYTE_DASH = 0x2d;
+
+/**
+ * Whether `bytes` starts with the UTF-8 encoding of a leading BOM (U+FEFF).
+ *
+ * @param bytes - Raw file bytes from offset 0
+ * @returns `true` when the first three bytes are `EF BB BF`
+ * @remarks
+ * Mirrors `parseFrontmatter`'s single leading-BOM strip at the byte level:
+ * decoding `EF BB BF` yields U+FEFF, and a partial prefix decodes to U+FFFD
+ * instead, which the anchored `^---` check rejects exactly as before.
+ */
+function hasUtf8Bom(bytes: Buffer): boolean {
+  return bytes.length >= 3 &&
+    bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+}
+
+/**
+ * Matches `parseFrontmatter`'s anchored opening fence in raw UTF-8 bytes.
+ *
+ * @param bytes - Raw bytes from the start of the note (BOM included)
+ * @param offset - Byte offset where the content starts, past any BOM
+ * @returns The offset just past the opening fence's line break, or `null`
+ * @remarks
+ * The byte pattern is `---` followed by LF or CRLF — the same anchored
+ * `^---\r?\n` match `parseFrontmatter` applies to decoded text. Every byte in
+ * the pattern is ASCII, and UTF-8 never encodes a multi-byte character using
+ * ASCII bytes, so scanning raw bytes can neither invent nor miss a fence.
+ */
+function matchOpeningFence(bytes: Buffer, offset: number): number | null {
+  if (offset + 3 > bytes.length) return null;
+  if (bytes[offset] !== BYTE_DASH || bytes[offset + 1] !== BYTE_DASH || bytes[offset + 2] !== BYTE_DASH) {
+    return null;
+  }
+  const lineBreak = offset + 3;
+  if (lineBreak < bytes.length && bytes[lineBreak] === BYTE_LF) return lineBreak + 1;
+  if (lineBreak + 1 < bytes.length &&
+      bytes[lineBreak] === BYTE_CR && bytes[lineBreak + 1] === BYTE_LF) {
+    return lineBreak + 2;
+  }
+  return null;
+}
+
+/**
+ * Whether the empty frontmatter shape `parseFrontmatter` matches starts here.
+ *
+ * @param bytes - Buffered raw bytes
+ * @param afterOpener - Offset just past the opening fence's line break
+ * @returns `true` when a closing `---` starts immediately after the opener
+ * @remarks
+ * This mirrors `^---\r?\n---(?:\r?\n)?` after the opener has matched: the
+ * optional trailing line break is irrelevant to the verdict, because the
+ * empty shape returns no frontmatter whether the block is followed by a
+ * newline or body text.
+ */
+function startsEmptyFenceBlock(bytes: Buffer, afterOpener: number): boolean {
+  return afterOpener + 2 < bytes.length &&
+    bytes[afterOpener] === BYTE_DASH &&
+    bytes[afterOpener + 1] === BYTE_DASH &&
+    bytes[afterOpener + 2] === BYTE_DASH;
+}
+
+/**
+ * Finds the end of the first closing frontmatter fence at or after `from`.
+ *
+ * @param bytes - Buffered raw bytes
+ * @param from - First offset the probe may match at
+ * @returns The offset just past the closing fence's `---`, or `null`
+ * @remarks
+ * Matches `parseFrontmatter`'s first `\r?\n---` in decoded text, at the byte
+ * level: either CRLF followed by three dashes or LF followed by three dashes,
+ * whichever starts first. Trailing characters after the three dashes (such as
+ * `--- ` or `----`) are body text in `parseFrontmatter`, so they are not part
+ * of the fence and are excluded by the returned offset. ASCII bytes cannot
+ * occur inside a UTF-8 multi-byte sequence, so this probe agrees with the
+ * decoded-string regex even when the note carries non-ASCII text.
+ */
+function findClosingFenceEnd(bytes: Buffer, from: number): number | null {
+  for (let i = from; i < bytes.length; i++) {
+    if (bytes[i] === BYTE_CR && i + 4 < bytes.length &&
+        bytes[i + 1] === BYTE_LF &&
+        bytes[i + 2] === BYTE_DASH && bytes[i + 3] === BYTE_DASH && bytes[i + 4] === BYTE_DASH) {
+      return i + 5;
+    }
+    if (bytes[i] === BYTE_LF && i + 3 < bytes.length &&
+        bytes[i + 1] === BYTE_DASH && bytes[i + 2] === BYTE_DASH && bytes[i + 3] === BYTE_DASH) {
+      return i + 4;
+    }
+  }
+  return null;
+}
+
+/**
+ * Joins only the first `byteLength` buffered bytes.
+ *
+ * @param chunks - Read chunks in file order
+ * @param byteLength - Number of leading bytes to keep
+ * @returns A buffer holding exactly those bytes
+ * @remarks
+ * Decoding this truncated buffer — rather than the full read windows — is
+ * what keeps the body tail out of the returned string (issue #709): V8
+ * sliced strings produced from a parsed frontmatter value can retain their
+ * backing string, so a slice that includes trailing body bytes would pin the
+ * whole read window in memory for the topic's lifetime.
+ */
+function bytesUpTo(chunks: Buffer[], byteLength: number): Buffer {
+  const kept: Buffer[] = [];
+  let remaining = byteLength;
+  for (const chunk of chunks) {
+    const take = Math.min(chunk.length, remaining);
+    kept.push(take === chunk.length ? chunk : chunk.subarray(0, take));
+    remaining -= take;
+  }
+  return Buffer.concat(kept);
+}
+
 /**
  * Reads only the head of a note up to the end of its frontmatter block.
  *
@@ -411,7 +530,8 @@ const HEAD_DECISION_BYTES = 16;
  * @param maxBytes - Read cap in bytes. The effective bound is the smaller of this and
  *   the opened descriptor's size: the file may have been replaced or appended between
  *   the caller's stat and this open, so the cap is applied to what is actually open.
- * @returns The text read so far, or `null` when the note cannot be opened or read
+ * @returns The text through the closing fence (or the bytes read when no block
+ *   completes), or `null` when the note cannot be opened or read
  *
  * @remarks
  * P3-06: the metadata-only load path must not pay for note bodies, so this
@@ -425,15 +545,21 @@ const HEAD_DECISION_BYTES = 16;
  * file with no closing fence is read to `maxBytes` (EOF for an under-cap
  * note), which parses exactly like the full read.
  *
- * The scan is incremental: the anchored head and empty-block shapes live
- * inside the first window and are decided once, while the closing fence is
- * probed per window against {@link FENCE_CARRY_BYTES} raw carry bytes, so a
- * fence split across a window boundary is still found and every byte is
- * copied and decoded a bounded number of times — a fence-less note costs one
- * pass over its head instead of one re-scan of the whole prefix per window.
- * A multi-byte character cut at a probe edge decodes to U+FFFD, never to
- * ASCII bytes, so a probe can neither invent nor miss a fence — while the
- * final parse runs over the whole joined buffer with the block intact.
+ * The scan is incremental and works on raw bytes: the anchored head and
+ * empty-block shapes live inside the first window and are decided once, while
+ * the closing fence is probed per window against {@link FENCE_CARRY_BYTES}
+ * raw carry bytes, so a fence split across a window boundary is still found
+ * and every byte is copied and inspected a bounded number of times — a
+ * fence-less note costs one pass over its head instead of one re-scan of the
+ * whole prefix per window. For a note whose block completes, the fence is
+ * located in bytes and the slice is decoded only through the closing fence:
+ * the rest of the final read window is body text the metadata path never
+ * parses, and leaving it out of the string means parsed values cannot retain
+ * it (issue #709). A note with no complete block decodes the bytes it read as
+ * before, but yields no topic metadata to retain them through. A multi-byte
+ * character cut at a probe edge never contains ASCII fence bytes, so a probe
+ * can neither invent nor miss a fence — while the final parse runs over the
+ * joined prefix with the block intact.
  */
 function readFrontmatterSlice(filePath: string, maxBytes: number): string | null {
   let fd: number | null = null;
@@ -448,12 +574,14 @@ function readFrontmatterSlice(filePath: string, maxBytes: number): string | null
     let total = 0;
     let headDecided = false;
     let carry: Buffer = Buffer.alloc(0);
+    let fenceEnd: number | null = null;
     while (total < limit) {
       const windowBytes = Math.min(METADATA_READ_WINDOW_BYTES, limit - total);
       const buf = Buffer.alloc(windowBytes);
       const bytesRead = fs.readSync(fd, buf, 0, windowBytes, total);
       if (bytesRead <= 0) break; // EOF — a positive short read is not the end
       const chunk = buf.subarray(0, bytesRead);
+      const chunkStart = total;
       chunks.push(chunk);
       total += bytesRead;
       if (!headDecided) {
@@ -461,12 +589,19 @@ function readFrontmatterSlice(filePath: string, maxBytes: number): string | null
         // file/cap ends first: a short read must not be read as a truncated fence.
         if (total < HEAD_DECISION_BYTES && total < limit) continue;
         const soFar = Buffer.concat(chunks);
-        const head = soFar.toString('utf8');
-        const stripped = head.charCodeAt(0) === 0xfeff ? head.slice(1) : head;
-        if (!/^---\r?\n/.test(stripped)) break; // no frontmatter at byte 0
-        if (/^---\r?\n---(?:\r?\n)?/.test(stripped)) break; // empty fence block complete
+        const contentStart = hasUtf8Bom(soFar) ? 3 : 0;
+        const afterOpener = matchOpeningFence(soFar, contentStart);
+        if (afterOpener === null) break; // no frontmatter at byte 0
+        if (startsEmptyFenceBlock(soFar, afterOpener)) {
+          fenceEnd = afterOpener + 3; // empty fence block complete
+          break;
+        }
         headDecided = true;
-        if (/\r?\n---/.test(head)) break; // populated block complete inside the head
+        const headFenceEnd = findClosingFenceEnd(soFar, afterOpener);
+        if (headFenceEnd !== null) {
+          fenceEnd = headFenceEnd; // populated block complete inside the head
+          break;
+        }
         carry = soFar.length > FENCE_CARRY_BYTES
           ? Buffer.from(soFar.subarray(soFar.length - FENCE_CARRY_BYTES))
           : soFar;
@@ -474,14 +609,18 @@ function readFrontmatterSlice(filePath: string, maxBytes: number): string | null
       }
       // Populated-block probe: search the new bytes plus the raw carry, so a
       // fence split across a window boundary is still found while each byte
-      // is copied and decoded O(1) times.
+      // is copied and inspected O(1) times.
       const region = carry.length === 0 ? chunk : Buffer.concat([carry, chunk]);
-      if (/\r?\n---/.test(region.toString('utf8'))) break; // populated block complete
+      const regionFenceEnd = findClosingFenceEnd(region, 0);
+      if (regionFenceEnd !== null) {
+        fenceEnd = chunkStart - carry.length + regionFenceEnd; // populated block complete
+        break;
+      }
       carry = region.length > FENCE_CARRY_BYTES
         ? Buffer.from(region.subarray(region.length - FENCE_CARRY_BYTES))
         : region;
     }
-    return Buffer.concat(chunks).toString('utf8');
+    return bytesUpTo(chunks, fenceEnd ?? total).toString('utf8');
   } catch {
     return null;
   } finally {
